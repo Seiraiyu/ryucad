@@ -2,8 +2,8 @@
 //! of 10,000 component occurrences and about 20,000 nets loads, flattens
 //! and runs ERC from nothing in under a second, and a write and the next
 //! read through a warm daemon take under 50 ms. With `RYUEDA_BARS=1` the
-//! bars are asserted as they are, else ten times looser (a shared CI
-//! runner is no measuring instrument). Run with `--nocapture` to see the
+//! bars are asserted as they are, else a time over ten times its bar is a
+//! warning (a shared CI runner is no measuring instrument). Run with `--nocapture` to see the
 //! times. Design 629's bars too: a 10,000-occurrence BOM through a warm
 //! daemon in 50 ms, `release propose --all` of 10,000 library components
 //! in 10 s, `release list` over them in 1 s, and where-used over 10
@@ -70,6 +70,56 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// A time against its bar. With `RYUEDA_BARS=1` (bars.yml) a miss fails;
+/// else the bar is loose, mostly ten times over, and a miss is a warning on
+/// the run, with the figure: full.yml's shared runners gate what these tests
+/// check besides time, never the time (#2329, ryuplm-v0.2.3-pre.2's gate).
+macro_rules! in_time {
+    ($met:expr, $($says:tt)+) => {
+        if let Some(line) = missed($met, strict(), &format!($($says)+)) {
+            println!("{line}");
+        }
+    };
+}
+
+/// [`in_time`] on a given strictness: the line it prints, if any.
+#[track_caller]
+fn missed(met: bool, strict: bool, says: &str) -> Option<String> {
+    if met {
+        return None;
+    }
+    assert!(!strict, "{says}");
+    let at = std::panic::Location::caller();
+    let test = std::thread::current();
+    let test = test.name().unwrap_or("a bar").to_owned();
+    Some(warning(at.line(), &format!("{test}: {says}")))
+}
+
+/// A GitHub warning on this file's `line`. It starts a line of its own,
+/// which a runner needs, and holds its text on that one.
+fn warning(line: u32, says: &str) -> String {
+    let says = says
+        .replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A");
+    format!(
+        "\n::warning file=crates/ryueda/tests/bar.rs,line={line},title=A time over its loose limit::{says}"
+    )
+}
+
+#[test]
+fn a_miss_fails_when_strict_and_warns_when_loose() {
+    assert_eq!(missed(true, true, "20 ms"), None);
+    assert_eq!(missed(true, false, "20 ms"), None);
+    assert!(std::panic::catch_unwind(|| missed(false, true, "20 ms")).is_err());
+    let line = missed(false, false, "20 ms,\n100% over").unwrap();
+    assert!(line.starts_with("\n::warning file=crates/ryueda/tests/bar.rs,line="));
+    assert!(
+        line.ends_with("::a_miss_fails_when_strict_and_warns_when_loose: 20 ms,%0A100%25 over"),
+        "{line}"
+    );
+}
+
 /// The bar, or ten times it on a machine not set aside for measuring.
 /// A bar the owner accepted as unmet (ryueda 7.E, option (a) of
 /// 2026-11-28: the scale board's four and `Spec::bar()`'s track write): with `RYUEDA_BARS=1` a miss is printed with the issues
@@ -125,8 +175,20 @@ fn judged(rounds: &[Duration], strict: bool) -> Duration {
 /// follows the machine's cores (the scale board's in1 plane took 5.9 s
 /// on a 4-core windows-latest). With `RYUEDA_BARS=1` it is [`accepted_of`];
 /// else it is printed, not asserted.
+#[track_caller]
 fn recorded(got: Duration, want: Duration, issues: &str) {
     if let Some(line) = recorded_of(got, want, issues, strict()) {
+        note(&line);
+    }
+}
+
+/// Prints a line of [`recorded`]'s or [`held`]'s: loose, a miss, as
+/// [`in_time`]'s warning.
+#[track_caller]
+fn note(line: &str) {
+    if strict() {
+        println!("{line}");
+    } else if let Some(line) = missed(false, false, line.trim()) {
         println!("{line}");
     }
 }
@@ -152,9 +214,10 @@ fn recorded_of(got: Duration, want: Duration, issues: &str, strict: bool) -> Opt
 /// board's track write (question 1428, design 1050). The worst round is
 /// judged with `RYUEDA_BARS=1`; loose, the median, printed rather than
 /// asserted.
+#[track_caller]
 fn recorded_over(rounds: &[Duration], want: Duration, issues: &str) {
     if let Some(line) = recorded_over_of(rounds, want, issues, strict()) {
-        println!("{line}");
+        note(&line);
     }
 }
 
@@ -171,9 +234,10 @@ fn recorded_over_of(
 /// A bar ryueda 21.D met (#1112, #1277): with `RYUEDA_BARS=1` a miss
 /// fails, as every met bar does; loose, printed and not asserted, as
 /// [`recorded`] is, since the time follows a shared runner's cores (#1200).
+#[track_caller]
 fn held(got: Duration, want: Duration, issues: &str) {
     if let Some(line) = held_of(got, want, issues, strict()) {
-        println!("{line}");
+        note(&line);
     }
 }
 
@@ -189,6 +253,7 @@ fn held_of(got: Duration, want: Duration, issues: &str, strict: bool) -> Option<
 }
 
 /// [`held`] over several rounds: the worst with `RYUEDA_BARS=1`, else the median.
+#[track_caller]
 fn held_over(rounds: &[Duration], want: Duration, issues: &str) {
     held(judged(rounds, strict()), want, issues);
 }
@@ -442,7 +507,7 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
     );
     assert_eq!(n.occurrences.len(), 10_000);
     assert!(n.nets.len() >= 19_900, "{}", n.nets.len());
-    assert!(cold < bar(Duration::from_secs(1)), "{cold:?}");
+    in_time!(cold < bar(Duration::from_secs(1)), "{cold:?}");
 
     // Through a warm daemon, as an agent sees it: one CLI call to write,
     // one to read what it wrote.
@@ -540,7 +605,7 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
         .output();
     // The worst of five with RYUEDA_BARS=1; loose, the median (#1200).
     let got = judged(&each, strict());
-    assert!(got < bar(Duration::from_millis(50)), "{got:?}");
+    in_time!(got < bar(Duration::from_millis(50)), "{got:?}");
 }
 
 /// Design 348's bar for plan 2.F: annotating a design of 10,000
@@ -569,7 +634,7 @@ fn annotating_ten_thousand_occurrences_is_within_its_bar() {
         "annotate --reset all over 10,000 occurrences: {} changes in {took:?}",
         plan.changes.len()
     );
-    assert!(took < bar(Duration::from_secs(1)), "{took:?}");
+    in_time!(took < bar(Duration::from_secs(1)), "{took:?}");
 }
 
 /// Design 518's bars: on the 10,000-occurrence design in a repository,
@@ -651,8 +716,8 @@ fn a_netlist_diff_and_a_clean_merges_status_are_within_their_bars() {
         v["already_failing"]["count"].as_u64().unwrap_or(0) as usize
     );
     assert_eq!(v["clean"], true, "{}", v["conflicts"]);
-    assert!(diffed < bar(Duration::from_secs(1)), "{diffed:?}");
-    assert!(status < bar(Duration::from_secs(2)), "{status:?}");
+    in_time!(diffed < bar(Duration::from_secs(1)), "{diffed:?}");
+    in_time!(status < bar(Duration::from_secs(2)), "{status:?}");
 }
 
 /// Design 347's bar: a search over 10,000 library components takes under
@@ -688,7 +753,7 @@ fn a_search_of_ten_thousand_library_components_is_within_its_bar() {
         assert!(!v["results"].as_array().unwrap().is_empty());
     }
     println!("a search over 10,000 library components on one thread: {worst:?} at worst of five");
-    assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    in_time!(worst < bar(Duration::from_millis(50)), "{worst:?}");
 }
 
 #[test]
@@ -741,7 +806,7 @@ fn the_jlc_catalogue_searches_under_its_bar() {
         println!(
             "jlc search over {n} parts on one thread: first (loading capacitors) {load:?}, worst of five after {worst:?}"
         );
-        assert!(worst <= bar(Duration::from_millis(500)), "{worst:?}");
+        in_time!(worst <= bar(Duration::from_millis(500)), "{worst:?}");
     });
 }
 
@@ -833,11 +898,11 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
         "{part} edited in {wrote:?}; its sheet ({} owners) drawn again in {drawn:?}",
         after["owners"].as_array().unwrap().len()
     );
-    assert!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
+    in_time!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
     // The edit itself (question 1921, answered by the coxswain; design
     // 1374): one lay-out over the previous layout, never 500 parts from
     // nothing.
-    assert!(
+    in_time!(
         wrote < bar(Duration::from_millis(500)),
         "the edit: {wrote:?}"
     );
@@ -908,11 +973,11 @@ fn a_harnessed_blocks_write_is_within_the_layout_bars() {
         bar(Duration::from_millis(500)),
         bar(Duration::from_millis(150))
     );
-    assert!(
+    in_time!(
         wrote < bar(Duration::from_millis(500)),
         "the edit: {wrote:?}"
     );
-    assert!(drawn < bar(Duration::from_millis(150)), "drawn: {drawn:?}");
+    in_time!(drawn < bar(Duration::from_millis(150)), "drawn: {drawn:?}");
 }
 
 /// `git` in `dir` without anyone's config, a fixed identity and dates.
@@ -1135,11 +1200,11 @@ fn a_kicad_project_imports_and_updates_within_its_bars() {
     println!("updated after one value changed: {updates:?}");
     println!("its 300-part sheet first laid out (recorded, not a bar): {first_view:?}");
     let strict = strict();
-    assert!(
+    in_time!(
         judged(&imports, strict) < bar(Duration::from_secs(10)),
         "{imports:?}"
     );
-    assert!(
+    in_time!(
         judged(&updates, strict) < bar(Duration::from_secs(2)),
         "{updates:?}"
     );
@@ -1187,7 +1252,7 @@ fn a_dense_kicad_board_updates_within_its_bar() {
         ryueda(&["daemon", "stop"]);
     }
     println!("a dense 3,000-part board updated after one value changed: {updates:?}");
-    assert!(
+    in_time!(
         judged(&updates, strict()) < bar(Duration::from_secs(2)),
         "{updates:?}"
     );
@@ -1270,11 +1335,11 @@ fn a_compare_scene_is_within_its_bar() {
     println!(
         "rp2040 {largest} compared with HEAD: revision kept {kept_lay_out:?}, scene kept {kept_whole:?}"
     );
-    assert!(
+    in_time!(
         kept_lay_out < bar(Duration::from_millis(100)),
         "{kept_lay_out:?}"
     );
-    assert!(
+    in_time!(
         kept_whole < bar(Duration::from_millis(50)),
         "{kept_whole:?}"
     );
@@ -1326,7 +1391,7 @@ fn a_rule_edits_dry_run_is_within_its_bar() {
     }
     let got = judged(&rounds, strict());
     eprintln!("rule edit dry run, RP2040: {got:?} (rounds {rounds:?})");
-    assert!(
+    in_time!(
         got <= bar(Duration::from_millis(150)),
         "{got:?} over the bar"
     );
@@ -1393,7 +1458,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     // Loose: twice the worst full.yml run recorded on ubuntu-24.04-arm's
     // debug build (1.52 s in dry run 49798622519, 1.508 s in nightly run
     // 50455984995; twenty isolated runs took 0.99-1.10 s), as #1429 did.
-    assert!(
+    in_time!(
         drawn < bar_or(Duration::from_millis(150), Duration::from_millis(3100)),
         "{drawn:?}"
     );
@@ -1468,7 +1533,7 @@ fn the_changes_reads_are_within_their_bar() {
         let took = t.elapsed();
         assert!(d.to_string().contains("22 kOhm"), "{flag}");
         println!("diff {flag} over 10,000 occurrences: {took:?}");
-        assert!(took < bar(Duration::from_secs(2)), "{flag}: {took:?}");
+        in_time!(took < bar(Duration::from_secs(2)), "{flag}: {took:?}");
     }
     ryueda(&["daemon", "stop"]);
 }
@@ -1523,7 +1588,7 @@ fn boms_releases_and_where_used_are_within_their_bars() {
     // same job's `diff --layout` ran faster than on main.
     let got = judged(&rounds, strict());
     println!("a 10,000-occurrence BOM through a warm daemon: {got:?} judged of five, {rounds:?}");
-    assert!(got < bar(Duration::from_millis(50)), "{rounds:?}");
+    in_time!(got < bar(Duration::from_millis(50)), "{rounds:?}");
     // 10,000 components released at once, then listed.
     let repo = dir.path().join("repo");
     let lib = repo.join("lib");
@@ -1563,7 +1628,7 @@ fn boms_releases_and_where_used_are_within_their_bars() {
         "{}",
         v["refused"]
     );
-    assert!(proposed < bar(Duration::from_secs(10)), "{proposed:?}");
+    in_time!(proposed < bar(Duration::from_secs(10)), "{proposed:?}");
     git(&["add", "-A"]);
     git(&[
         "-c",
@@ -1582,7 +1647,7 @@ fn boms_releases_and_where_used_are_within_their_bars() {
     at(&lib, &["release", "list"]);
     let listed = start.elapsed();
     println!("release list over 10,000 released components: {listed:?}");
-    assert!(listed < bar(Duration::from_secs(1)), "{listed:?}");
+    in_time!(listed < bar(Duration::from_secs(1)), "{listed:?}");
     // Where-used over 10 checkouts, each a 1,000-occurrence design
     // placing the library's c00000 at working by its project ID.
     // A folder holding both, as a workspace of checkouts does, so the
@@ -1612,7 +1677,7 @@ fn boms_releases_and_where_used_are_within_their_bars() {
     // 12.7 s on hosted runners against Linux's 1 s): twice the bar there
     // until the walk is fixed (#1010).
     let windows = if cfg!(windows) { 2 } else { 1 };
-    assert!(
+    in_time!(
         searched < bar(Duration::from_secs(1)) * windows,
         "{searched:?}"
     );
@@ -1668,7 +1733,7 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );
-    assert!(cold < bar(Duration::from_secs(1)), "{cold:?}");
+    in_time!(cold < bar(Duration::from_secs(1)), "{cold:?}");
     // Design 732: the export in 1 s.
     let t = Instant::now();
     let files = ryueda::board::export::fabrication("main", "main", &c.shapes, "bar").unwrap();
@@ -1678,7 +1743,7 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         files.len(),
         files.iter().map(|f| f.text.len()).sum::<usize>()
     );
-    assert!(made < bar(Duration::from_secs(1)), "{made:?}");
+    in_time!(made < bar(Duration::from_secs(1)), "{made:?}");
     let run = dir.path().join("run");
     let ryueda = warm(&board, &run, dir.path());
     ryueda(&["board", "drc", "main"]);
@@ -1687,7 +1752,7 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
     let took = t.elapsed();
     assert!(v["files"].as_array().unwrap().len() >= 14, "{v}");
     println!("the package through a warm daemon, written: {took:?}");
-    assert!(took < bar(Duration::from_secs(1)), "{took:?}");
+    in_time!(took < bar(Duration::from_secs(1)), "{took:?}");
     let net = ryueda(&["board", "show", "main", "--pads"])["pads"][0]["net"]
         .as_str()
         .unwrap()
@@ -1897,7 +1962,7 @@ fn ten_hv_nets_creepage_under_its_bar() {
     let best = *rounds.iter().min().unwrap();
     println!("ten HV nets' creepage on Spec::bar(), checked cold: {best:?} (rounds {rounds:?})");
     assert_eq!(hv.len(), 10, "{hv:?}");
-    assert!(best < bar(Duration::from_millis(500)), "{best:?}");
+    in_time!(best < bar(Duration::from_millis(500)), "{best:?}");
 }
 
 /// `Spec::bar()`'s 1,000 parts bare, and with every pad a test point (so
@@ -2175,11 +2240,11 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         "a board write flattened the design: {:?}",
         st.get("netlist.flatten")
     );
-    assert!(
+    in_time!(
         proposed < bar(Duration::from_millis(5)),
         "proposed {proposed:?}"
     );
-    assert!(
+    in_time!(
         pieces < bar(Duration::from_millis(10)),
         "live.pieces {pieces:?}"
     );
@@ -2191,19 +2256,19 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     println!(
         "scale board: a track write's stages: live.check worst {check:?}, apply.compare worst {compare:?}, assemble.concat worst {concat:?}, apply.build worst {build:?}"
     );
-    assert!(
+    in_time!(
         check <= bar(Duration::from_millis(30)),
         "live.check {check:?}"
     );
-    assert!(
+    in_time!(
         compare <= bar(Duration::from_millis(5)),
         "apply.compare {compare:?}"
     );
-    assert!(
+    in_time!(
         concat < bar(Duration::from_millis(5)),
         "assemble.concat {concat:?}"
     );
-    assert!(
+    in_time!(
         build < bar(Duration::from_millis(5)),
         "apply.build {build:?}"
     );
@@ -2358,7 +2423,7 @@ fn a_plane_fills_within_its_bar() {
     // Strict: design 924's 500 ms. Loose (#1429): macos-latest's shared
     // runners took 3.85, 4.96, 5.17 and 7.36 s against ten times that
     // (release 12.B's dry run 48746208082), so 15 s, twice the worst seen.
-    assert!(
+    in_time!(
         took < bar_or(Duration::from_millis(500), Duration::from_secs(15)),
         "{took:?}"
     );
@@ -2423,7 +2488,7 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
         assert!(v["drc"].get("added").is_some(), "{v}");
     }
     println!("a breakout track write with its delta through a warm daemon: worst {worst:?}");
-    assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    in_time!(worst < bar(Duration::from_millis(50)), "{worst:?}");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -2568,7 +2633,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     }
     println!("buck writes with their deltas through a warm daemon, worst: {worst:#?}");
     for (what, w) in &worst {
-        assert!(*w < bar(Duration::from_millis(50)), "{what}: {w:?}");
+        in_time!(*w < bar(Duration::from_millis(50)), "{what}: {w:?}");
     }
     ryueda(&["daemon", "stop"]);
 }
@@ -2697,7 +2762,7 @@ fn the_bucks_scene_through_a_warm_daemon() {
     // stalled round on a shared runner, 759.6 ms on windows-latest, where
     // a quiet Linux box takes 4.7 ms).
     let judged = judged(&rounds, strict());
-    assert!(judged <= bar(Duration::from_millis(50)), "{rounds:?}");
+    in_time!(judged <= bar(Duration::from_millis(50)), "{rounds:?}");
 }
 
 /// Design 1035's scale bars (ryueda 14.A) on `Spec::scale()`, through a
@@ -2770,8 +2835,8 @@ fn the_scale_boards_scene_cold_and_after_a_write() {
     assert!(sent > 0 && sent < owners / 10, "{sent} of {owners}");
     drop(rpc);
     ryueda(&["daemon", "stop"]);
-    assert!(cold <= bar(Duration::from_secs(2)), "{cold:?}");
-    assert!(after <= bar(Duration::from_millis(150)), "{after:?}");
+    in_time!(cold <= bar(Duration::from_secs(2)), "{cold:?}");
+    in_time!(after <= bar(Duration::from_millis(150)), "{after:?}");
 }
 
 /// Design 1361's query bars (ryueda 19.C) on `Spec::scale()`'s board
@@ -2826,7 +2891,7 @@ fn the_scale_boards_queries() {
             "scale board: query {text:?}: {} matches, best of three {best:?} (bar {want:?})",
             first["count"]
         );
-        assert!(best <= bar(want), "{text}: {best:?}");
+        in_time!(best <= bar(want), "{text}: {best:?}");
     }
     drop(rpc);
     ryueda(&["daemon", "stop"]);
@@ -2930,8 +2995,8 @@ fn the_scale_boards_diff_and_compare() {
     );
     drop(rpc);
     ryueda(&["daemon", "stop"]);
-    assert!(best <= bar(Duration::from_secs(3)), "{best:?}");
-    assert!(compare <= bar(Duration::from_millis(250)), "{compare:?}");
+    in_time!(best <= bar(Duration::from_secs(3)), "{best:?}");
+    in_time!(compare <= bar(Duration::from_millis(250)), "{compare:?}");
 }
 
 /// Design 1036's bars (ryueda 8.A) on the buck through a warm daemon: a
@@ -3071,8 +3136,8 @@ fn a_buck_route_and_a_dry_run_are_within_their_bars() {
     println!(
         "buck route through a warm daemon, worst {route:?}; with a shove {shove:?}; a drag {drag:?}, a via move {moved:?}"
     );
-    assert!(shove < bar(Duration::from_millis(50)), "{shove:?}");
-    assert!(route < bar(Duration::from_millis(50)), "{route:?}");
+    in_time!(shove < bar(Duration::from_millis(50)), "{shove:?}");
+    in_time!(route < bar(Duration::from_millis(50)), "{route:?}");
     // The dry run against the write, by their medians (ryueda 8.B): at
     // about 15 ms one slow run in five moved the worst-of-five ratio past
     // 1.2 while the two take the same work. A difference under 3 ms (the
@@ -3088,7 +3153,7 @@ fn a_buck_route_and_a_dry_run_are_within_their_bars() {
     };
     let (dry_m, real_m) = (median(&mut drys), median(&mut reals));
     println!("track write median {real_m:?}, its dry run's {dry_m:?}");
-    assert!(
+    in_time!(
         dry_m.as_secs_f64() <= real_m.as_secs_f64() * ratio
             || dry_m.saturating_sub(real_m) < Duration::from_millis(3),
         "dry {dry_m:?} against real {real_m:?}"
@@ -3226,10 +3291,10 @@ fn the_rp2040s_pair_and_route_are_within_their_bars() {
             // one stalled `pair` round of 1.62 s on windows-latest among
             // four of 80 to 254 ms).
             let got = judged(reals, strict());
-            assert!(got < bar(want), "{what}: {got:?} of {reals:?}");
+            in_time!(got < bar(want), "{what}: {got:?} of {reals:?}");
         }
         let (r, d) = (judged(reals, false), judged(drys, false));
-        assert!(
+        in_time!(
             d.as_secs_f64() <= r.as_secs_f64() * 1.2 || d <= r + Duration::from_millis(3),
             "{what} dry run {d:?} against {r:?}"
         );
@@ -3318,7 +3383,7 @@ fn a_buck_pair_is_within_its_bar() {
         ryueda(&["board", "status", id]);
     }
     println!("buck pair through a warm daemon, worst {worst:?}");
-    assert!(worst < bar(Duration::from_millis(75)), "{worst:?}");
+    in_time!(worst < bar(Duration::from_millis(75)), "{worst:?}");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -3385,9 +3450,9 @@ fn the_bucks_queries_and_swap_are_within_their_bars() {
         true,
     );
     println!("buck near {near:?}, describe {describe:?}, swap {swap:?}, worst of five");
-    assert!(near < bar(Duration::from_millis(20)), "{near:?}");
-    assert!(describe < bar(Duration::from_millis(150)), "{describe:?}");
-    assert!(swap < bar(Duration::from_millis(150)), "{swap:?}");
+    in_time!(near < bar(Duration::from_millis(20)), "{near:?}");
+    in_time!(describe < bar(Duration::from_millis(150)), "{describe:?}");
+    in_time!(swap < bar(Duration::from_millis(150)), "{swap:?}");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -3482,7 +3547,7 @@ fn the_rp2040s_fanout_is_within_its_bar() {
         assert_eq!(v["fanned"].as_array().map(Vec::len), Some(10), "{v}");
     }
     println!("rp2040 fanout of U3 through a warm daemon, worst {worst:?}");
-    assert!(worst < bar(Duration::from_millis(1000)), "{worst:?}");
+    in_time!(worst < bar(Duration::from_millis(1000)), "{worst:?}");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -3586,11 +3651,11 @@ fn the_bucks_search_and_sites_are_within_their_bars() {
     println!(
         "buck search {search:?}, candidates {cands:?}, via site {via:?} (C4/1 beside its in-pad via, recorded: {via_in_pad:?}), designator {des:?}, part {part:?}, worst of five"
     );
-    assert!(search < bar(Duration::from_millis(250)), "{search:?}");
-    assert!(cands < bar(Duration::from_millis(600)), "{cands:?}");
-    assert!(via < bar(Duration::from_millis(150)), "{via:?}");
-    assert!(des < bar(Duration::from_millis(150)), "{des:?}");
-    assert!(part < bar(Duration::from_millis(1000)), "{part:?}");
+    in_time!(search < bar(Duration::from_millis(250)), "{search:?}");
+    in_time!(cands < bar(Duration::from_millis(600)), "{cands:?}");
+    in_time!(via < bar(Duration::from_millis(150)), "{via:?}");
+    in_time!(des < bar(Duration::from_millis(150)), "{des:?}");
+    in_time!(part < bar(Duration::from_millis(1000)), "{part:?}");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -3754,7 +3819,7 @@ fn the_router_alone_is_within_its_bar() {
         assert!(r.is_ok(), "the deleted track's connection routes");
     }
     println!("the router alone on Spec::bar()'s board: worst {worst:?}");
-    assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
+    in_time!(worst < bar(Duration::from_millis(20)), "{worst:?}");
     // The shove alone (ryueda 8.B): the middle track's first segment
     // dragged 0.2 mm towards its neighbours, and whatever it then comes
     // too near pushed aside, in 20 ms.
@@ -3796,7 +3861,7 @@ fn the_router_alone_is_within_its_bar() {
         println!("  shove: {:?}", r.as_ref().map(|_| pushed));
     }
     println!("the shove alone on Spec::bar()'s board, {pushed} moved: worst {worst:?}");
-    assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
+    in_time!(worst < bar(Duration::from_millis(20)), "{worst:?}");
 }
 
 /// IPC-2581 of the scale board (ryueda 9.A, design 1037): its 5,000
@@ -3959,7 +4024,7 @@ fn the_bucks_board_merge_status() {
     }
     println!("the buck's board merge status through a warm daemon: best of three {best:?}");
     ryueda(&["daemon", "stop"]);
-    assert!(best <= bar(Duration::from_secs(2)), "{best:?}");
+    in_time!(best <= bar(Duration::from_secs(2)), "{best:?}");
 }
 
 /// Design 1035's package bar (ryueda 14.E): the buck's board released,
@@ -4035,7 +4100,7 @@ fn the_bucks_packages() {
     }
     println!("the buck's packages, board and design: {total:?}");
     ryueda(&["daemon", "stop"]);
-    assert!(total <= bar(Duration::from_secs(5)), "{total:?}");
+    in_time!(total <= bar(Duration::from_secs(5)), "{total:?}");
 }
 
 /// The buck's envelope applied (ryueda 9.C, design 1037): the plate's
@@ -4165,7 +4230,7 @@ fn an_altium_pcbdoc_of_1000_parts_reads_within_its_bar() {
         "a 1,000-part Altium project read and mapped: {rounds:?} ({})",
         machine()
     );
-    assert!(
+    in_time!(
         judged(&rounds, strict()) < bar(Duration::from_secs(5)),
         "{rounds:?}"
     );
@@ -4218,11 +4283,11 @@ fn an_altium_project_imports_and_updates_within_its_bars() {
     );
     println!("updated after its values changed: {updates:?}");
     let strict = strict();
-    assert!(
+    in_time!(
         judged(&imports, strict) < bar(Duration::from_secs(10)),
         "{imports:?}"
     );
-    assert!(
+    in_time!(
         judged(&updates, strict) < bar(Duration::from_secs(2)),
         "{updates:?}"
     );
@@ -4284,7 +4349,7 @@ fn an_ipc2581_board_of_1000_parts_reads_within_its_bar() {
         "a 1,000-part IPC-2581 board read and mapped: {rounds:?} ({})",
         machine()
     );
-    assert!(
+    in_time!(
         judged(&rounds, strict()) < bar(Duration::from_secs(5)),
         "{rounds:?}"
     );
@@ -4368,11 +4433,11 @@ fn cadence_imports_and_updates_within_their_bars() {
             "a 1,000-part Cadence {what} imported through a warm daemon: {i:?}, updated after one value changed: {u:?} ({})",
             machine()
         );
-        assert!(
+        in_time!(
             judged(i, strict) < bar(Duration::from_secs(10)),
             "{what}: {i:?}"
         );
-        assert!(
+        in_time!(
             judged(u, strict) < bar(Duration::from_secs(2)),
             "{what}: {u:?}"
         );
@@ -4494,7 +4559,7 @@ fn sim_bar(what: &str, rounds: &[Duration], ms: Option<u64>) {
         )
     });
     let got = judged(rounds, strict());
-    assert!(got < bar(Duration::from_millis(ms)), "{rounds:?}");
+    in_time!(got < bar(Duration::from_millis(ms)), "{rounds:?}");
 }
 
 /// The breakout's I²C transient through `sim run` on a warm daemon
@@ -4793,7 +4858,7 @@ fn the_rp2040s_usb_channel_runs_within_its_bar() {
              --nocapture, and set it to twice the slowest round, rounded up to the next 10 ms"
         )
     });
-    assert!(
+    in_time!(
         judged(&rounds, strict()) < bar(Duration::from_millis(ms)),
         "{rounds:?}"
     );
@@ -4871,7 +4936,7 @@ fn the_bucks_ir_drop_runs_within_its_bar() {
              --nocapture, and set it to twice the slowest round, rounded up to the next 10 ms"
         )
     });
-    assert!(
+    in_time!(
         judged(&rounds, strict()) < bar(Duration::from_millis(ms)),
         "{rounds:?}"
     );
@@ -4984,7 +5049,7 @@ fn the_rp2040s_review_brief_within_its_bar() {
              --nocapture, and set it to twice the slowest round, rounded up to the next 10 ms"
         )
     });
-    assert!(
+    in_time!(
         judged(&rounds, strict()) < bar(Duration::from_millis(ms)),
         "{rounds:?}"
     );
@@ -5072,7 +5137,7 @@ fn a_part_is_made_from_lcsc_under_its_bar() {
         "libcomp create --from (KiCad {}), warm, worst of five: {worst:?}",
         if full { "9.0.9" } else { "fixture" }
     );
-    assert!(worst < bar(Duration::from_secs(1)), "{worst:?}");
+    in_time!(worst < bar(Duration::from_secs(1)), "{worst:?}");
 }
 
 /// The rail migration's shape (#1592) as `n` ops on the routed breakout
@@ -5271,8 +5336,8 @@ fn the_refresh_split_reads_the_status_and_its_timings() {
     );
 }
 
-/// The batch bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
-/// ten times over), printed elsewhere as indicative, as the session's is
+/// The batch bar: judged on Linux (asserted with `RYUEDA_BARS=1`, else a
+/// warning ten times over), printed elsewhere as indicative, as the session's is
 /// (#2057). Hosted macOS runners stalled twice in a row on it, 21.1 s and
 /// 23.6 s (nightlies 51557338592 and 51669000237), where the same runner
 /// class measured 443 ms on release/0.13 and `bars.yml` measures about
@@ -5280,11 +5345,8 @@ fn the_refresh_split_reads_the_status_and_its_timings() {
 /// line to print, if any.
 fn batch_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
     if linux {
-        assert!(
-            got < bar_of(BATCH_BAR, strict),
-            "one batch {got:?} against {BATCH_BAR:?}"
-        );
-        None
+        let says = format!("one batch {got:?} against {BATCH_BAR:?}");
+        missed(got < bar_of(BATCH_BAR, strict), strict, &says)
     } else {
         Some(format!(
             "  indicative, not asserted off Linux: one batch {got:?} against {BATCH_BAR:?} \
@@ -5302,11 +5364,16 @@ fn the_batch_bar_is_asserted_on_linux_and_printed_elsewhere() {
             .contains("indicative")
     );
     assert_eq!(batch_judged(Duration::from_millis(300), true, true), None);
+    assert!(
+        batch_judged(slow, false, true)
+            .unwrap()
+            .contains("::warning")
+    );
     assert!(std::panic::catch_unwind(|| batch_judged(slow, true, true)).is_err());
 }
 
-/// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
-/// ten times over), printed elsewhere as indicative (the coxswain's
+/// The session bar: judged on Linux (asserted with `RYUEDA_BARS=1`, else a
+/// warning ten times over), printed elsewhere as indicative (the coxswain's
 /// 2026-12-17 ruling). On macOS each write's freshness check used to pay
 /// ryu-session's write barrier (#1373, ryucad 47), about 23 ms a write on
 /// davids-m4 (sessions of 27.1 to 27.6 s); since ryucad 52.G (#1750) a
@@ -5315,11 +5382,8 @@ fn the_batch_bar_is_asserted_on_linux_and_printed_elsewhere() {
 /// any.
 fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
     if linux {
-        assert!(
-            got < bar_of(SESSION_BAR, strict),
-            "one stdio session {got:?} against {SESSION_BAR:?}"
-        );
-        None
+        let says = format!("one stdio session {got:?} against {SESSION_BAR:?}");
+        missed(got < bar_of(SESSION_BAR, strict), strict, &says)
     } else {
         Some(format!(
             "  indicative, not asserted off Linux: one stdio session {got:?} against {SESSION_BAR:?} \
@@ -5337,6 +5401,12 @@ fn the_session_bar_is_asserted_on_linux_and_printed_elsewhere() {
             .contains("indicative")
     );
     assert_eq!(session_judged(Duration::from_secs(3), true, true), None);
+    let over = Duration::from_secs(101);
+    assert!(
+        session_judged(over, false, true)
+            .unwrap()
+            .contains("::warning")
+    );
     assert!(std::panic::catch_unwind(|| session_judged(slow, true, true)).is_err());
 }
 
@@ -5381,7 +5451,7 @@ fn the_bucks_fabrication_document_builds_warm_under_its_bar() {
         .collect();
     let got = judged(&rounds, strict());
     println!("buck: fabrication document show, warm: {got:?} ({rounds:?})");
-    assert!(got < bar(Duration::from_millis(200)), "{got:?}");
+    in_time!(got < bar(Duration::from_millis(200)), "{got:?}");
 }
 
 /// Design 1357's bars on the scale board with 10,000 parts (100 channels
@@ -5429,9 +5499,9 @@ fn the_scale_boards_assembly_document() {
         "scale board ({} parts): assembly document cold {cold:?}, show {s:?} ({show:?}), pdf {p:?} ({pdf:?})",
         spec.count()
     );
-    assert!(cold < bar(Duration::from_secs(2)), "cold {cold:?}");
-    assert!(s < bar(Duration::from_millis(250)), "show {s:?}");
-    assert!(p < bar(Duration::from_millis(500)), "pdf {p:?}");
+    in_time!(cold < bar(Duration::from_secs(2)), "cold {cold:?}");
+    in_time!(s < bar(Duration::from_millis(250)), "show {s:?}");
+    in_time!(p < bar(Duration::from_millis(500)), "pdf {p:?}");
 }
 
 /// The blocks `ids` of `p`, each laid out as its files have it.
@@ -5510,7 +5580,7 @@ fn two_hundred_rules_judge_the_rp2040_within_the_bar() {
     let got = judged(&rounds, strict());
     println!("200 rules on the RP2040: {found} findings, judged {got:?} of {rounds:?} (bar 50 ms)");
     assert!(found > 0);
-    assert!(got < bar(Duration::from_millis(50)), "{got:?}");
+    in_time!(got < bar(Duration::from_millis(50)), "{got:?}");
 }
 
 /// The second: 20 of the same rules over design 157's 10,000-occurrence
@@ -5542,7 +5612,7 @@ fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
     println!(
         "20 rules on 10,000 occurrences: {found} findings, judged {got:?} of {rounds:?} (bar 1 s)"
     );
-    assert!(got < bar(Duration::from_secs(1)), "{got:?}");
+    in_time!(got < bar(Duration::from_secs(1)), "{got:?}");
 }
 
 /// Design 1361's mesh bars (ryueda 19.F), through a warm daemon whose
@@ -5618,5 +5688,5 @@ fn a_cached_mesh_is_served_within_its_bar() {
     );
     ryueda(&["daemon", "stop"]);
     let judged = judged(&rounds, strict());
-    assert!(judged <= bar(Duration::from_millis(20)), "{rounds:?}");
+    in_time!(judged <= bar(Duration::from_millis(20)), "{rounds:?}");
 }
