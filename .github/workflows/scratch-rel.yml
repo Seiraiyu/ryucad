@@ -1,0 +1,19 @@
+name: Scratch ryueda 29 silk decimals
+on:
+  push:
+    branches: [scratch/ryueda-29-2791]
+permissions:
+  contents: read
+jobs:
+  t:
+    name: silk decimals
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - run: cargo test -p ryu-doc
+      - run: cargo test -p ryueda --lib
+      - run: cargo test -p ryueda --test cli -- silk drc errors
+      - run: cargo clippy -p ryueda -p ryu-doc --all-targets -- -D warnings
