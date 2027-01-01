@@ -93,7 +93,8 @@ pub const fn alias(name: &'static str, of: &'static str) -> Key {
 }
 
 /// The keys every code may carry, declared or not. A code may declare one
-/// again, of the same kind, to say what it holds there ([`find`] reads the
+/// again, of the same kind (or any, where the common one is [`Kind::Any`]),
+/// to say what it holds there ([`find`] reads the
 /// code's own first).
 pub const COMMON: &[Key] = &[
     key(
@@ -173,6 +174,52 @@ pub const COMMON: &[Key] = &[
         Kind::Str,
         "The library component the request read: a pinned component's refusal, whatever its code, names it.",
     ),
+    key(
+        "feature",
+        Kind::Str,
+        "The feature the request read or built: a feature's refusal, whatever its code, names it.",
+    ),
+    key(
+        "sketch",
+        Kind::Str,
+        "The sketch the request read: a sketch's refusal, whatever its code, names it.",
+    ),
+    key(
+        "param",
+        Kind::Str,
+        "The request parameter that named what was refused, whatever the refusal's code.",
+    ),
+    key(
+        "reference",
+        Kind::Str,
+        "The reference the request read, as text: its refusal, whatever its code, names it.",
+    ),
+    key(
+        "transfer",
+        Kind::Obj,
+        "What was read of an imported STEP file before it was refused: its transfer report.",
+    ),
+    key(
+        "parameters",
+        Kind::Any,
+        "The parameters file whose fault stopped what reads it; or the parameters concerned.",
+    ),
+    key(
+        "sheet",
+        Kind::Str,
+        "The sheet the finding is on, or the request read.",
+    ),
+    key("refs", Arr, "What the finding is about, by reference."),
+    key(
+        "review",
+        Kind::Str,
+        "The design review that holds the finding, when `check` repeats one.",
+    ),
+    key(
+        "finding",
+        Kind::Any,
+        "The ID of the finding concerned: a review's, when `check` repeats one.",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -211,7 +258,7 @@ details! {
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
         key("from", Str, "The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F)."),
         key("family", Str, "A component's family."),
-        key("series", Str, "A component series in components.json."),
+        key("series", Any, "A component series in components.json."),
         key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
         alias("parameter", "param"),
         alias("field", "param"),
@@ -359,6 +406,7 @@ details! {
         key("length", Num, "The cell's length, in characters."),
         key("max", Num, "The most characters a cell holds."),
         key("unplaced", Str, "What the mate names that couldn't be placed."),
+        key("suggested", Str, "A value that would do (a tapped hole's depth)."),
     ],
     NotFound => [
         key("near", Arr, "The names nearest the one asked for (KiCad's symbols and libraries), nearest first."),
@@ -454,6 +502,13 @@ details! {
         key("pour", Str, "The pour asked for."),
         key("series", Str, "The component series searched."),
         key("root", Str, "The project searched, by its folder."),
+        key("annotation", Str, "The annotation asked for."),
+        key("a", Str, "The first thing to measure, as given (ryudfm)."),
+        key("b", Str, "The second thing to measure, as given (ryudfm)."),
+        key("connector", Str, "The connector whose parts aren't there, as text."),
+        key("entities", Arr, "The sketch entities there are."),
+        key("kind", Str, "The kind of the part named, when it can't hold what was asked for (`assembly`)."),
+        key("pin", Str, "The pin asked for."),
     ],
     InvalidDocument => [
         key("entity", Str, "The entity at fault."),
@@ -470,6 +525,14 @@ details! {
         key("row", Num, "The row at fault (0 for the file as a whole)."),
         key("column", Str, "The column at fault."),
         key("place", Str, "The row's place in a tree file."),
+        key("file", Str, "The file read."),
+        key("constraint", Str, "The sketch constraint at fault."),
+        key("document", Str, "The document whose file is at fault (ryuplm)."),
+        key("item", Str, "The item whose file is at fault (ryuplm)."),
+        key("names", Arr, "The dimensions missing."),
+        key("part", Str, "The part whose file is at fault."),
+        key("pin", Str, "The pin at fault."),
+        key("terms", Arr, "The query terms a rule may ask of its subject."),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -504,6 +567,7 @@ details! {
         key("project", Str, "The project ID taken."),
         key("view", Str, "The view taken."),
         key("from", Str, "The check finding's ID a review already adopted, under `id` (ryueda 22.F)."),
+        key("mpn", Str, "The manufacturer part number already in the library."),
     ],
     Internal => [
         key("kernel", Str, "What ryukei said, as text."),
@@ -530,6 +594,7 @@ details! {
         key("view", Str, "The view it reads."),
         key("role", Str, "The role that holds the reference, when a reference reads it."),
         key("reference", Str, "The reference, as <part>/<feature>/<name>."),
+        key("connector", Str, "The connector that reads it, as text."),
     ],
     RebuildFailed => [
         key("feature", Str, "The feature that failed."),
@@ -595,6 +660,7 @@ details! {
         key("annotation", Str, "The annotation that would change nothing."),
         key("seed", Str, "The pattern seed that applied nothing."),
         key("instance", Any, "The pattern instance whose axis misses."),
+        key("operation", Str, "What the feature does to its target (`cut`)."),
     ],
     FeatureNoEffect => [
         key("part", Str, "The part."),
@@ -619,6 +685,8 @@ details! {
         key("label", Str, "The label asked for."),
         key("project", Str, "The project ID the label was looked for in."),
         key("param", Str, "The request parameter that named the label."),
+        key("item", Str, "The item whose label is missing (ryuplm)."),
+        key("rev", Str, "The revision asked for, as given."),
     ],
     DrcFailed => [
         key("report", Obj, "The board's DRC report: `board`, `findings` and `drc`."),
@@ -1417,6 +1485,10 @@ details! {
         key("source", Any, "The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file)."),
         key("ours", Any, "ryueda: the BLAKE3 of the project's file now; null when it was deleted."),
         key("taken", Bool, "ryueda: whether `--take source` took the source's version."),
+        key("layer", Str, "ryueda: the layer of copper areas the source has and the import never wrote."),
+        key("reason", Str, "ryueda: why, as a word agents branch on."),
+        key("count", Num, "ryueda: how many copper areas the source has that the import never wrote."),
+        key("paths", Arr, "ryueda: those areas' files."),
     ],
     ImportMissing => [
         key("item", Str, "The item the source no longer has, or whose line it lost."),
@@ -1917,6 +1989,7 @@ details! {
     ],
     RuleInvalid => [
         key("rule", Str, "The rule's full layered ID, when its file names one."),
+        key("layer", Str, "The rule layer whose file it is in (`org`, `lib`, `project`, `me`)."),
     ],
     AmbiguousRef => [
         key("given", Str, "The reference as given."),
@@ -2887,12 +2960,37 @@ details! {
         key("port", Str, "`bus_member_out_of_range`: the array port's name."),
         key("entry", Str, "`bus_range`: the harness entry not joined, a range (ryueda 25.C)."),
         key("label", Str, "`bus_range`: the label of the bus it sits on."),
+        key("count", Num, "How many were left out, when counted."),
+        key("layer", Str, "Its layer, as the source names it."),
+        key("nets", Arr, "The nets concerned, as the source names them."),
+        key("pins", Arr, "The stacked pins merged."),
+        key("at", Arr, "Where, [x, y] nm."),
     ],
     ImportRuleDropped => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The rule's name."),
         key("condition", Str, "Its condition as written, when that is what ryueda can't say."),
-        key("constraint", Str, "Its constraint, when that is what ryueda can't say."),
+        key("constraint", Any, "Its constraint, when that is what ryueda can't say."),
+        key("name", Str, "The rule's name, as the source gives it."),
+        key("kind", Str, "The rule's kind in the source (`Width`, `directive`)."),
+        key("reason", Str, "Why, as a word agents branch on (`under_rule`, `drawn_gap`, `not_in_source`)."),
+        key("expression", Str, "Its scope as written."),
+        key("clause", Str, "The clause of its condition ryueda's queries can't say."),
+        key("severity", Str, "Its own severity, which ryueda sets by check."),
+        key("entries", Arr, "The entries of its table ryueda can't say."),
+        key("settings", Arr, "The settings left out of it."),
+        key("by", Any, "What overrides it: the rules, or the one."),
+        key("left", Any, "What of it was left out."),
+        key("layer", Str, "The layer it was for."),
+        key("nets", Arr, "The nets it was for."),
+        key("parts", Arr, "The parts it was for."),
+        key("track", Str, "The source's ID of the track that decided the value."),
+        key("value_nm", Num, "Its value, in nanometres."),
+        key("altium_nm", Num, "Altium's value, in nanometres."),
+        key("kicad_nm", Num, "KiCad's value, in nanometres."),
+        key("drawn_nm", Num, "The value as drawn, in nanometres."),
+        key("taken_nm", Num, "The value ryueda took instead, in nanometres."),
+        key("impedance_nets", Num, "How many nets its impedance was for."),
     ],
     ImportViaInPad => [
         key("source", Str, "The source file, as the import names it."),
@@ -2912,6 +3010,8 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The library item, as `<library> <name>`."),
         key("id", Str, "The ID it was imported under."),
+        key("kind", Str, "What differs: `symbol` or `footprint`."),
+        key("symbol", Str, "The symbol it was compared with."),
     ],
     ImportPartMoved => [
         key("source", Str, "The source file, as the import names it."),
@@ -2933,15 +3033,20 @@ details! {
         key("item", Str, "What was renamed, as the source names it."),
         key("to", Str, "The name ryueda writes."),
         key("names", Arr, "Every name the source gives it, when it gives several."),
+        key("count", Num, "How many were renamed, when counted."),
+        key("reason", Str, "Why, as a word agents branch on (`designator_reused`)."),
     ],
     ImportStackupGuessed => [
         key("source", Str, "The source file, as the import names it."),
         key("copper", Num, "Its copper layers."),
+        key("item", Str, "What was guessed (`stackup`)."),
+        key("reason", Str, "Why, as a word agents branch on (`legacy_dielectrics`)."),
     ],
     ImportNetlistDiffers => [
         key("pins", Arr, "The pins (`<designator>.<pin>`) on another net than the source's."),
-        key("source", Arr, "The source's net they were on: its pins."),
+        key("source", Any, "The source's net they were on: its pins."),
         key("now", Arr, "The project's net the first of them is on now: its pins; null when it is on none."),
+        key("item", Str, "The board's net, as the source names it."),
     ],
     ImportUnreadable => [
         key("stream", Str, "The stream inside a compound file (`Comp/Data`); empty for the file itself."),
@@ -2953,6 +3058,8 @@ details! {
     ],
     ImportCodepageAssumed => [
         key("count", Num, "How many values held bytes outside ASCII."),
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "What was read in it (`text`)."),
     ],
     ImportConnectionAmbiguous => [
         key("source", Str, "The source file, as the import names it."),
@@ -2978,6 +3085,7 @@ details! {
         key("layer", Str, "Its layer, as the source names it."),
         key("reason", Str, "Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`)."),
         key("count", Num, "How many of the kind were left out."),
+        key("texts", Arr, "The texts concerned: `{text, layer, why, drawing?}` each."),
     ],
     ImportViaNetInferred => [
         key("source", Str, "The source file, as the import names it."),
@@ -3964,7 +4072,9 @@ mod tests {
                 // A common key declared again refines it: the same kind.
                 if let Some(c) = COMMON.iter().find(|c| c.name == k.name) {
                     assert!(
-                        k.alias_of.is_none() && c.alias_of.is_none() && k.kind == c.kind,
+                        k.alias_of.is_none()
+                            && c.alias_of.is_none()
+                            && (k.kind == c.kind || c.kind == Kind::Any),
                         "{code:?}: `{}` refines the common key as another kind",
                         k.name
                     );

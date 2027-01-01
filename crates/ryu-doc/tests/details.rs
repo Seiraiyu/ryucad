@@ -141,25 +141,38 @@ fn skip(s: &[u8], mut i: usize) -> usize {
     }
 }
 
-/// Each `Error::new(Code::…, …)` in `text` with the literal keys its own
-/// chain of `.with("…", …)` adds: the line, the codes its first argument
-/// names and the keys.
+/// Each call in `text` that makes an error or a finding of a code it names
+/// (`Error::new(if a { Code::X } else { Code::Y }, …)`, and any call whose
+/// first argument is a code: `Fault::warning(Code::X, …)`, a helper's
+/// `fail(Code::X, …)`), with the literal keys its own chain of
+/// `.with("…", …)` adds: the line, the codes and the keys.
 fn sent(text: &str) -> Vec<(usize, Vec<String>, Vec<String>)> {
-    const NEW: &str = "Error::new(";
     let s = text.as_bytes();
     let word = |t: &str| -> String {
         t.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
             .collect()
     };
-    let mut out = Vec::new();
-    for (at, _) in text.match_indices(NEW) {
-        let open = at + NEW.len() - 1;
-        let first = text[open + 1..].split(',').next().unwrap_or_default();
-        let codes: Vec<String> = first.split("Code::").skip(1).map(word).collect();
-        if codes.is_empty() {
-            continue;
+    // Every `(` right after a name, once, with its first argument.
+    let calls = text.match_indices('(').filter_map(|(open, _)| {
+        let before = open.checked_sub(1).map(|i| s[i])?;
+        if !(before.is_ascii_alphanumeric() || before == b'_') {
+            return None;
         }
+        let at = skip(s, open + 1);
+        let first = if text[..open].ends_with("Error::new") {
+            text[at..].split(',').next()?
+        } else {
+            let end =
+                text[at..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))?;
+            s[skip(s, at + end)..].starts_with(b",").then_some(())?;
+            &text[at..at + end]
+        };
+        let codes: Vec<String> = first.split("Code::").skip(1).map(word).collect();
+        (!codes.is_empty()).then_some((open, codes))
+    });
+    let mut out = Vec::new();
+    for (open, codes) in calls {
         let mut keys = Vec::new();
         let mut i = skip(s, close(s, open) + 1);
         while s[i..].starts_with(b".with(") {
@@ -170,7 +183,9 @@ fn sent(text: &str) -> Vec<(usize, Vec<String>, Vec<String>)> {
             }
             i = skip(s, close(s, open) + 1);
         }
-        out.push((text[..at].matches('\n').count() + 1, codes, keys));
+        if !keys.is_empty() {
+            out.push((text[..open].matches('\n').count() + 1, codes, keys));
+        }
     }
     out
 }
@@ -190,6 +205,11 @@ fn the_scan_reads_a_chain() {
             .with("step", x::<'static>()),
         ryu_doc::Error::new(if a { Code::Io } else { Code::Usage }, "m").with("path", p);
         Error::new(code, "m").with("unread", 1);
+        fail(crate::Code::Io, "m").with("path", p); f(Code::Io).with("none", 1);
+        Note::warning(
+            Code::Usage, // why
+            "m").with("hint", 1);
+        match x { Code::Io => Error::new(Code::Io, "bare"), }
     "##;
     let codes = |c: &[&str]| c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
     assert_eq!(
@@ -197,15 +217,17 @@ fn the_scan_reads_a_chain() {
         [
             (3, codes(&["NotFound"]), codes(&["part", "near", "step"])),
             (12, codes(&["Io", "Usage"]), codes(&["path"])),
+            (14, codes(&["Io"]), codes(&["path"])),
+            (15, codes(&["Usage"]), codes(&["hint"])),
         ]
     );
 }
 
 /// Every key an error is made with in the sources is one its code declares
 /// (#2848): a test may never raise that error, and a debug build panics on
-/// it. This reads `Error::new(Code::…).with("…", …)` chains; a code or key
-/// held in a variable, or a key added later, is checked by `Error::with`
-/// as a test makes the error.
+/// it. This reads the chains of [`sent`]; a code or key held in a variable,
+/// or a key added later, is checked by `Error::with` as a test makes the
+/// error.
 #[test]
 fn every_key_the_sources_send_is_declared() {
     use ryu_doc::error::Code;

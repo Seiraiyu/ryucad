@@ -16,6 +16,16 @@ common
   class str The net class the request read: a class's refusal, whatever its code, names it.
   alias str The library alias the request read through: a library's refusal, whatever its code, names it.
   component str The library component the request read: a pinned component's refusal, whatever its code, names it.
+  feature str The feature the request read or built: a feature's refusal, whatever its code, names it.
+  sketch str The sketch the request read: a sketch's refusal, whatever its code, names it.
+  param str The request parameter that named what was refused, whatever the refusal's code.
+  reference str The reference the request read, as text: its refusal, whatever its code, names it.
+  transfer obj What was read of an imported STEP file before it was refused: its transfer report.
+  parameters any The parameters file whose fault stopped what reads it; or the parameters concerned.
+  sheet str The sheet the finding is on, or the request read.
+  refs arr What the finding is about, by reference.
+  review str The design review that holds the finding, when `check` repeats one.
+  finding any The ID of the finding concerned: a review's, when `check` repeats one.
 
 invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
@@ -32,12 +42,20 @@ invalid_document exit 1 "Invalid document"
   row num The row at fault (0 for the file as a whole).
   column str The column at fault.
   place str The row's place in a tree file.
+  file str The file read.
+  constraint str The sketch constraint at fault.
+  document str The document whose file is at fault (ryuplm).
+  item str The item whose file is at fault (ryuplm).
+  names arr The dimensions missing.
+  part str The part whose file is at fault.
+  pin str The pin at fault.
+  terms arr The query terms a rule may ask of its subject.
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
   from str The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F).
   family str A component's family.
-  series str A component series in components.json.
+  series any A component series in components.json.
   datasheet str A component series' catalogue PDF, where the numbers it needs are.
   parameter str An older spelling of `param`, carried beside it.
   field str An older spelling of `param`, carried beside it.
@@ -97,7 +115,7 @@ invalid_param exit 1 "Invalid param"
   choice any The choice at fault.
   conflict any The conflict the choice is for.
   latest str The latest label.
-  token str The token at fault.
+  token any The token at fault, as given.
   topic str The topic at fault.
   source str The source at fault.
   library str The library at fault.
@@ -185,6 +203,7 @@ invalid_param exit 1 "Invalid param"
   length num The cell's length, in characters.
   max num The most characters a cell holds.
   unplaced str What the mate names that couldn't be placed.
+  suggested str A value that would do (a tapped hole's depth).
 
 duplicate_id exit 1 "Duplicate ID"
   id str The ID already taken.
@@ -201,6 +220,7 @@ duplicate_id exit 1 "Duplicate ID"
   project str The project ID taken.
   view str The view taken.
   from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
+  mpn str The manufacturer part number already in the library.
 
 not_found exit 1 "Not found"
   near arr The names nearest the one asked for (KiCad's symbols and libraries), nearest first.
@@ -296,6 +316,13 @@ not_found exit 1 "Not found"
   pour str The pour asked for.
   series str The component series searched.
   root str The project searched, by its folder.
+  annotation str The annotation asked for.
+  a str The first thing to measure, as given (ryudfm).
+  b str The second thing to measure, as given (ryudfm).
+  connector str The connector whose parts aren't there, as text.
+  entities arr The sketch entities there are.
+  kind str The kind of the part named, when it can't hold what was asked for (`assembly`).
+  pin str The pin asked for.
 
 rebuild_failed exit 1 "Rebuild failed"
   feature str The feature that failed.
@@ -373,6 +400,7 @@ dependency_failed exit 1 "Dependency failed"
   view str The view it reads.
   role str The role that holds the reference, when a reference reads it.
   reference str The reference, as <part>/<feature>/<name>.
+  connector str The connector that reads it, as text.
 
 property_invalid exit 1 "Property invalid"
   property str The property at fault.
@@ -393,6 +421,7 @@ operation_no_effect exit 1 "Operation no effect"
   annotation str The annotation that would change nothing.
   seed str The pattern seed that applied nothing.
   instance any The pattern instance whose axis misses.
+  operation str What the feature does to its target (`cut`).
 
 feature_no_effect exit 1 "Feature no effect"
   part str The part.
@@ -429,6 +458,8 @@ label_not_found exit 1 "Label not found"
   label str The label asked for.
   project str The project ID the label was looked for in.
   param str The request parameter that named the label.
+  item str The item whose label is missing (ryuplm).
+  rev str The revision asked for, as given.
 
 net_ambiguous exit 1 "Net ambiguous"
   reference str The net as written.
@@ -533,12 +564,37 @@ import_dropped exit 1 "Import dropped"
   port str `bus_member_out_of_range`: the array port's name.
   entry str `bus_range`: the harness entry not joined, a range (ryueda 25.C).
   label str `bus_range`: the label of the bus it sits on.
+  count num How many were left out, when counted.
+  layer str Its layer, as the source names it.
+  nets arr The nets concerned, as the source names them.
+  pins arr The stacked pins merged.
+  at arr Where, [x, y] nm.
 
 import_rule_dropped exit 1 "Import rule dropped"
   source str The source file, as the import names it.
   item str The rule's name.
   condition str Its condition as written, when that is what ryueda can't say.
-  constraint str Its constraint, when that is what ryueda can't say.
+  constraint any Its constraint, when that is what ryueda can't say.
+  name str The rule's name, as the source gives it.
+  kind str The rule's kind in the source (`Width`, `directive`).
+  reason str Why, as a word agents branch on (`under_rule`, `drawn_gap`, `not_in_source`).
+  expression str Its scope as written.
+  clause str The clause of its condition ryueda's queries can't say.
+  severity str Its own severity, which ryueda sets by check.
+  entries arr The entries of its table ryueda can't say.
+  settings arr The settings left out of it.
+  by any What overrides it: the rules, or the one.
+  left any What of it was left out.
+  layer str The layer it was for.
+  nets arr The nets it was for.
+  parts arr The parts it was for.
+  track str The source's ID of the track that decided the value.
+  value_nm num Its value, in nanometres.
+  altium_nm num Altium's value, in nanometres.
+  kicad_nm num KiCad's value, in nanometres.
+  drawn_nm num The value as drawn, in nanometres.
+  taken_nm num The value ryueda took instead, in nanometres.
+  impedance_nets num How many nets its impedance was for.
 
 import_via_in_pad exit 1 "Import via in pad"
   source str The source file, as the import names it.
@@ -558,6 +614,8 @@ import_symbol_differs exit 1 "Import symbol differs"
   source str The source file, as the import names it.
   item str The library item, as `<library> <name>`.
   id str The ID it was imported under.
+  kind str What differs: `symbol` or `footprint`.
+  symbol str The symbol it was compared with.
 
 import_sim_model_dropped exit 1 "Import sim model dropped"
   source str The source file, as the import names it.
@@ -587,15 +645,20 @@ import_renamed exit 1 "Import renamed"
   item str What was renamed, as the source names it.
   to str The name ryueda writes.
   names arr Every name the source gives it, when it gives several.
+  count num How many were renamed, when counted.
+  reason str Why, as a word agents branch on (`designator_reused`).
 
 import_stackup_guessed exit 1 "Import stackup guessed"
   source str The source file, as the import names it.
   copper num Its copper layers.
+  item str What was guessed (`stackup`).
+  reason str Why, as a word agents branch on (`legacy_dielectrics`).
 
 import_netlist_differs exit 1 "Import netlist differs"
   pins arr The pins (`<designator>.<pin>`) on another net than the source's.
-  source arr The source's net they were on: its pins.
+  source any The source's net they were on: its pins.
   now arr The project's net the first of them is on now: its pins; null when it is on none.
+  item str The board's net, as the source names it.
 
 import_unreadable exit 1 "Import unreadable"
   stream str The stream inside a compound file (`Comp/Data`); empty for the file itself.
@@ -607,6 +670,8 @@ import_unreadable exit 1 "Import unreadable"
 
 import_codepage_assumed exit 1 "Import codepage assumed"
   count num How many values held bytes outside ASCII.
+  source str The source file, as the import names it.
+  item str What was read in it (`text`).
 
 import_connection_ambiguous exit 1 "Import connection ambiguous"
   source str The source file, as the import names it.
@@ -632,6 +697,7 @@ import_feature_dropped exit 1 "Import feature dropped"
   layer str Its layer, as the source names it.
   reason str Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`).
   count num How many of the kind were left out.
+  texts arr The texts concerned: `{text, layer, why, drawing?}` each.
 
 import_via_net_inferred exit 1 "Import via net inferred"
   source str The source file, as the import names it.
@@ -1222,6 +1288,7 @@ lint_mandatory exit 1 "Lint mandatory"
 
 rule_invalid exit 1 "Rule invalid"
   rule str The rule's full layered ID, when its file names one.
+  layer str The rule layer whose file it is in (`org`, `lib`, `project`, `me`).
 
 rule_overridden exit 1 "Rule overridden"
   rule str The rule whose derived instruction gave way.
@@ -2403,6 +2470,10 @@ import_conflict exit 1 "Import conflict"
   source any The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file).
   ours any ryueda: the BLAKE3 of the project's file now; null when it was deleted.
   taken bool ryueda: whether `--take source` took the source's version.
+  layer str ryueda: the layer of copper areas the source has and the import never wrote.
+  reason str ryueda: why, as a word agents branch on.
+  count num ryueda: how many copper areas the source has that the import never wrote.
+  paths arr ryueda: those areas' files.
 
 import_missing exit 1 "Import missing"
   item str The item the source no longer has, or whose line it lost.
