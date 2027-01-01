@@ -53,7 +53,7 @@ jobs:
     # theirs start at once; if it fails there, these run all the same.
     needs: ryudfm_board
     if: ${{ !cancelled() }}
-    runs-on: ${{ inputs.product && 'ryucad-bars' || inputs.runner }}
+    runs-on: ${{ inputs.product && 'ubuntu-latest' || inputs.runner }}
     timeout-minutes: ${{ inputs.product && 350 || 120 }}
     defaults:
       run:
