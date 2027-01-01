@@ -1185,3 +1185,45 @@ fn faces_asked_whether_they_mesh_are_estimated_once() {
     });
     assert!(matches!(r, Err(Error::MeshTooLarge { .. })), "{r:?}");
 }
+
+/// #2673: a cancel during the estimate waits for the patch in hand and no
+/// more, in the closer estimate too. Every face was estimated before it
+/// was seen, seconds on a part of large spline faces. Counted, never
+/// timed: the flag is set as the `at`th patch is bounded, and that is the
+/// last one.
+#[test]
+fn an_estimate_stops_at_the_patch_in_hand() {
+    use crate::geom::nurbs::watch;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let bytes = include_bytes!("../../tests/data/race-482.body");
+    let b = crate::codec::decode_body(bytes).unwrap();
+    let faces: Vec<FaceId> = b.faces().collect();
+    let params = MeshParams::new(1.4e-4, 0.15);
+    let targets = params.targets().unwrap();
+    let mut geoms: Vec<Option<FaceGeom>> = vec![None; b.faces.slot_count()];
+    for &f in &faces {
+        geoms[f.index()] = Some(FaceGeom::new(&b, f, &targets));
+    }
+    let boxes = boxes(&faces, &geoms, &[]);
+    type Estimate = fn(&[EstimateBox], &MeshParams, &Meter) -> u64;
+    for (name, estimate) in [
+        ("estimate", estimate as Estimate),
+        ("closer_estimate", closer_estimate),
+    ] {
+        let run = |at: usize| {
+            let flag = Arc::new(AtomicBool::new(false));
+            let w = Work::unlimited().with_cancel(&flag);
+            let m = Meter::new(&w);
+            let n = watch::count(at, &flag, || {
+                estimate(&boxes, &params, &m);
+            });
+            (n, m.halted())
+        };
+        let (all, halted) = run(usize::MAX);
+        assert!(!halted && all > 1000, "{name}: {all} patches");
+        for at in (1..all).step_by(all / 20 + 1) {
+            assert_eq!(run(at), (at, true), "{name}, cancelled at {at} of {all}");
+        }
+    }
+}
