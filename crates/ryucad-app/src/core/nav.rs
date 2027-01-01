@@ -868,6 +868,29 @@ impl Cull {
         }
     }
 
+    /// Whether nothing in the box around `corners` shows between `lo` and
+    /// `hi`, in normalized device coordinates: all of it is behind the eye,
+    /// or what is in front lies beyond one of their four sides. Each side
+    /// is a plane through the eye, so this holds for a box partly behind
+    /// the eye, whose corners have no one place on screen.
+    pub fn misses(&self, corners: &[[f64; 3]; 8], lo: [f64; 2], hi: [f64; 2]) -> bool {
+        let mut inside = [false; 5];
+        for p in corners {
+            let rel = sub(*p, self.eye);
+            let (x, y, z) = (dot(rel, self.r), dot(rel, self.u), dot(rel, self.f));
+            let s = if self.perspective { z } else { 1.0 };
+            let (w, h) = (self.hw * s, self.hh * s);
+            // A hair for rounding, by the size of what is subtracted.
+            let (ex, ey) = (1e-9 * (x.abs() + w.abs()), 1e-9 * (y.abs() + h.abs()));
+            inside[0] |= x - lo[0] * w >= -ex;
+            inside[1] |= x - hi[0] * w <= ex;
+            inside[2] |= y - lo[1] * h >= -ey;
+            inside[3] |= y - hi[1] * h <= ey;
+            inside[4] |= !self.perspective || z > 0.0;
+        }
+        !inside.iter().all(|i| *i)
+    }
+
     /// How much of the box `lo`..`hi` is in view: [`Sight::Out`] only
     /// when all of it lies beyond one side, or behind the eye; [`Sight::In`]
     /// when every corner is inside every side. The depth range is made
