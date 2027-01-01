@@ -54,7 +54,7 @@ board.lint.layers e195cfeffb9c4ba94d81ff866679bb89
 board.lint.mandatory 7cca8d9fa701e9e33fea2225a37c12aa
 board.lint.rules 48c5a4fe829b5c8190b2788fe3101aa6
 board.lint.scoped e12a024c9103039fd00f908b0983b597
-board.near 5ef20f472b07463a18d0200c0f9149fa
+board.near dba95d4e34e72cf0fd9b0a7f337e208e
 board.overlaps 1b75db80ce3e592b14c5b4f7025b8ce2
 board.place.prefer 7295e85291b5eb5dfb6392777871390b
 board.route.candidates c746bfc59623099d82716a1795a0726d
