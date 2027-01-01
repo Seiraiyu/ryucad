@@ -176,6 +176,9 @@ pub struct InFile {
     pub pad_drills: BTreeMap<(Vec<Key>, String), Vec<Option<Piece>>>,
     /// Every clearance the file's rules state, in its units.
     pub rules: BTreeSet<i64>,
+    /// Whether the file states a clearance, and one from holes, for the
+    /// whole board: the board's own setting may be the preset's otherwise.
+    pub whole_board: (bool, bool),
 }
 
 /// One end of a gap, as the import's model names it.

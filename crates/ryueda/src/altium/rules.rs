@@ -664,6 +664,10 @@ pub fn apply(
             "Clearance" => {
                 set.clearance_nm = len(p, "GAP", r);
                 clearances(p, set, source, notes, r);
+                if all {
+                    b.in_file.whole_board =
+                        (set.clearance_nm.is_some(), set.hole_clearance_nm.is_some());
+                }
             }
             "Width" => {
                 let pref = len(p, "PREFEREDWIDTH", r).or_else(|| len(p, "MINLIMIT", r));
