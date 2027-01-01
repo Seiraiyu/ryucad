@@ -926,14 +926,25 @@ impl Rays<'_> {
         }
         hits.sort_by(|x, y| x.0.lo().total_cmp(&y.0.lo()));
         let at = |h: &(Interval, bool, usize)| (p + d * (0.5 * (h.0.lo() + h.0.hi())), h.2);
-        let mut k = 0;
-        while let [a, b, ..] = &hits[k..]
-            && a.1 != b.1
-            && self.pinch.same(at(a), at(b))
-        {
-            k += 2;
+        // Crossings passed by with an opposite one too near to tell apart,
+        // which needn't be the next: two pinches side by side can come as
+        // both one way, then both the other. An outline's crossings
+        // alternate, so at an opposite one near none of those kept, the
+        // first kept decides.
+        let mut kept: Vec<usize> = Vec::new();
+        for (k, h) in hits.iter().enumerate() {
+            if kept.last().is_none_or(|&l| hits[l].1 == h.1) {
+                kept.push(k);
+                continue;
+            }
+            let near = |&l: &usize| self.pinch.same(at(&hits[l]), at(h));
+            let Some(l) = kept.iter().rposition(near) else {
+                break;
+            };
+            kept.remove(l);
         }
-        let (first, left, _) = *hits.get(k)?;
+        let k = *kept.first()?;
+        let (first, left, _) = hits[k];
         let clear = |x: &Interval| x.lo() > first.hi();
         if hits[k + 1..].iter().all(|h| clear(&h.0)) && unsettled.iter().all(clear) {
             Some(left)
@@ -1032,6 +1043,49 @@ mod tests {
         // A point of the face is as it was.
         let (from, target) = (Point2::new(0.5, 0.2), Point2::new(0.0, 0.3));
         assert_eq!(rays(&Within(1e-7)).first_crossing(from, target), Some(true));
+    }
+
+    /// Two slots side by side, all four sides within tolerance: the second
+    /// slot's near side is crossed over the first's far one, so a ray meets
+    /// two crossings one way and then two the other. All four are passed.
+    #[test]
+    fn two_crossed_strips_side_by_side_are_passed_together() {
+        // A square with slots of no certain width at 0, 1e-8 and 2e-8 in
+        // from its left side: each line runs up or down through y = 0.5.
+        let line = |x: f64, up: bool| {
+            let (a, b) = (Point2::new(x, 0.1), Point2::new(x, 0.9));
+            let (a, b) = if up { (a, b) } else { (b, a) };
+            Chain2::new(&Curve2::Line2(Line2::through(a, b).unwrap()), 0.0, 0.8)
+        };
+        let run = |ways: &[bool], far: bool| {
+            let mut chains: Vec<Chain2> = (0..ways.len())
+                .map(|k| line(1e-8 * k as f64, ways[k]))
+                .collect();
+            chains.push(line(0.5, far));
+            let rays = Rays {
+                chains: &chains,
+                joints: &[],
+                corners: &[],
+                periods: [None, None],
+                tree: None,
+                tested: &Cell::new(0),
+                pinch: &Within(1e-7),
+            };
+            rays.first_crossing(Point2::new(-0.5, 0.5), Point2::new(0.5, 0.5))
+        };
+        for way in [true, false] {
+            let back = !way;
+            // As they truly lie, then crossed over: the first crossing met
+            // runs the wrong way, and the far side decides.
+            let truly = run(&[back, way, back, way], back);
+            assert_eq!(truly, Some(back));
+            assert_eq!(run(&[way, back, way, back], back), truly);
+            assert_eq!(run(&[way, way, back, back], back), truly);
+            assert_eq!(run(&[way, way, way, back, back, back], back), truly);
+            // One over: a line that nothing passes decides.
+            assert_eq!(run(&[way, way, back], back), Some(way));
+            assert_eq!(run(&[way, way], back), Some(way));
+        }
     }
 
     fn face_on(body: &Body, pred: impl Fn(&crate::geom::Surface) -> bool) -> FaceId {
