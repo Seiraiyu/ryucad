@@ -14,7 +14,7 @@ jobs:
       - run: rustup toolchain install
       - run: |
           cargo build -p ryueda --release; cp target/release/ryueda /tmp/ryueda-new
-          git checkout -q 4b703e7d9e4831e0b3749422fc9faac616736f7f -- crates; find crates -name '*.rs' -exec touch {} +
+          git checkout -q 1b44ca55d89f8fc3baa29325526eec657e1bc3ff -- crates; find crates -name '*.rs' -exec touch {} +
           cargo build -p ryueda --release; cp target/release/ryueda /tmp/ryueda-old
           git checkout -q HEAD -- crates; sha256sum /tmp/ryueda-*
           sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/f.log 2>&1 || tail -5 /tmp/f.log
