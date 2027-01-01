@@ -264,6 +264,9 @@ impl Written {
             self.clearances.extend(p.gap_nm);
             self.widths.extend(p.width_nm);
         }
+        for p in r.layers.values().filter_map(|l| l.pair) {
+            self.clearances.extend(p.gap_nm);
+        }
     }
 }
 

@@ -689,7 +689,9 @@ pub(crate) fn dispatch(
             part,
             participant,
             rev,
-        } => view::appearance_get(session, live, part, participant, rev),
+        } => view::appearance_get(session, live, part, participant, rev)?
+            .into_json()
+            .map(|a| a.result),
         Request::AppearanceSet {
             entities,
             colour,

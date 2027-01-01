@@ -150,7 +150,7 @@ pub fn answer(
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
-    let external = session.refresh_changes()?;
+    let external = ryu_session::fresh::before_request(|| session.refresh_changes())?;
     let before = live.as_deref().map(Live::snapshot);
     if let Some(l) = live.as_deref_mut() {
         if !external.is_empty() {
@@ -1057,7 +1057,7 @@ fn told(live: &mut Live<Plm>, session: &Session, keep: bool) {
 pub fn settle(slot: &mut Option<Session>, live: &mut Live<Plm>, root: &Path) {
     let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
-        let external = s.refresh_changes()?;
+        let external = ryu_session::fresh::before_request(|| s.refresh_changes())?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
             live.prune(|t| crate::refs::stands(s, t));

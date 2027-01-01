@@ -272,6 +272,7 @@ pub fn outline_with(
     // and apart from the others, and whether every loop is simple, is
     // the board's own judge's, exactly.
     let judged = crate::board::file::Board {
+        outlined_texts: false,
         mcad: None,
         name: String::new(),
         design: crate::id::Id::parse("judged", "design").expect("an ID"),
@@ -321,6 +322,7 @@ mod tests {
         assert_eq!(o.edges.len(), 4);
         assert!(c.is_empty());
         let mut b = crate::board::file::Board {
+            outlined_texts: false,
             mcad: None,
             name: "b".into(),
             design: crate::id::Id::parse("d", "d").unwrap(),
