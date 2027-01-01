@@ -3588,6 +3588,55 @@ pub(crate) mod tests {
         assert_eq!(s.rebuilt(&frame).unwrap().hash, hash);
     }
 
+    /// #2824: a session counts what it holds besides parts' rebuilds as it
+    /// changes, and it is what one opened over the same files counts. (Debug
+    /// builds count it all again each time, its names too.)
+    #[test]
+    fn what_the_session_holds_is_counted_as_parts_change_and_go() {
+        let (dir, _) = project();
+        for (at, part) in [("b1", "bolt"), ("p1", "plate")] {
+            place_in(dir.path(), "frame", at, part, json!("working"), [0.0; 3]);
+        }
+        let open = || Session::open(dir.path()).unwrap().with_budget(1 << 30);
+        let mut s = open();
+        let frame = id("frame");
+        let fixed = |s: &mut Session| {
+            s.rebuilt(&frame).unwrap();
+            s.model(&frame, &Rev::Working).unwrap();
+            s.trim();
+            let f = s.budget_status()["fixed"].clone();
+            (f["occurrences"].clone(), f["file_bytes"].clone())
+        };
+        assert_eq!(fixed(&mut s).0, 2);
+        for (method, params, placed) in [
+            (
+                "feature.edit",
+                json!({"part": "bolt", "id": "shank", "params": {"radius": 4}}),
+                2,
+            ),
+            (
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": "b2", "of": "bolt"}),
+                3,
+            ),
+            // The slab, known already, is learnt again with more names.
+            (
+                "feature.add",
+                json!({"part": "plate", "type": "box", "id": "slot", "operation": "cut",
+                       "targets": ["slab"], "params": {"x": 10, "y": 10, "z": 5}}),
+                3,
+            ),
+            ("feature.delete", json!({"part": "frame", "id": "b1"}), 2),
+            ("feature.delete", json!({"part": "frame", "id": "p1"}), 1),
+            ("part.delete", json!({"part": "plate"}), 1),
+        ] {
+            call(&mut s, method, params).unwrap();
+            let now = fixed(&mut s);
+            assert_eq!(now.0, placed, "after {method}");
+            assert_eq!(now, fixed(&mut open()), "after {method}");
+        }
+    }
+
     #[test]
     fn instances_are_added_and_edited_through_the_protocol() {
         let (dir, mut s) = project();
