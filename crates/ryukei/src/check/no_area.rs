@@ -9,9 +9,12 @@
 //!
 //! [`WIDTH`] is what rounding leaves, far under the linear resolution. CAD
 //! systems write steps a few nanometres high, and the long thin faces
-//! beside them are right: four of KiCad's models have faces 1 to 5 nm
+//! beside them are right: six of KiCad's models have faces 1 to 5 nm
 //! wide on average, wound as they should be, in bodies that import, and
-//! refusing them would refuse the import.
+//! refusing them would refuse the import. Nor does it grow with the
+//! distance from the origin: 500 m out, where rounding alone can move a
+//! worked-out point by more, a flat face may be missed, and no sound one is
+//! named.
 //!
 //! For an outline that doesn't cross itself the signed area is the area,
 //! so a sound face is named only when it is as thin as that. What is left
@@ -259,7 +262,10 @@ mod tests {
             match to {
                 To::Line => {
                     let q = corners[(i + 1) % n].0;
-                    let c = b.add_curve(Curve::Line(Line::through(*p, q).unwrap()));
+                    // A file's line has its direction, however short the
+                    // edge on it.
+                    let to = *p + (q - *p) * (1.0 / p.distance(q));
+                    let c = b.add_curve(Curve::Line(Line::through(*p, to).unwrap()));
                     (c, [0.0, p.distance(q)], false)
                 }
                 To::Along(c, t) => (b.add_curve(c.clone()), *t, false),
@@ -365,21 +371,58 @@ mod tests {
         assert!(!no_area(&b, face));
     }
 
-    /// KiCad's HDSP-4832: a step 4.4 nm high along a millimetre, wound as
-    /// it should be, in a body that imports. And a speck 30 nm across.
+    /// The long face beside a step in KiCad's HDSP-4832, by the points its
+    /// file gives: 1 mm by 4.4 nm, wound as it should be, in a body that
+    /// imports. It is why the limit isn't the linear resolution.
     #[test]
     fn a_step_of_nanometres_is_a_face() {
+        let (y0, z0) = (0.00127, 3.828580853739e-7);
+        let (y1, z1) = (0.001270004366895, 3.820092469099e-7);
+        let [a, b, c, d] = [
+            [0.00671, y0, z0],
+            [0.00771, y0, z0],
+            [0.00771, y1, z1],
+            [0.00671, y1, z1],
+        ]
+        .map(|[x, y, z]| Point3::new(x, y, z));
+        let normal = (b - a).cross(d - a);
+        let f = Frame::new(a, normal * (1.0 / normal.length()), b - a).unwrap();
+        clean(sheet(f, &[a, b, c, d].map(|p| (p, To::Line))));
+        // The thinnest such step in those models.
         for k in 0..50 {
-            let f = turned(k, true);
-            let step = [[0.0, 0.0], [MM, 0.0], [MM, 4.4e-9], [0.0, 4.4e-9]];
-            let (b, face) = lines(f, &step.map(|[u, v]| [u, v * 5.0]));
+            // A mean width of 1.1 nm, in BarrelJack_CUI_PJ-063AH.
+            let h = 1.1e-9;
+            let edges = [[0.0, 0.0], [0.3 * MM, 0.0], [0.15 * MM, 2.0 * h]];
+            let (b, face) = lines(turned(k, true), &edges);
             assert!(!no_area(&b, face));
-            let (b, face) = lines(f, &[[0.0, 0.0], [MM, 0.0], [MM / 2.0, 4.4e-9]]);
-            assert!(!no_area(&b, face));
-            let speck = [[0.0, 0.0], [30e-9, 0.0], [15e-9, 26e-9]];
-            let (b, face) = lines(f, &speck);
-            assert!(!no_area(&b, face));
-            assert_eq!(check(&b), []);
+        }
+    }
+
+    /// A speck 30 nm across is as wide as it is long.
+    #[test]
+    fn a_speck_is_a_face() {
+        let speck = [[0.0, 0.0], [30e-9, 0.0], [15e-9, 26e-9]];
+        clean(lines(turned(0, false), &speck));
+    }
+
+    /// At the size box's edge a point is rounded to 1.1e-13 m, and one
+    /// worked out there is several times that off. The limit doesn't grow
+    /// with it: a flat face there may be missed, never a sound one named.
+    #[test]
+    fn far_out_a_flat_face_may_be_missed_but_a_sound_one_is_not_named() {
+        for k in 0..200 {
+            let near = turned(k, true);
+            let far = Point3::new(490.0, -480.0, 470.0);
+            let f = Frame::new(far, near.z().get(), near.x().get()).unwrap();
+            let (b, face) = lines(f, &[[0.0, 0.0], [20.0 * MM, 0.0], [7.0 * MM, 0.0]]);
+            for fault in check(&b) {
+                let by_rounding = [Fault::NoArea { face }, Fault::FaceInsideOut { face }];
+                assert!(by_rounding.contains(&fault), "{fault:?}");
+            }
+            for h in [2e-9, 1e-6] {
+                let (b, face) = lines(f, &[[0.0, 0.0], [MM, 0.0], [MM, h], [0.0, h]]);
+                assert!(!no_area(&b, face), "{h} at {k}");
+            }
         }
     }
 
