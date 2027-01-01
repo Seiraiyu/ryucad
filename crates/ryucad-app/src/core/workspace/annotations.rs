@@ -10,7 +10,7 @@ impl Workspace {
     pub fn open_markup(&mut self, camera: Camera) -> std::result::Result<(), String> {
         let shown = self.model.shown();
         let [part] = shown.as_slice() else {
-            return Err("Show one part or assembly to mark up (View > Show).".into());
+            return Err("Open one part or assembly to mark up (View > Open).".into());
         };
         let part = part.to_string();
         // One tool at a time.
@@ -31,7 +31,7 @@ impl Workspace {
         let m = crate::core::markup::Markup::editing(id, e)
             .ok_or("This annotation has no marks or no view to reopen.")?;
         if !self.model.shown().contains(&m.part.as_str()) {
-            self.set_focus(Some(m.part.clone()));
+            self.open_part(Some(m.part.clone()), None);
         }
         self.annotations.markup = Some(m);
         Ok(())
@@ -275,7 +275,7 @@ impl Workspace {
                     .map(str::to_owned);
                 match (away, e.view) {
                     (Some(part), view) => {
-                        self.set_focus(Some(part.clone()));
+                        self.open_part(Some(part.clone()), None);
                         self.view.looked_on = view.map(|c| (part, c));
                     }
                     (None, Some(c)) => self.view.looked = Some(c),

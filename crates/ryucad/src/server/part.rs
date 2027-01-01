@@ -154,6 +154,17 @@ pub(crate) fn part_list(session: &Session) -> Value {
     json!({ "parts": parts, "model": model })
 }
 
+/// `part.uses`: how many of each part every part places, for the way up
+/// from what is open (#2403). Apart from `part.list`, which it would make
+/// more than a quarter slower at 10,000 parts.
+pub(crate) fn part_uses(session: &mut Session) -> Value {
+    let uses: serde_json::Map<String, Value> = crate::uses::all(session)
+        .into_iter()
+        .map(|(id, u)| (id.to_string(), json!(*u)))
+        .collect();
+    json!({ "uses": uses })
+}
+
 /// An object's JSON text with `extra`, a member already written as text,
 /// in its sorted place: the bytes the object would give holding it.
 fn object_text(v: &Value, extra: Option<(&str, &str)>) -> String {

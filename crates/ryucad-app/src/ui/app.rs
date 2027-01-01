@@ -5,7 +5,7 @@
 use crate::core::doctor::Offline;
 use crate::core::geometry::{self, Geometry, Tracker};
 use crate::core::link::Wake;
-use crate::core::model::PROJECTS_MODEL;
+use crate::core::model::WHOLE_PROJECT;
 use crate::core::nav::Navigation;
 use crate::core::workspace::Workspace;
 use crate::ui::start::{self, Start};
@@ -548,7 +548,7 @@ impl Opened {
             None => String::new(),
         };
         match self.ws.model.open_name() {
-            Some(one) if one != PROJECTS_MODEL => format!("{one}, in {project}{merge}"),
+            Some(one) if one != WHOLE_PROJECT => format!("{one}, in {project}{merge}"),
             _ => format!("{project}{merge}"),
         }
     }
