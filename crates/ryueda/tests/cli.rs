@@ -36831,6 +36831,73 @@ fn board_lint_finds_decoupling_and_idioms_apart() {
     assert_eq!(c5(&lint), Vec::<Value>::new(), "{lint}");
 }
 
+/// A loop past PI's own limit keeps its lint finding (#2872): with PI's at
+/// 2 mm and lint's at 1 mm, each of the buck's loops PI measures past 1 mm
+/// is `pcb_decap_far`, one with a half over 2 mm said to be over it, and no
+/// finding is gone that the looser limit had.
+#[test]
+fn a_loop_past_pis_limit_keeps_its_lint_finding() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let far = |v: &Value| -> std::collections::BTreeMap<String, Value> {
+        let of = v["findings"].as_array().unwrap().iter();
+        of.filter(|f| f["code"] == "pcb_decap_far")
+            .map(|f| {
+                let cap = f["details"]["capacitor"].as_str().unwrap();
+                (cap.to_owned(), f.clone())
+            })
+            .collect()
+    };
+    let limit = ["--param", "pcb_decap_far.loop_max=1mm"];
+    p.ok(&[&["board", "lint", "configure", id], &limit[..]].concat());
+    let loose = far(&p.ok(&["board", "lint", id]));
+    assert!(loose.values().all(|f| f["details"].get("over").is_none()));
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pi.decoupling_loop_max=2mm",
+        "--allow-errors",
+    ]);
+    let pi = p.ok(&["board", "pi", "run", id]);
+    let tight = far(&p.ok(&["board", "lint", id]));
+    assert_eq!(
+        tight.keys().collect::<Vec<_>>(),
+        loose.keys().collect::<Vec<_>>()
+    );
+    let mut overs = 0;
+    for c in pi["decoupling"].as_array().unwrap() {
+        let cap = c["capacitor"].as_str().unwrap();
+        let nm = |key: &str| c[key].as_i64().unwrap();
+        let Some(f) = tight.get(cap) else {
+            assert!(nm("loop_nm") <= 1_000_000, "{c}");
+            continue;
+        };
+        let d = &f["details"];
+        let over: Vec<&str> = [("supply", "supply_nm"), ("return", "return_nm")]
+            .into_iter()
+            .filter(|(_, key)| nm(key) > 2_000_000)
+            .map(|(name, key)| {
+                assert_eq!(d[key], json!(2_000_000), "{f}");
+                name
+            })
+            .collect();
+        let said = f["message"].as_str().unwrap();
+        if over.is_empty() {
+            assert!(d.get("over").is_none(), "{f}");
+            assert_eq!(d["loop_nm"], c["loop_nm"], "{f}");
+        } else {
+            overs += 1;
+            assert_eq!(d["over"], json!(over), "{f}");
+            assert!(d["loop_nm"].as_i64().unwrap() <= nm("loop_nm"), "{f}");
+            assert!(said.contains(" is over ") && said.contains("over 2.00 mm"));
+        }
+        assert_eq!(f["id"], loose[cap]["id"], "the same finding");
+    }
+    assert!(overs > 0, "{pi}");
+}
+
 /// `board lint` on the buck (ryueda 16.H Task 11): its score is its
 /// formula over its findings' points; `--code` narrows the findings and
 /// not the score, `--brief` cuts them to counts and the first five,

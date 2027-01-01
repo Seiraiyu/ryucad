@@ -350,13 +350,40 @@ fn grown(b: Rect, by: i64) -> Rect {
     }
 }
 
-/// A half of a loop, nanometres, no longer than `most`: `measure`d in the
+/// A half of a loop, nanometres.
+#[derive(Clone, Copy)]
+enum Half {
+    Is(i64),
+    /// Longer than this, and how long wasn't measured.
+    Over(i64),
+}
+
+impl Half {
+    /// The length it is, or is over.
+    fn nm(self) -> i64 {
+        match self {
+            Half::Is(d) | Half::Over(d) => d,
+        }
+    }
+
+    fn says(self) -> String {
+        let over = if matches!(self, Half::Over(_)) {
+            "over "
+        } else {
+            ""
+        };
+        format!("{over}{:.2} mm", self.nm() as f64 / 1e6)
+    }
+}
+
+/// A half of a loop, nanometres, measured when no longer than `most`: `measure`d in the
 /// copper of `net` in windows round `ends`, each wider than the last, until
 /// one is wide enough for its answer to be the whole copper's. A way that
 /// leaves a window runs at least `turns` times its margin (out, and back to
 /// the other end), so an answer no longer than that is the shortest.
 /// `least` is a length it can't be shorter than: narrower windows are left
-/// out. PI's mesh, cell for cell, so its very lengths.
+/// out. PI's mesh, cell for cell, so its very lengths. `None` when the
+/// copper can't be meshed.
 fn half(
     c: &Ctx,
     net: &str,
@@ -364,9 +391,9 @@ fn half(
     ends: Rect,
     (least, most, turns): (i64, i64, i64),
     measure: impl Fn(&ryu_copper::pi::Paths, Rect, f64) -> Option<f64>,
-) -> Option<i64> {
+) -> Option<Half> {
     if least > most {
-        return None;
+        return Some(Half::Over(most));
     }
     let widest = most / turns + OFF_NM;
     let mut by = 1_500_000.max(least / turns + OFF_NM);
@@ -381,13 +408,12 @@ fn half(
             super::super::pi::CELL_NM,
             Some((window, whole)),
         );
-        let got = ryu_copper::pi::Paths::new(&k.problem, &k.spans)
-            .and_then(|p| measure(&p, window, (turns * (by - OFF_NM)) as f64));
-        if let Some(d) = got {
-            return Some(d.round() as i64);
+        let paths = ryu_copper::pi::Paths::new(&k.problem, &k.spans)?;
+        if let Some(d) = measure(&paths, window, (turns * (by - OFF_NM)) as f64) {
+            return Some(Half::Is(d.round() as i64));
         }
         if by >= widest {
-            return None;
+            return Some(Half::Over(most));
         }
         by *= 2;
     }
@@ -395,8 +421,10 @@ fn half(
 
 /// `pcb_decap_far` (regional): a decoupling capacitor whose loop to the
 /// pin it serves, measured as PI measures it, is past `loop_max_nm`. A half
-/// longer than `W` (the larger of the lint limit and PI's), or none, makes
-/// the loop past PI's own limit, which PI reports, and lint finds nothing.
+/// longer than `W` (the larger of the lint limit and PI's) is said to be
+/// over it and measured no further (#2872): PI says how long. Nothing is
+/// found for a supply no copper joins, which DRC says, or a return with no
+/// via of its net within `W`, which PI says.
 /// A half no longer stays within `W / 2` of its two pads, or `W` of the
 /// pad a return starts at, which bounds what can move the verdict: an edit
 /// judges again only the loops whose windows its marks meet, each in the
@@ -582,35 +610,46 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             ((nearest - 2 * OFF_NM).max(0), w, 1),
             |p, window, most| return_half(p, c.shapes, cg, Some(window), most),
         )?;
-        let total = a + r;
-        if total <= limit {
+        // Over a half's `W`, no less than `limit`, is over `limit`.
+        let over: Vec<&str> = [("supply", a), ("return", r)]
+            .into_iter()
+            .filter(|(_, h)| matches!(h, Half::Over(_)))
+            .map(|(name, _)| name)
+            .collect();
+        let total = a.nm() + r.nm();
+        if over.is_empty() && total <= limit {
             return None;
         }
+        let mut details = json!({
+            "capacitor": cap,
+            "loop_nm": total,
+            "supply_nm": a.nm(),
+            "return_nm": r.nm(),
+            "at": [pin.at.x, pin.at.y],
+            "reach_nm": reach,
+        });
+        if !over.is_empty() {
+            details["over"] = json!(over);
+        }
         let pin_name = pin.reference.split_once(':').map_or("", |x| x.1).to_owned();
+        details["pin"] = json!(pin_name);
         Some(super::found(
             c,
             Code::PcbDecapFar,
             l.refs.clone(),
             format!(
-                "decoupling capacitor {cap}'s loop to {pin_name} is {:.2} mm (supply {:.2} mm, return {:.2} mm), past lint's {:.2} mm",
+                "decoupling capacitor {cap}'s loop to {pin_name} is {}{:.2} mm (supply {}, return {}), past lint's {:.2} mm",
+                if over.is_empty() { "" } else { "over " },
                 total as f64 / 1e6,
-                a as f64 / 1e6,
-                r as f64 / 1e6,
+                a.says(),
+                r.says(),
                 limit as f64 / 1e6
             ),
             1,
             total,
             limit,
             "nm",
-            json!({
-                "capacitor": cap,
-                "pin": pin_name,
-                "loop_nm": total,
-                "supply_nm": a,
-                "return_nm": r,
-                "at": [pin.at.x, pin.at.y],
-                "reach_nm": reach,
-            }),
+            details,
         ))
     };
     loops.par_iter().filter_map(judge).collect()

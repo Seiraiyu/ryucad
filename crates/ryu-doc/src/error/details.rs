@@ -907,6 +907,7 @@ details! {
         key("loop_nm", Num, "The loop: the supply half plus the return half, in nanometres."),
         key("supply_nm", Num, "From the served pin to the capacitor, along the copper."),
         key("return_nm", Num, "From the capacitor's other pad to its nearest via on that net."),
+        key("over", Arr, "The halves (`supply`, `return`) longer than the length given, as is the loop: measured no further. `board pi run` says how long."),
         key("at", Arr, "The served pin's pad: `[x, y]`, nanometres."),
         key(
             "reach_nm",
