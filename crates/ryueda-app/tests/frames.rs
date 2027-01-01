@@ -1096,6 +1096,13 @@ fn slow_pipeline(
     turns: u32,
 ) -> eframe::wgpu::RenderPipeline {
     use eframe::wgpu;
+    // Faint leaves the picture as it was; else every pixel shows its sum.
+    let faint = std::env::var_os("SLOW_CARD_SHOWN").is_none();
+    let shown = if faint {
+        "vec4<f32>(x * 0.001, 0.0, 0.0, 0.001)"
+    } else {
+        "vec4<f32>(fract(x), fract(x * 7.0), 0.5, 1.0)"
+    };
     let code = format!(
         "@vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
             let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
@@ -1104,7 +1111,7 @@ fn slow_pipeline(
         @fragment fn f(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{
             var x = p.x;
             for (var i = 0u; i < {turns}u; i = i + 1u) {{ x = sin(x + p.y) * 1.5; }}
-            return vec4<f32>(x * 0.001, 0.0, 0.0, 0.001);
+            return {shown};
         }}"
     );
     let m = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1293,4 +1300,171 @@ fn a_thousand_comments_scroll_within_6_ms() {
     let at = h.get_by_label("Reply to #1").rect().center();
     h.hover_at(at);
     list_scrolls(&mut window, "1,000 comments scrolled");
+}
+
+/// Scratch: what of a slow draw each way of timing it sees.
+#[test]
+#[ignore = "scratch"]
+fn card_seen() {
+    use eframe::wgpu;
+    let rs = egui_kittest::wgpu::create_render_state(
+        hardware_first(),
+        eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let info = rs.adapter.get_info();
+    let stamps = wgpu::Features::TIMESTAMP_QUERY;
+    println!(
+        "{} ({:?}) driver {} {}; timestamps {}",
+        info.name,
+        info.backend,
+        info.driver,
+        info.driver_info,
+        rs.adapter.features().contains(stamps)
+    );
+    let (device, queue) = pollster::block_on(rs.adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: rs.adapter.features() & stamps,
+        ..Default::default()
+    }))
+    .unwrap();
+    let wait = || {
+        device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(60)),
+        })
+    };
+    let format = rs.target_format;
+    let buffer = |size, usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let bytes = |b: &wgpu::Buffer| {
+        b.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        wait().unwrap();
+        let v = b.slice(..).get_mapped_range().unwrap().to_vec();
+        b.unmap();
+        v
+    };
+    let most: u32 = std::env::var("MOST_TURNS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(40_000);
+    for turns in [0, most / 20, most / 4, most] {
+        let pipe = slow_pipeline(&device, format, turns);
+        let (mut waited, mut stamped, mut status) = (Vec::new(), Vec::new(), String::new());
+        let mut read = Vec::new();
+        let mut pixel = Vec::new();
+        for k in 0..10 {
+            let size = wgpu::Extent3d {
+                width: 1600,
+                height: 1000,
+                depth_or_array_layers: 1,
+            };
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let set = device.features().contains(stamps).then(|| {
+                device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: None,
+                    ty: wgpu::QueryType::Timestamp,
+                    count: 2,
+                })
+            });
+            let mut e = device.create_command_encoder(&Default::default());
+            let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: set.as_ref().map(|q| wgpu::RenderPassTimestampWrites {
+                    query_set: q,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: Some(1),
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipe);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            // Half the turns are copied back in the same submission.
+            let back = (k >= 5).then(|| {
+                buffer(
+                    6400 * 1000,
+                    wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                )
+            });
+            if let Some(b) = &back {
+                e.copy_texture_to_buffer(
+                    texture.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: b,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(6400),
+                            rows_per_image: None,
+                        },
+                    },
+                    size,
+                );
+            }
+            let begin = Instant::now();
+            queue.submit([e.finish()]);
+            status = format!("{:?}", wait());
+            let t = begin.elapsed().as_secs_f64() * 1e3;
+            match &back {
+                None => waited.push(t),
+                Some(b) => {
+                    let all = bytes(b);
+                    read.push(begin.elapsed().as_secs_f64() * 1e3);
+                    pixel = all[6400 * 500 + 3200..][..4].to_vec();
+                }
+            }
+            if let Some(q) = &set {
+                let a = buffer(
+                    16,
+                    wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                );
+                let b = buffer(
+                    16,
+                    wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                );
+                let mut e = device.create_command_encoder(&Default::default());
+                e.resolve_query_set(q, 0..2, &a, 0);
+                e.copy_buffer_to_buffer(&a, 0, &b, 0, 16);
+                queue.submit([e.finish()]);
+                let v = bytes(&b);
+                let at = |k: usize| u64::from_le_bytes(v[k..k + 8].try_into().unwrap());
+                stamped.push(
+                    at(8).saturating_sub(at(0)) as f64 * f64::from(queue.get_timestamp_period())
+                        / 1e6,
+                );
+            }
+        }
+        let mid = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
+        };
+        println!(
+            "{turns:>6} turns: waited {:.3} ms, with copy back {:.3} ms, the card's stamps {:.3} ms; {status}; pixel {pixel:?}",
+            mid(waited),
+            mid(read),
+            mid(stamped)
+        );
+    }
 }
