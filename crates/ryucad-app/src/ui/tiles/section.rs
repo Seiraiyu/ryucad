@@ -459,27 +459,6 @@ mod tests {
         assert_eq!((h.state().0, h.state().2), (start, 0), "Tab through all");
     }
 
-<<<<<<< ours
-    /// A digit typed past what the field shows and deleted again is gone:
-    /// what is written is what the field says.
-    #[test]
-    fn a_digit_deleted_is_not_kept() {
-        for (what, text, want) in [
-            ("offset", "1.23456<", [1.2345, 0.0, 0.0]),
-            ("azimuth", "30.1234<", [0.0, 30.123, 0.0]),
-            ("elevation", "15.1234<", [0.0, 0.0, 15.123]),
-        ] {
-            for (how, leave) in &WAYS[..3] {
-                let mut h = tile(x_plane());
-                typed(&mut h, what, text);
-                leave(&mut h);
-                h.run_steps(4);
-                let (_, _, writes, written) = h.state();
-                assert!(is_at(written, want), "{what}, {how}: {written:?}");
-                assert_eq!(*writes, 1, "{what}, {how}");
-            }
-        }
-=======
     #[test]
     fn rv_deleted_digit() {
         let mut bad = 0;
@@ -502,7 +481,28 @@ mod tests {
             }
         }
         println!("RV section wrong: {bad}");
->>>>>>> theirs
+        assert_eq!(bad, 0);
+    }
+
+    /// A digit typed past what the field shows and deleted again is gone:
+    /// what is written is what the field says.
+    #[test]
+    fn a_digit_deleted_is_not_kept() {
+        for (what, text, want) in [
+            ("offset", "1.23456<", [1.2345, 0.0, 0.0]),
+            ("azimuth", "30.1234<", [0.0, 30.123, 0.0]),
+            ("elevation", "15.1234<", [0.0, 0.0, 15.123]),
+        ] {
+            for (how, leave) in &WAYS[..3] {
+                let mut h = tile(x_plane());
+                typed(&mut h, what, text);
+                leave(&mut h);
+                h.run_steps(4);
+                let (_, _, writes, written) = h.state();
+                assert!(is_at(written, want), "{what}, {how}: {written:?}");
+                assert_eq!(*writes, 1, "{what}, {how}");
+            }
+        }
     }
 
     /// A field left with no number in it leaves the plane as it was.

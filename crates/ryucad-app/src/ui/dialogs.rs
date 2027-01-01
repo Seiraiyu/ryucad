@@ -1194,7 +1194,37 @@ mod tests {
         assert_eq!(h.state().0, 0.5);
     }
 
-<<<<<<< ours
+    #[test]
+    fn rv_opacity_deleted_digit() {
+        let mut bad = 0;
+        for text in ["0.53125<", "0.53125", "0.28125<", "0.5004<", "0.504<", "0.54<", "0.50004<", "0.123", "0.3333", "0.1234<", "0.333"] {
+            let mut h = Harness::builder().build_ui_state(
+                |ui, o: &mut f32| {
+                    opacity(ui, o);
+                    let _ = ui.button("elsewhere");
+                },
+                1.0 / 3.0,
+            );
+            h.run_steps(2);
+            (h.get_all_by_role(egui::accesskit::Role::SpinButton).last()).unwrap().click();
+            h.run_steps(3);
+            for c in text.chars() {
+                match c {
+                    '<' => h.key_press(egui::Key::Backspace),
+                    c => h.event(egui::Event::Text(c.to_string())),
+                }
+                h.run_steps(2);
+            }
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+            let n = text.matches('<').count();
+            let want: f32 = text[..text.len() - 2 * n].parse().unwrap();
+            bad += usize::from(*h.state() != want);
+            println!("RV opacity {text}: got {} want {want} {}", h.state(), if *h.state() == want { "ok" } else { "WRONG" });
+        }
+        assert_eq!(bad, 0);
+    }
+
     /// A digit typed past what the opacity shows and deleted again is gone.
     /// The next pass through leaves what was typed whole.
     /// (0.53125 is exact as an `f32`: egui takes any other for a number
@@ -1212,20 +1242,6 @@ mod tests {
             (h.get_all_by_role(egui::accesskit::Role::SpinButton).last())
                 .unwrap()
                 .click();
-=======
-    #[test]
-    fn rv_opacity_deleted_digit() {
-        for text in ["0.53125<", "0.53125", "0.28125<", "0.5004<", "0.504<", "0.54<", "0.50004<", "0.123", "0.3333", "0.1234<", "0.333"] {
-            let mut h = Harness::builder().build_ui_state(
-                |ui, o: &mut f32| {
-                    opacity(ui, o);
-                    let _ = ui.button("elsewhere");
-                },
-                1.0 / 3.0,
-            );
-            h.run_steps(2);
-            (h.get_all_by_role(egui::accesskit::Role::SpinButton).last()).unwrap().click();
->>>>>>> theirs
             h.run_steps(3);
             for c in text.chars() {
                 match c {
@@ -1234,7 +1250,6 @@ mod tests {
                 }
                 h.run_steps(2);
             }
-<<<<<<< ours
             h.key_press(egui::Key::Enter);
             h.run_steps(3);
             assert_eq!(*h.state(), want, "{text}");
@@ -1243,13 +1258,6 @@ mod tests {
                 h.run_steps(3);
             }
             assert_eq!(*h.state(), want, "{text}, passed through");
-=======
-            h.key_press(egui::Key::Tab);
-            h.run_steps(3);
-            let n = text.matches('<').count();
-            let want: f32 = text[..text.len() - 2 * n].parse().unwrap();
-            println!("RV opacity {text}: got {} want {want} {}", h.state(), if *h.state() == want { "ok" } else { "WRONG" });
->>>>>>> theirs
         }
     }
 
