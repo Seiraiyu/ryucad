@@ -185,8 +185,10 @@ pub fn commit_laying(session: &mut Session, what: &str, writes: Writes) -> Resul
 }
 
 /// The board files whose `outlined_texts` isn't what their drawings are
-/// after `writes`, set right (#2331).
-fn outline_marks(after: &Project, writes: &Writes) -> Writes {
+/// after `writes`, set right (#2331). Where a drawing that can't be read may
+/// hold one, the mark stays as it was `before`, whatever a write that plans
+/// the whole file (an import's) says of it (#2814).
+fn outline_marks(before: &Project, after: &Project, writes: &Writes) -> Writes {
     use crate::board::file as bf;
     let touched: std::collections::BTreeSet<&str> = (writes.0.iter())
         .filter_map(|(p, _)| {
@@ -206,7 +208,11 @@ fn outline_marks(after: &Project, writes: &Writes) -> Writes {
             continue;
         };
         let Ok(file) = &b.board.item else { continue };
-        let outlined = b.outlined();
+        let was = || {
+            let b = before.boards.get(&b.id)?;
+            Some(b.board.item.as_ref().ok()?.outlined_texts)
+        };
+        let outlined = (b.outlined().or_else(was)).unwrap_or(file.outlined_texts);
         if file.outlined_texts != outlined {
             let file = bf::Board {
                 outlined_texts: outlined,
@@ -226,7 +232,7 @@ pub(crate) fn marked(
     blobs: &[(String, Arc<[u8]>)],
 ) -> Result<Project> {
     let after = proposed_with(session, writes, blobs)?;
-    let marks = outline_marks(&after, writes);
+    let marks = outline_marks(session.project(), &after, writes);
     if marks.0.is_empty() {
         return Ok(after);
     }
