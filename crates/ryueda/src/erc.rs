@@ -764,12 +764,21 @@ fn identification_checks(f: &mut Found, p: &Project, n: &Netlist) {
         let (category, _) = c.category();
         if c.mpn.trim().is_empty() {
             if every_category || !category.often_generic() {
+                // What to do about it (#2786): the library component's part
+                // number, or its parts left off the board.
+                let edit = match of.strip_prefix("lib/self/libcomp/") {
+                    Some(id) => format!("`ryueda libcomp edit {id} --mpn … --manufacturer …`"),
+                    None => "`libcomp edit … --mpn … --manufacturer …` in its library's project"
+                        .to_owned(),
+                };
+                let fix =
+                    format!("{edit}, or for a part not to be fitted `ryueda tag … --add dnp`");
                 f.add(
                     Code::PartUnidentified,
                     None,
                     refs,
                     format!("{of} has no maker part number; {named} place it"),
-                    json!({"libcomp": of, "category": category}),
+                    json!({"libcomp": of, "category": category, "fix": fix}),
                 );
             }
             continue;
@@ -1950,6 +1959,14 @@ mod tests {
         assert_eq!(
             of(&found, Code::PartUnsourced),
             [vec!["lib/self/libcomp/half", "d:r9"]]
+        );
+        let unidentified = (found.iter())
+            .find(|f| f.code == Code::PartUnidentified)
+            .unwrap();
+        let fix = unidentified.details["fix"].as_str().unwrap();
+        assert!(
+            fix.contains("ryueda libcomp edit bare --mpn") && fix.contains("--add dnp"),
+            "{fix}"
         );
         let unsourced = found
             .iter()

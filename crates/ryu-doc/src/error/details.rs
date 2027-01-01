@@ -1566,6 +1566,11 @@ details! {
         key("part_rotation_mdeg", Num, "Its part's rotation, in millidegrees: what `--ref-at` turns with."),
         key("bottom", Bool, "Whether its part is on the bottom, so `--ref-at` is mirrored."),
     ],
+    PartUnidentified => [
+        key("libcomp", Str, "The library component with no maker part number, by its reference."),
+        key("category", Str, "Its category, or the one its designator prefix implies."),
+        key("fix", Str, "What to do: give it a part number, or leave its parts off the board (#2786)."),
+    ],
     SilkTextSmall => [
         key("layer", Str, "The silk layer."),
         key("height_nm", Num, "The designator's height, in nanometres."),

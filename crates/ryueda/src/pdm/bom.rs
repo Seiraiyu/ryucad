@@ -366,14 +366,47 @@ pub struct Ask<'a> {
     pub by_block: bool,
 }
 
-/// `bom_unidentified` for each populated line with no maker part number
-/// (design 629), once per line; a bare board's line (`board/<id>`, plan
-/// 14.D) is the board part, numbered, with no maker part number.
-pub fn unidentified(design: &Id, lines: &[Line]) -> Vec<Value> {
+/// The populated lines with no maker part number, a bare board's apart.
+fn nobody_can_buy(lines: &[Line]) -> impl Iterator<Item = &Line> {
     lines
         .iter()
         .filter(|l| !l.part.starts_with("board/"))
         .filter(|l| l.quantity > 0 && l.columns.get("mpn").is_none_or(|m| m.trim().is_empty()))
+}
+
+/// A board package's one warning of the lines nobody can buy (#2786): a
+/// bare board is ordered without them, an assembled one isn't. `None` when
+/// every line has its maker part number.
+pub fn export_warning(lines: &[Line]) -> Option<Value> {
+    let bad: Vec<&Line> = nobody_can_buy(lines).collect();
+    if bad.is_empty() {
+        return None;
+    }
+    let of = lines
+        .iter()
+        .filter(|l| l.quantity > 0 && !l.part.starts_with("board/"))
+        .count();
+    let refdes = |l: &Line| l.columns.get("refdes").cloned().unwrap_or_default();
+    let parts: std::collections::BTreeSet<&str> = bad.iter().map(|l| l.part.as_str()).collect();
+    Some(serde_json::json!({
+        "code": crate::error::Code::BomUnidentified,
+        "message": format!(
+            "{} of the BOM's {of} lines have no maker part number ({}): the bare board can be ordered, an assembled one can't",
+            bad.len(),
+            bad.iter().map(|l| refdes(l)).collect::<Vec<_>>().join("; "),
+        ),
+        "lines": bad.len(),
+        "parts": parts,
+        "refdes": bad.iter().map(|l| refdes(l)).collect::<Vec<_>>(),
+        "fix": "`ryueda libcomp edit … --mpn … --manufacturer …` for each part, or `ryueda tag … --add dnp` for one not to be fitted; `ryueda check` lists them",
+    }))
+}
+
+/// `bom_unidentified` for each populated line with no maker part number
+/// (design 629), once per line; a bare board's line (`board/<id>`, plan
+/// 14.D) is the board part, numbered, with no maker part number.
+pub fn unidentified(design: &Id, lines: &[Line]) -> Vec<Value> {
+    nobody_can_buy(lines)
         .map(|l| {
             serde_json::json!({
                 "code": crate::error::Code::BomUnidentified,
@@ -702,6 +735,48 @@ pub fn findings(session: &crate::session::Session) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2786: one warning for a package's whole BOM, and none when every
+    /// fitted part can be bought.
+    #[test]
+    fn an_export_warns_once_of_the_lines_nobody_can_buy() {
+        let line = |part: &str, refdes: &str, mpn: &str, quantity: u64| Line {
+            key: part.to_owned(),
+            part: part.to_owned(),
+            project: None,
+            revision: "working".to_owned(),
+            quantity,
+            properties: BTreeMap::new(),
+            defaulted: Vec::new(),
+            columns: [("refdes", refdes), ("mpn", mpn)]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into(),
+        };
+        let good = line("libcomp/r", "R1,R2", "RC0603", 2);
+        // Not fitted, and the bare board's own line: nothing to buy.
+        let unfitted = line("libcomp/tp", "", " ", 0);
+        let bare = line("board/main", "", "", 1);
+        assert_eq!(
+            export_warning(&[good.clone(), unfitted.clone(), bare.clone()]),
+            None
+        );
+        let bad = [
+            line("libcomp/u", "U1", "", 1),
+            line("libcomp/c", "C1,C2", " ", 2),
+        ];
+        let all: Vec<Line> = [good, unfitted, bare].into_iter().chain(bad).collect();
+        let w = export_warning(&all).unwrap();
+        assert_eq!(w["code"], "bom_unidentified");
+        assert_eq!(
+            (&w["lines"], &w["parts"]),
+            (&2.into(), &serde_json::json!(["libcomp/c", "libcomp/u"]))
+        );
+        let message = w["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("2 of the BOM's 3 lines") && message.contains("U1; C1,C2"),
+            "{message}"
+        );
+    }
     use crate::netlist::tests::project;
 
     #[test]
