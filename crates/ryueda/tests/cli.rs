@@ -37857,3 +37857,97 @@ fn two_processes_editing_a_block_lose_nothing() {
     let block: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(block["ports"].as_object().unwrap().len(), 50, "{block}");
 }
+
+/// Review probe: random edits, undos and redos by three people on a board
+/// with outlined texts and on the same one without.
+#[test]
+fn rv_random_undos_keep_the_mark() {
+    let (mut bad, mut undone, mut refused, mut steps) = (0, 0, 0, 0);
+    for seed in 0..14u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 11;
+        let mut r = move |n: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        let pairs = [Pair::breakout(), Pair::breakout()];
+        for (k, p) in pairs.iter().enumerate() {
+            p.ok(&["board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main"]);
+            for t in 0..3 {
+                let mut j = json!({"at": [10_000_000, 4_000_000 * (t + 1)], "format": 1,
+                    "kind": "ryueda.board-drawing", "layer": "silk.top",
+                    "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": format!("T{t}"),
+                    "thickness_nm": 150_000, "type": "text"});
+                if k == 0 {
+                    j["format"] = json!(4);
+                    j["outline"] = json!({"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+                        "size_nm": [1_000_000, 1_000_000], "text": format!("T{t}"), "thickness_nm": 150_000});
+                }
+                p.write(&format!("board/boards/main/drawings/t{t}.json"),
+                    &(serde_json::to_string_pretty(&j).unwrap() + "\n"));
+            }
+            p.ok(&["board", "edit", "main", "--name", "Main"]);
+        }
+        let mut story = Vec::new();
+        for step in 0..28 {
+            let who = ["ann", "bob", "cat"][r(3) as usize];
+            let t = format!("t{}", r(3));
+            let (w, y) = (r(4), r(8) + 2);
+            let (name, ops, at) = (format!("N{step}"), format!(r#"{{"text": "W{w}"}}"#), format!(r#"{{"at": ["12", "{y}"]}}"#));
+            let args: Vec<&str> = match r(10) {
+                0 | 1 => vec!["--as", who, "board", "drawing", "delete", "main", &t],
+                2 => vec!["--as", who, "board", "edit", "main", "--name", &name],
+                3 => vec!["--as", who, "board", "drawing", "edit", "main", &t, "--ops", &ops],
+                4 => vec!["--as", who, "board", "drawing", "edit", "main", &t, "--ops", &at],
+                5..=7 => vec!["--as", who, "undo"],
+                _ => vec!["--as", who, "redo"],
+            };
+            story.push(args[1..].join(" "));
+            steps += 1;
+            let before: Vec<_> = pairs.iter().map(|p| fs::read_to_string(p.daemon.join("board/boards/main/board.json")).unwrap()).collect();
+            let dry = (args[2] == "undo").then(|| {
+                let mut a = args.clone();
+                a.push("--dry-run");
+                pairs[0].run_in(&pairs[0].daemon, "board", &a)
+            });
+            let got: Vec<(i32, Value)> = pairs.iter().map(|p| {
+                let (c, v) = p.run_in(&p.daemon, "board", &args);
+                (c, v["error"]["code"].clone())
+            }).collect();
+            if args[2] == "undo" || args[2] == "redo" {
+                if got[0].0 == 0 { undone += 1 } else if got[0].1 == "undo_conflict" { refused += 1 }
+            }
+            let mut why = Vec::new();
+            if got[0] != got[1] { why.push(format!("answers {got:?}")); }
+            if let Some((c, _)) = dry && c != got[0].0 { why.push(format!("dry run {c}")); }
+            for (k, p) in pairs.iter().enumerate() {
+                let b = fs::read_to_string(p.daemon.join("board/boards/main/board.json")).unwrap();
+                let v: Value = serde_json::from_str(&b).unwrap();
+                let any = fs::read_dir(p.daemon.join("board/boards/main/drawings")).into_iter().flatten()
+                    .any(|e| fs::read_to_string(e.unwrap().path()).unwrap().contains("\"outline\""));
+                if (v.get("outlined_texts").is_some(), v["format"] == 7) != (any, any) {
+                    why.push(format!("board {k}: outlined {any}, {b}"));
+                }
+                if got[k].0 != 0 && b != before[k] { why.push(format!("board {k} changed by a refusal")); }
+            }
+            // The two boards are the same but for the outlines.
+            let strip = |p: &Pair| -> Vec<(String, Value)> {
+                let d = p.daemon.join("board/boards/main");
+                let mut out: Vec<_> = fs::read_dir(d.join("drawings")).into_iter().flatten().map(|e| e.unwrap().path())
+                    .chain([d.join("board.json")]).map(|f| {
+                        let mut v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+                        for k in ["format", "outline", "outlined_texts"] { v.as_object_mut().unwrap().remove(k); }
+                        (f.file_name().unwrap().to_string_lossy().into_owned(), v)
+                    }).collect();
+                out.sort_by(|a, b| a.0.cmp(&b.0));
+                out
+            };
+            if strip(&pairs[0]) != strip(&pairs[1]) { why.push("the boards differ".into()); }
+            if !why.is_empty() {
+                bad += 1;
+                println!("RV BAD seed {seed} step {step}: {}\n  {}", why.join("; "), story.join(" | "));
+                break;
+            }
+        }
+    }
+    println!("RV {steps} steps, {undone} undone or redone, {refused} undo_conflict, {bad} bad");
+}

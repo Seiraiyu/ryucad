@@ -1,0 +1,11 @@
+name: review probe
+on: {push: {branches: [scratch/review-2765-undo]}}
+permissions: {contents: read}
+jobs:
+  undo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryueda --test cli -- --nocapture --test-threads=1 rv_random outline_mark an_update_that_brings
