@@ -1,0 +1,43 @@
+name: scratch-wf-write-cap
+on:
+  push:
+    branches: [scratch-wf-write-cap]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix: {side: [old, new]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - if: matrix.side == 'old'
+        run: git checkout 1cb09b36a -- crates/ryueda/src
+      - run: cargo test -p ryueda --test cli --no-fail-fast -- past_the_cap every_answer_the_cap
+      - if: always() && matrix.side == 'new'
+        run: cargo test -p ryueda --lib
+      - if: always() && matrix.side == 'new'
+        run: cargo clippy -p ryueda --all-targets -- -D warnings
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - run: |
+          git checkout 1cb09b36a -- crates/ryueda/src
+          cargo build --release -p ryueda --bin ryueda && cp target/release/ryueda /tmp/old
+          git checkout HEAD -- crates
+          cargo build --release -p ryueda --bin ryueda && cp target/release/ryueda /tmp/new
+          sha256sum /tmp/old /tmp/new
+      - run: sh scripts/fetch-import-corpus.sh --no-kicad
+      - run: |
+          F=$(find "$PWD/target/import-corpus/altium-projects/us-plus-cpm" -iname '*.PrjPcb' | head -1); echo "$F"
+          python3 -I .github/time.py "$PWD/crates/ryueda/tests/data/cli-fixtures" /tmp/old /tmp/new "${F:--}"
