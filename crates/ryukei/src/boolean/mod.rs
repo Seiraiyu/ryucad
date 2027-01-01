@@ -285,11 +285,12 @@ fn boolean_neutral_in(
 }
 
 /// Whether a second look's body is one to give in place of a refusal: it
-/// passes the whole check, and every face of it meshes. A corner a few
-/// tolerances off a cone's tip can leave the cone's loop no region of the
-/// parameter plane, which only the mesh tells (#2337).
+/// passes the whole check, no edge of it runs back along itself, and every
+/// face of it meshes. A corner a few tolerances off a cone's tip can leave
+/// the cone's loop no region of the parameter plane, which only the mesh
+/// tells (#2337).
 fn usable(body: &Body, m: &Meter) -> bool {
-    if !crate::check::check(body).is_empty() {
+    if !crate::check::check(body).is_empty() || body.edges().any(|e| runs_back(body, e)) {
         return false;
     }
     let bbox = body
@@ -301,6 +302,55 @@ fn usable(body: &Body, m: &Meter) -> bool {
     let chord = (bbox.max() - bbox.min()).length() * 1e-3;
     let params = crate::mesh::MeshParams::new(chord.max(10.0 * crate::tol::LINEAR_RESOLUTION), 0.5);
     crate::mesh::tessellate_in(body, &params, m).is_ok_and(|mesh| mesh.faults.is_empty())
+}
+
+/// Whether a fitted edge runs back along itself somewhere on its own stretch
+/// of its curve, within resolution, where no other check sees it (#2583).
+/// Where two faces cross, their edge runs one way along the cross product
+/// of their normals all along. A curve fitted as its traced points step
+/// ([`crate::intersect`]'s `Way::Steps`, #2727) can have a traced point's
+/// tangent turned about, which its knots show; eight places a span are
+/// asked. Nothing is told within a millionth of the faces touching, nor at a
+/// pole.
+fn runs_back(body: &Body, e: EdgeId) -> bool {
+    let edge = &body.edges[e];
+    let crate::geom::Curve::Nurbs(c) = &body.curves[edge.curve] else {
+        return false;
+    };
+    let faces: Vec<FaceId> = body
+        .edge_fins(e)
+        .map(|f| body.loops[body.fins[f].loop_].face)
+        .collect();
+    let [one, other] = faces[..] else {
+        return false;
+    };
+    let normal = |f: FaceId, p: crate::geom::Point3| {
+        let s = &body.surfaces[body.faces[f].surface];
+        let (u, v) = s.project(p).param;
+        s.normal(u, v).map(|n| n.get())
+    };
+    let [t0, t1] = edge.interval;
+    let turns = c.period().map_or(vec![0.0], |p| vec![-p, 0.0, p]);
+    let mut knots = vec![t0, t1];
+    for k in c.knots().flat() {
+        knots.extend(turns.iter().map(|t| k + t).filter(|&k| k > t0 && k < t1));
+    }
+    knots.sort_by(f64::total_cmp);
+    knots.dedup();
+    let mut way = None;
+    knots.windows(2).any(|w| {
+        (0..=8).any(|k| {
+            let at = c.eval(w[0] + (w[1] - w[0]) * f64::from(k) / 8.0);
+            let (Some(a), Some(b)) = (normal(one, at.point), normal(other, at.point)) else {
+                return false;
+            };
+            let along = a.cross(b).dot(at.d1);
+            if along.abs() <= 1e-6 * at.d1.length() {
+                return false;
+            }
+            *way.get_or_insert(along > 0.0) != (along > 0.0)
+        })
+    })
 }
 
 /// One look of [`boolean_neutral_in`]'s.

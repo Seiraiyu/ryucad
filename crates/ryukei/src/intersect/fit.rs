@@ -871,7 +871,7 @@ pub(crate) enum Way {
     /// the normals: the curve may turn back within resolution where the
     /// points are far apart round a tight turn (#2583). For a branch that
     /// can't be fitted the first way, whose edges may not use that
-    /// stretch.
+    /// stretch; only where the edges are asked after (#2727).
     Steps,
 }
 
@@ -2343,6 +2343,7 @@ mod tests {
         let branch = Branch {
             surfaces,
             imps: surfaces.map(Side::of),
+            told: true,
             meter: &meter,
         };
         let sample = |s: f64| Sample {

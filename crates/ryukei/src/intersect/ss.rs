@@ -215,16 +215,20 @@ fn traced_analytic(
         // fails the trace (the suites, 3,000 seeded grazes), so it is
         // tried at the fit's failure, and a failed trace refuses as
         // before.
-        // Where that has no answer either, the branches as their points
-        // step (#2727).
-        Err(Failure::Uncertain) => {
-            if !m.in_first_build()
-                && let Ok(Some((raws, points))) = ss_exact::ruled(a, b, region, m)
-                && let Ok(hit) = exact_hit(raws, points, [a, b], m)
-            {
-                return Ok(hit);
+        // Where that has no answer either, a refused boolean's second look
+        // takes the branches as their points step (#2727).
+        Err(Failure::Uncertain) if !m.in_first_build() => {
+            let exact = match ss_exact::ruled(a, b, region, m) {
+                Ok(Some((raws, points))) => exact_hit(raws, points, [a, b], m),
+                Ok(None) => Err(Failure::Uncertain),
+                Err(e) => Err(e),
+            };
+            match exact {
+                Err(Failure::Uncertain) if m.may_look_again() => {
+                    fitted(&chains, order, swapped, &mut points, Way::Steps, m)?
+                }
+                exact => return exact,
             }
-            fitted(&chains, order, swapped, &mut points, Way::Steps, m)?
         }
         Err(e) => return Err(e),
     };
@@ -717,7 +721,9 @@ fn fitted(
 }
 
 /// [`fitted`], each branch as its surfaces tell its way, or where that
-/// can't be fitted as its traced points step.
+/// can't be fitted, in a refused boolean's second look, as its traced
+/// points step: such a curve may run back on a stretch, and only a boolean
+/// looks whether an edge keeps it (`boolean::runs_back`, #2727).
 fn fitted_either(
     chains: &[Traced],
     order: [&Surface; 2],
@@ -726,7 +732,9 @@ fn fitted_either(
     m: &Meter,
 ) -> Result<Vec<Branch>, Failure> {
     fitted(chains, order, swapped, points, Way::Told, m).or_else(|e| match e {
-        Failure::Uncertain => fitted(chains, order, swapped, points, Way::Steps, m),
+        Failure::Uncertain if m.may_look_again() => {
+            fitted(chains, order, swapped, points, Way::Steps, m)
+        }
         e => Err(e),
     })
 }
