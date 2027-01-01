@@ -770,6 +770,32 @@ fn edges_by(p: &Problem, c: &Capsule, most: i64) -> Vec<Capsule> {
 /// copper's, and whether they are the same.
 type Sample = (Point, Point, bool);
 
+/// Which of a run's samples join: where the centreline enters and leaves
+/// the copper, or the nearest when it stays beside it. Past those the
+/// strip's own copper carries on, and a second join would count it twice,
+/// so an end of the run joins too only two widths and more from them: a
+/// strip that runs along the copper.
+fn joins(run: &[Sample], width: i64) -> Vec<usize> {
+    let last = run.len() - 1;
+    let mut out: Vec<usize> = (0..=last)
+        .filter(|&k| {
+            let edge = |j: Option<usize>| j.and_then(|j| run.get(j)).is_none_or(|r| !r.2);
+            run[k].2 && (edge(k.checked_sub(1)) || edge(Some(k + 1)))
+        })
+        .collect();
+    if out.is_empty() {
+        out.extend((0..=last).min_by_key(|&k| apart2(run[k].0, run[k].1)));
+    }
+    for k in [0, last] {
+        let far = |j: &usize| len(run[*j].0, run[k].0) > 2.0 * width as f64;
+        if out.iter().all(far) {
+            out.push(k);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// The nearest of `piece`'s cells that `line`, `half` wide each side,
 /// touches, and the point of the line nearest it: the copper goes on from
 /// the cell's centre to under the line, straight to it or to a corner.
@@ -980,14 +1006,8 @@ fn touches(p: &Problem, net: &Net) -> (Cuts, Vec<Touch>) {
         }
         ended.extend(runs.into_iter().map(|r| r.1));
         for run in ended {
-            let last = run.len() - 1;
-            for (k, &(x, cell, inside)) in run.iter().enumerate() {
-                // Where it comes under the strip and leaves it, and where
-                // the centreline enters and leaves it.
-                let turns = inside && (!run[k.max(1) - 1].2 || !run[(k + 1).min(last)].2);
-                if !(k == 0 || k == last || turns) {
-                    continue;
-                }
+            for k in joins(&run, c.width_nm) {
+                let (x, cell, inside) = run[k];
                 let Some(n) = net.cell_of(c.layer, cell) else {
                     continue;
                 };
@@ -1721,7 +1741,8 @@ mod tests {
             mm(&p, tap(0, 0, 0), tap(1, 2 * MM, 0))
         };
         for land in [350_000, 600_000] {
-            near(way(land, land / 2 - 20_000), 3.0, 0.3);
+            // At most half round the land longer than straight.
+            near(way(land, land / 2 - 20_000), 3.3, 0.5);
             for gap in [1_000, 50_000, 200_000] {
                 assert_eq!(way(land, land / 2 + gap), None, "{land} {gap}");
             }
@@ -1749,8 +1770,30 @@ mod tests {
             mm(&p, tap(0, MM, MM), tap(0, 3 * MM, MM))
         };
         for via in [true, false] {
-            near(way(2_150_000, via), 2.0, 0.4);
+            near(way(2_150_000, via), 2.2, 0.3);
             assert_eq!(way(1_900_000, via), None, "{via}");
+        }
+    }
+
+    /// A track across the gap between two pours carries all the current,
+    /// through its own resistance alone: nothing of it is counted twice.
+    #[test]
+    fn a_track_over_a_gap_carries_it_all() {
+        for lean in [0, MM / 2, MM] {
+            let mut p = problem();
+            p.cell_nm = 50_000;
+            p.sheets.push(sheet(
+                0,
+                &[[0, 0, 5 * MM, 2 * MM], [0, 3 * MM, 5 * MM, 5 * MM]],
+            ));
+            p.strips.push(Strip {
+                width_nm: MM,
+                ..track(0, &[(2 * MM, 3 * MM / 2), (2 * MM + lean, 7 * MM / 2)])
+            });
+            p.sources.push((tap(0, 2 * MM, MM / 4), 1.0));
+            p.loads.push((tap(0, 2 * MM + lean, 19 * MM / 4), 3.0));
+            let s = solve(&p).unwrap();
+            assert!((s.strips[0] - 3.0).abs() < 1e-9, "{lean}: {:?}", s.strips);
         }
     }
 
