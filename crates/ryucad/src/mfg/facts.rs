@@ -206,6 +206,10 @@ pub(super) struct At<'a> {
     pub(super) nearest: u64,
 }
 
+/// Room for rounding in which triangles a line comes near, metres: as much
+/// as [`meets`] leaves.
+const NEAR: f64 = 1e-7;
+
 /// A solid's mesh, to tell which faces a line comes near.
 pub(super) struct Skin {
     tree: MeshTree,
@@ -232,17 +236,21 @@ impl Skin {
         let along = |n: u32| f64::from(n) / f64::from(steps);
         let mut out: BTreeMap<FaceId, [f64; 2]> =
             self.rest.iter().map(|f| (*f, [0.0, length])).collect();
-        let mut hits = Vec::new();
-        for n in 0..steps {
-            let (p, q) = (a + d * along(n), a + d * along(n + 1));
-            let (lo, hi) = around(&[p, q], self.off);
-            self.tree.in_box(lo, hi, &mut hits);
-            for t in &hits {
-                if self.passes(*t as usize, p, q) {
+        // Along the line, not in the boxes round its steps: a slanting one's
+        // holds far more triangles than it comes near (#2775).
+        for t in self.tree.along(a, b, self.off + NEAR) {
+            let (lo, hi) = around(&self.triangles[t as usize], self.off);
+            let Some([from, to]) = beside(&Box3::new(lo, hi), a, b) else {
+                continue;
+            };
+            // The steps it is beside, and one more each way for rounding.
+            let step = |x: f64| (x * f64::from(steps)).floor() as u32;
+            for n in step(from).saturating_sub(1)..(step(to) + 2).min(steps) {
+                if self.passes(t as usize, a + d * along(n), a + d * along(n + 1)) {
                     let [from, to] = [n.saturating_sub(1), (n + 2).min(steps)].map(along);
-                    let part = out.entry(self.of[*t as usize]);
-                    let part = part.or_insert([from * length, to * length]);
-                    part[1] = part[1].max(to * length);
+                    let (from, to) = (from * length, to * length);
+                    let part = out.entry(self.of[t as usize]).or_insert([from, to]);
+                    *part = [part[0].min(from), part[1].max(to)];
                 }
             }
         }
@@ -1424,6 +1432,12 @@ impl At<'_> {
 
 /// Whether the line from `a` to `b` may come into `x`, a little over.
 fn meets(x: &Box3, a: Point3, b: Point3) -> bool {
+    beside(x, a, b).is_some()
+}
+
+/// Between which parts of the line from `a` to `b`, from 0 to 1, it is in
+/// box `x`; none when it isn't.
+fn beside(x: &Box3, a: Point3, b: Point3) -> Option<[f64; 2]> {
     let (lo, hi) = (x.min(), x.max());
     let (mut from, mut to) = (0.0f64, 1.0f64);
     for (a, b, lo, hi) in [
@@ -1431,11 +1445,11 @@ fn meets(x: &Box3, a: Point3, b: Point3) -> bool {
         (a.y, b.y, lo.y, hi.y),
         (a.z, b.z, lo.z, hi.z),
     ] {
-        let (lo, hi, d) = (lo - 1e-7, hi + 1e-7, b - a);
+        let (lo, hi, d) = (lo - NEAR, hi + NEAR, b - a);
         // Along the slab, or as good as.
         if d.abs() < 1e-7 {
             if a.max(b) < lo || a.min(b) > hi {
-                return false;
+                return None;
             }
             continue;
         }
@@ -1444,7 +1458,7 @@ fn meets(x: &Box3, a: Point3, b: Point3) -> bool {
         to = to.min(s.max(t));
     }
     // Room for rounding.
-    from <= to + 1e-9
+    (from <= to + 1e-9).then_some([from, to.max(from)])
 }
 
 pub(super) fn wall(face: FaceId, name: String, r: Round) -> Wall {
