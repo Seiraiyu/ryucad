@@ -4015,6 +4015,54 @@ mod tests {
         assert_eq!(trees_built(), before, "built by the thread that picks");
     }
 
+    /// Review probe, not for merging: picks asked from several threads at once, just after meshes arrive,
+    /// are swapped or go, each held to a full scan of the same model.
+    #[test]
+    fn rv_picks_while_trees_grow() {
+        let (mut asked, mut hits, mut early, mut built) = (0, 0, 0, 0);
+        for seed in 0..120u64 {
+            let mut r = seeded(seed + 900);
+            let mut model = Model::default();
+            let parts = 3 + (r() * 60.0) as u64;
+            let put = |model: &mut Model, part: u64, v: u64, n: usize| {
+                let id = format!("p{part}");
+                model.parts.insert(id.clone(), crate::core::model::Part::from_report(&serde_json::json!({"part": id})));
+                let body = WireBody { feature: "f".into(), hash: format!("h{part}-{v}"), mesh: Ok(soup(part * 31 + v + seed * 977, n)) };
+                model.meshes.insert((id, "f".into()), Arc::new(body));
+            };
+            for part in 0..parts { let n = if r() < 0.1 { 3000 } else { 5 + (r() * 200.0) as usize }; put(&mut model, part, 0, n); }
+            let trees = MeshTrees::default();
+            let size = [300.0, 300.0];
+            for round in 0..5u64 {
+                // meshes change, go and come, and a new picker shares the trees
+                if round > 0 { for _ in 0..1 + (r() * 8.0) as usize { let part = (r() * (parts as f64 + 4.0)) as u64; if r() < 0.25 { model.meshes.remove(&(format!("p{part}"), "f".into())); } else { put(&mut model, part, round, 5 + (r() * 900.0) as usize); } } }
+                let view = [StandardView::Iso, StandardView::Top, StandardView::Front][(r() * 3.0) as usize];
+                let pr = Projector::new(&view::frame([0.0; 3], [1.0; 3], view, view::DEFAULT_PROJECTION), 1.0, [0.5; 3], 0.9);
+                let pixels: Vec<[f64; 2]> = (0..24).map(|_| [r() * 300.0, r() * 300.0]).collect();
+                let scan = Picker::new(&model).scanning();
+                let want: Vec<_> = pixels.iter().map(|px| (scan.pick(&pr, size, *px), scan.bodies_under(&pr, size, *px))).collect();
+                let picker = Picker::new(&model).with_trees(&trees);
+                trees.prune();
+                early += trees.waiting();
+                let before = trees_built();
+                std::thread::scope(|s| {
+                    for t in 0..4usize {
+                        let (picker, pixels, want, pr) = (&picker, &pixels, &want, &pr);
+                        s.spawn(move || for k in 0..pixels.len() { let k = (k * 7 + t * 5) % pixels.len(); assert_eq!((picker.pick(pr, size, pixels[k]), picker.bodies_under(pr, size, pixels[k])), want[k], "seed {seed} round {round} pixel {k}"); });
+                    }
+                    for (k, px) in pixels.iter().enumerate() { assert_eq!(picker.pick(&pr, size, *px), want[k].0, "seed {seed} round {round} pixel {k}"); }
+                });
+                built += trees_built() - before; asked += pixels.len() * 5; hits += want.iter().filter(|w| w.0.is_some()).count();
+                assert_eq!(trees.len() >= model.meshes.len(), true);
+            }
+            model.meshes.clear();
+            until("idle", || trees.waiting() == 0);
+            trees.prune();
+            assert!(trees.is_empty(), "seed {seed}: {} kept", trees.len());
+        }
+        println!("RV {asked} picks asked, {hits} places hit something, {early} trees not ready as picking began, {built} built by this thread");
+    }
+
     /// `n`³ cubes face to face, every seventh twice in the same place.
     fn blocks(n: usize) -> Picker {
         use serde_json::json;

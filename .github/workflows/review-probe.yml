@@ -1,0 +1,15 @@
+name: review-probe
+on: {push: {branches: [scratch/review-2781-both]}}
+permissions: {contents: read}
+jobs:
+  picks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -o pipefail
+          grep -n "apt-get install" .github/workflows/*.yml | head -3 || true
+          cargo test -p ryucad-app --lib --profile release -- --nocapture pick 2>&1 | tail -60
+          cargo test -p ryucad-app --lib --profile release -- --nocapture nav 2>&1 | tail -30
