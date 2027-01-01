@@ -378,6 +378,7 @@ pub fn create(
         Id::parse(s, "board").is_ok_and(|i| p.boards.contains_key(&i))
     })?;
     let board = Board {
+        outlined_texts: false,
         mcad: None,
         name: name.to_owned(),
         design,

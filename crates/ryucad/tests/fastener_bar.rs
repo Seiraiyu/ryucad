@@ -7,9 +7,8 @@
 //! `--no-pattern` through to nuts with washers on a 20 × 5 pattern, 100
 //! stacks (300 instances and their mates), within 60 s, each warm (the
 //! joints listed once already). Design 1500's 1,000 unpatterned stacks
-//! within 30 s are timed and printed with `RYUCAD_BARS=1`, the top plate
-//! fixed, and not yet a bar (#1931): with the plate free the closing solve
-//! is cubic (#2729).
+//! place within 30 s, the top plate fixed: with the plate free the closing
+//! solve is cubic (#2729). That one runs with `RYUCAD_BARS=1` only.
 //! With `RYUCAD_BARS=1` the bars are
 //! asserted as they are, else ten times looser. Every timing names the
 //! machine. Release builds only.
@@ -236,12 +235,12 @@ fn a_thousand_joints_place_as_one_write_within_their_bars() {
 }
 
 /// Design 1500's 1,000 stacks, each piece its own instance and mate, the
-/// top plate fixed: timed, not judged (#1931). Only with `RYUCAD_BARS`.
+/// top plate fixed, within 30 s (#1931). Only with `RYUCAD_BARS`.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
-fn a_thousand_stacks_with_no_pattern_are_timed() {
+fn a_thousand_stacks_with_no_pattern_place_within_their_bar() {
     if std::env::var_os("RYUCAD_BARS").is_none() {
-        eprintln!("skipped: a timing, taken with RYUCAD_BARS=1");
+        eprintln!("skipped: a bar judged with RYUCAD_BARS=1");
         return;
     }
     pool().install(|| {
@@ -265,6 +264,10 @@ fn a_thousand_stacks_with_no_pattern_are_timed() {
         println!(
             "fasteners.place --all --no-pattern (1,000 stacks, the top plate fixed): {t:.3} s ({})",
             machine()
+        );
+        assert!(
+            t <= 30.0,
+            "fasteners.place --no-pattern {t:.3} s, bar 30 s (1,000 stacks, the top plate fixed)"
         );
     });
 }
