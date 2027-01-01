@@ -408,6 +408,11 @@ details! {
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
         key("block", Str, "The block whose file is at fault (ryueda: a block laid out or drawn)."),
+        key(
+            "unreadable",
+            Arr,
+            "Every file of a board that can't be read, each as its own error, where nothing is made from it (ryueda).",
+        ),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),

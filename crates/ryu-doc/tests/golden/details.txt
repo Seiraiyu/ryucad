@@ -26,6 +26,7 @@ invalid_document exit 1 "Invalid document"
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
   block str The block whose file is at fault (ryueda: a block laid out or drawn).
+  unreadable arr Every file of a board that can't be read, each as its own error, where nothing is made from it (ryueda).
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
