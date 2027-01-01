@@ -1206,14 +1206,7 @@ fn clearance_by(
             } else {
                 (rules.pair_clearance(&na, &nb), "clearance")
             };
-            let verdict = if g.least >= need.value {
-                // No less than the rule, whatever the bound (a drilled track).
-                Verdict::No
-            } else if need.value == widest {
-                g.verdict
-            } else {
-                under(&g.distance, need.value)
-            };
+            let verdict = short(&g.distance, g.least, need.value);
             if verdict == Verdict::No {
                 continue;
             }
@@ -1388,7 +1381,7 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
             let Some(d) = measure::distance(ba, bb) else {
                 continue;
             };
-            let verdict = under(&d, need.value);
+            let verdict = d.under(need.value);
             if verdict == Verdict::No {
                 continue;
             }
@@ -1425,21 +1418,14 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
     best.into_values().map(|(f, _)| f).collect()
 }
 
-/// Whether a measured distance is under `rule`: exact distances compare
-/// directly, bounded ones by their bound either way, else uncertain.
-fn under(d: &ryu_copper::measure::Distance, rule: Nm) -> Verdict {
-    if d.exact {
-        if d.nm < rule {
-            Verdict::Yes
-        } else {
-            Verdict::No
-        }
-    } else if d.nm + d.bound < rule {
-        Verdict::Yes
-    } else if d.nm - d.bound >= rule {
+/// Whether a gap is short of its own rule, `least` the least it can be (a
+/// drilled track's bound reaches no further): the same whatever else the
+/// board's rules ask, so no other rule decides it (#2761).
+fn short(d: &ryu_copper::measure::Distance, least: Nm, rule: Nm) -> Verdict {
+    if least >= rule {
         Verdict::No
     } else {
-        Verdict::Uncertain
+        d.under(rule)
     }
 }
 
@@ -1640,7 +1626,7 @@ fn sliver_hit(
         return None;
     }
     let d = measure::distance(a.body, b.body)?;
-    let v = under(&d, need.value);
+    let v = d.under(need.value);
     if v == Verdict::No {
         return None;
     }
@@ -3491,7 +3477,7 @@ pub fn courtyards(
             return None;
         }
         let d = measure::distance(ba, bb)?;
-        let verdict = under(&d, need.value);
+        let verdict = d.under(need.value);
         if verdict == Verdict::No {
             return None;
         }
@@ -6419,14 +6405,7 @@ fn hole_clearance_by(
                         }
                     }
                 }
-                let verdict = if g.least >= need.value {
-                    // No less than the rule, whatever the bound (a drilled track).
-                    Verdict::No
-                } else if need.value == r {
-                    g.verdict
-                } else {
-                    under(&g.distance, need.value)
-                };
+                let verdict = short(&g.distance, g.least, need.value);
                 if verdict == Verdict::No {
                     continue;
                 }
@@ -9963,6 +9942,76 @@ mod tests {
             )
             .smd("r3", "1", (6 * MM, 8 * MM), (600 * UM, 600 * UM), Some("b"));
         s
+    }
+
+    /// #2761: a gap a fraction of a nanometre short of its rule, which
+    /// rounds to the rule's own figure, is found whatever else the board's
+    /// rules ask: copper's gap, a hole's and a same-net spacing. A hair
+    /// over, none is.
+    #[test]
+    fn an_unrelated_rule_never_decides_a_gap_a_hair_short() {
+        // Centres (284,964; 284,964) apart are 402,999.95 nm apart; one
+        // nanometre more on an axis is 403,000.66.
+        let found = |over: i64, file: serde_json::Value| {
+            let mut s = board(20 * MM, 10 * MM);
+            let (x, y) = (2 * MM + 284_964 + over, 2 * MM + 284_964);
+            s.layers(4)
+                .track(
+                    "t1",
+                    "a",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(MM, 2 * MM), (2 * MM, 2 * MM)],
+                )
+                .track(
+                    "t2",
+                    "b",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(x, y), (x + MM, y)],
+                )
+                // The same from a track's end to a hole's wall.
+                .hole("h1", (2 * MM, 7 * MM), 100 * UM)
+                .track(
+                    "t3",
+                    "c",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[
+                        (2 * MM + 284_964 + over, 7 * MM + 284_964),
+                        (4 * MM, 7 * MM + 284_964),
+                    ],
+                )
+                .via("v1", "a", (12 * MM, 2 * MM), 100 * UM, 200 * UM)
+                .via(
+                    "v2",
+                    "a",
+                    (12 * MM + 284_964 + over, 2 * MM + 284_964),
+                    100 * UM,
+                    200 * UM,
+                );
+            let c = connect::connect("b", &s);
+            let r = rules_16f(file);
+            [
+                clearance(&c, &r, Scope::All).len(),
+                hole_clearance(&c, &s, &r, Scope::All).len(),
+                same_net(&c, &r, Scope::All).len(),
+            ]
+        };
+        let file = |other: bool| {
+            let mut f = json!({"defaults": {"clearance_nm": 203 * UM, "hole_clearance_nm": 253 * UM,
+                "same_net": {"via/via": 203 * UM}}});
+            if other {
+                // Nothing on this board is of net `hv`.
+                f["scoped"] = json!({"hv": {"priority": 1, "scope": {"net": "hv"},
+                    "set": {"clearance_nm": 900 * UM, "hole_clearance_nm": 900 * UM}}});
+            }
+            f
+        };
+        for other in [false, true] {
+            assert_eq!(found(0, file(other)), [1, 1, 1], "{other}");
+            assert_eq!(found(1, file(other)), [0, 0, 0], "{other}");
+        }
     }
 
     /// Per-object rules (ryueda 7.E) scoped to nothing find nothing, and

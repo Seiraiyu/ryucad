@@ -15,6 +15,9 @@ pub struct Distance {
     pub nm: Nm,
     /// Whether the distance is exactly `nm`: never when a body is bounded.
     pub exact: bool,
+    /// Which side of `nm` the distance measured lies before rounding:
+    /// what a compare with a figure of `nm` itself goes by.
+    pub side: Ordering,
     /// How far the true distance may lie from the measured one: 0 unless
     /// a body is bounded.
     pub bound: Nm,
@@ -28,6 +31,19 @@ pub struct Distance {
 }
 
 impl Distance {
+    /// Whether the two lie closer than `d`, as [`closer`] says of the
+    /// bodies measured: exactly, but for their bound.
+    pub fn under(&self, d: Nm) -> Verdict {
+        let below = |n: Nm| self.nm < n || (self.nm == n && self.side == Ordering::Less);
+        if below(d - self.bound) {
+            Verdict::Yes
+        } else if below(d + self.bound) {
+            Verdict::Uncertain
+        } else {
+            Verdict::No
+        }
+    }
+
     /// The same distance measured the other way round: `b` to `a`.
     pub fn turned(self) -> Distance {
         Distance {
@@ -70,10 +86,12 @@ pub fn distance(a: &Body, b: &Body) -> Option<Distance> {
         n -= 1;
     }
     // A bounded body's own distance is only as near as its bound.
-    let exact = a.bound + b.bound == 0 && at(2 * n) == Ordering::Equal;
+    let side = at(2 * n);
+    let exact = a.bound + b.bound == 0 && side == Ordering::Equal;
     Some(Distance {
         nm: n as Nm,
         exact,
+        side,
         bound: a.bound + b.bound,
         ..est
     })
@@ -230,5 +248,24 @@ mod tests {
         );
         let d = distance(&c, &Body::point(p(1000, 0))).unwrap();
         assert_eq!((d.nm, d.exact), (576, false));
+    }
+
+    /// What a distance says of a figure is what the bodies do, a
+    /// nanometre about it and for bounded bodies too (#2761).
+    #[test]
+    fn under_is_closer() {
+        let mut met = [0; 3];
+        for k in 0..400i64 {
+            let (x, y) = (300 + 37 * k % 977, 200 + 91 * k % 1013);
+            let (a, mut b) = (disc(p(0, 0), 100), disc(p(x, y), 90));
+            b.bound = k % 3;
+            let Some(d) = distance(&a, &b) else { continue };
+            for n in (d.nm - 4).max(1)..=d.nm + 4 {
+                let v = d.under(n);
+                assert_eq!(v, closer(&a, &b, n), "{x} {y} {n} {d:?}");
+                met[v as usize] += 1;
+            }
+        }
+        assert!(met.iter().all(|n| *n > 100), "{met:?}");
     }
 }
