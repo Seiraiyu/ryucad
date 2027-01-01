@@ -159,6 +159,9 @@ pub enum Fault {
     /// the surface at least, their pads 0.4 mm apart on part `n + 1`
     /// (ryueda 16.F: drc_creepage).
     Creepage(usize),
+    /// Connection `n` (inner) and the next one's nets 5 mm apart through
+    /// the board at least (ryueda 16.K: drc_layer_clearance).
+    LayerClearance(usize),
     /// On one channel: the last part's pin 2 on no net, its pad bare
     /// (ryueda 16.F: pin_unconnected on the board).
     Unconnected,
@@ -508,6 +511,12 @@ fn rules_of(
         Some(Fault::Delay(_)) => {
             let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
             r["classes"]["slow"] = json!({"length": {"delay_max_ps": 1}});
+            return Some(r);
+        }
+        Some(Fault::LayerClearance(n)) => {
+            let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+            r["scoped"]["f16k"] = json!({"priority": 90, "scope": {"net": net(n)},
+                "scope2": {"net": net(n + 1)}, "set": {"layer_clearance_nm": 5 * MM}});
             return Some(r);
         }
         Some(Fault::Creepage(n)) => {

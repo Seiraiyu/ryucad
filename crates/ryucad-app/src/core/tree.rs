@@ -757,8 +757,8 @@ pub struct Source<'a> {
 /// rows are built again only when one moves.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inputs {
-    /// `Model::generation`: the parts, listings, meshes, hidden set,
-    /// focus and marks.
+    /// `Model::tree_rev`: the parts, listings, what meshes left out,
+    /// hidden set, focus and marks.
     pub model: u64,
     /// `Compare::generation`, while comparing.
     pub compare: Option<u64>,
@@ -1739,6 +1739,8 @@ struct ShownKey {
     query: String,
     filters: [bool; 3],
     open: u64,
+    /// The meshes' revision, with a query, which may be a name in one.
+    meshes: u64,
 }
 
 /// Shown rows kept: the rows (held, so the `Arc` is never another's)
@@ -1757,18 +1759,20 @@ pub struct ShownCached {
 impl ShownCached {
     /// `tree.shown(rows, names)`, kept while the rows (the same `Arc`)
     /// and the query, filters and open rows are unchanged. `names` reads
-    /// meshes, which only change with the model, and so with the rows.
+    /// meshes, which change with `meshes` (`Model::generation`).
     /// Debug builds work it out again on a hit and check it.
     pub fn shown(
         &mut self,
         tree: &Tree,
         rows: &Arc<Vec<Row>>,
+        meshes: u64,
         names: &dyn Fn(&BodyKey, &str) -> bool,
     ) -> Arc<Vec<Shown>> {
         let key = ShownKey {
             query: tree.query.clone(),
             filters: [tree.failing, tree.changed, tree.hidden],
             open: tree.rev,
+            meshes: if tree.query.is_empty() { 0 } else { meshes },
         };
         if let Some((r, k, shown)) = &self.at
             && Arc::ptr_eq(r, rows)
@@ -3723,24 +3727,29 @@ mod tests {
         let names = |_: &BodyKey, _: &str| false;
         let mut t = Tree::default();
         let mut c = ShownCached::default();
-        let closed = c.shown(&t, &rows, &names);
-        assert!(Arc::ptr_eq(&closed, &c.shown(&t, &rows, &names)));
+        let closed = c.shown(&t, &rows, 1, &names);
+        assert!(Arc::ptr_eq(&closed, &c.shown(&t, &rows, 1, &names)));
         assert_eq!(c.builds, 1);
         // A row opened: worked out again.
         t.set_open("part:frame", true);
-        let open = c.shown(&t, &rows, &names);
+        let open = c.shown(&t, &rows, 1, &names);
         assert_eq!(*open, t.shown(&rows, &names));
         assert!(open.len() > closed.len());
         // The same state again is no change.
         t.set_open("part:frame", true);
-        c.shown(&t, &rows, &names);
+        c.shown(&t, &rows, 1, &names);
         assert_eq!(c.builds, 2);
         // A query, a filter, and rows built again each are.
         t.query = "pin".into();
-        c.shown(&t, &rows, &names);
+        c.shown(&t, &rows, 1, &names);
         t.failing = true;
-        c.shown(&t, &rows, &names);
-        c.shown(&t, &Arc::new((*rows).clone()), &names);
-        assert_eq!(c.builds, 5);
+        c.shown(&t, &rows, 1, &names);
+        // With a query, which may be a name in one, so do meshes coming.
+        c.shown(&t, &rows, 2, &names);
+        c.shown(&t, &Arc::new((*rows).clone()), 2, &names);
+        assert_eq!(c.builds, 6);
+        t.query.clear();
+        let kept = c.shown(&t, &rows, 2, &names);
+        assert!(Arc::ptr_eq(&kept, &c.shown(&t, &rows, 3, &names)));
     }
 }

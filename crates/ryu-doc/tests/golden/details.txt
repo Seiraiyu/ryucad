@@ -915,6 +915,20 @@ pcb_offaxis_entry exit 1 "Track enters a pad off-axis"
   side str The side it enters by.
   off_mdeg num The angle off the pad's outward normal.
 
+pcb_via_near_pad exit 1 "Via near its net's pad"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
+  net str The net.
+  pad str The pad.
+  via str The via's ID.
+  distance_nm num The gap between their copper.
+
 pcb_under_part exit 1 "Track under a part"
   board str The board.
   lint bool Always true: a board lint finding.
@@ -1653,6 +1667,17 @@ drc_layer_pair exit 1 "Via span outside the layer pairs"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `layer_pairs`.
 
+drc_neck exit 1 "Track neck past its rule"
+  net str The net.
+  layer str The copper layer.
+  width_nm num The run's least width against its rule.
+  width_min_nm num The least a neck may be.
+  length_nm num The run's length outside pads.
+  length_max_nm num The longest a neck may run.
+  broke arr Which limits it breaks: `width`, `length`.
+  rule str Where the first came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `neck`.
+
 route_layer exit 1 "Track off its routing layers"
   layer str The track's layer.
   allowed arr The layers its net may be routed on.
@@ -1673,6 +1698,11 @@ route_via_count exit 1 "Net over its via count"
   max num The most its rule allows.
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `vias_max`.
+
+route_via_match exit 1 "Matched nets with different via counts"
+  vias obj Each routed net of the group or class, and how many vias it holds.
+  rule str Where that came from: `group:<id>` or `class:<id>`.
+  rule_kind str `vias_match`.
 
 route_corner exit 1 "Track corner off its style"
   net str The track's net.
@@ -1757,6 +1787,20 @@ drc_creepage exit 1 "Creepage too short"
   points arr The path's points, [[x, y], …] nm.
   rule str Where that came from.
 
+drc_layer_clearance exit 1 "Layers' copper too near"
+  nets arr The two nets.
+  layers arr The two layers, the first net's first.
+  distance_nm num The least distance between their copper through the board, nanometres.
+  height_nm num How much of it is between the layers: everything between the two copper faces in the stackup.
+  gap_nm num How much of it is across the board.
+  min_nm num The least its rule allows.
+  points arr The nearest points, one on each net's copper, [[x, y], [x, y]] nm.
+  items arr The two pieces of copper nearest each other there.
+  places num How many pairs of tracks, pads, vias and pours of the two nets on these layers are under it.
+  uncertain bool True when the distance can't be settled.
+  stackup_imported bool True on an imported board: its layers' heights are the import's, which may have had to assume them.
+  rule str Where that came from.
+
 testpoint_style exit 1 "Test point off its style"
   fact str What it breaks: `size`, `side`, `grid`, `to_edge`, `to_part`, `under_part` or `spacing`.
   testpoint str Why it is a test point: `footprint`, `pad`, `category`, `rule:<id>`, `class:<id>` or `board`.
@@ -1834,8 +1878,10 @@ route_blocked exit 1 "Route blocked"
   searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A).
   shortfall obj The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`. Beside one obstacle (ryueda 27.D): `{between: ["the route", A], had_nm, needed_nm, width_nm, short_nm, layer, what, clearance}`, `needed_nm` the clearance it asks, `what` its `hole`, `copper`, `edge`, `keepout` or `courtyard`, and `clearance` where that comes from.
   vias arr The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference.
+  width obj When `--width` is under what the net's rules ask on every layer (ryueda 16.K): `{given_nm, least_nm, rule}`, `rule` the level that sets the least (`board pair.width`, `class:usb`).
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
@@ -1844,6 +1890,7 @@ route_ambiguous exit 1 "Route ambiguous"
   fix str What settles it.
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
 
 route_no_room exit 1 "Route no room"
   blocked_by str What blocked the nearest candidate.
@@ -1852,6 +1899,7 @@ route_no_room exit 1 "Route no room"
   allowed arr The layers that rule routes the net on (ryueda 16.F).
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
 
 route_net_mismatch exit 1 "Route net mismatch"
   anchor str The anchor.
@@ -1863,6 +1911,7 @@ route_crosses exit 1 "Route crosses"
   fix str What would resolve it.
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
   pairs arr The nets whose lanes would cross, two by two (`board lanes`, ryueda 24.B).
 
 board_layer_empty exit 1 "Board layer empty"
@@ -1907,6 +1956,7 @@ silk_overlap exit 1 "Silk overlap"
   rule str Where that came from.
   rule_kind str `silk_to_silk`.
   designators arr Whether each of the two (in `refs` order) is a designator.
+  own_part bool True when the two are one part's designator and the rest of its silk (ryueda 16.K); `refs` then names that part alone.
   uncertain bool Whether the verdict is uncertain.
   fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
   fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).

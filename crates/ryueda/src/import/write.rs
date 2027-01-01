@@ -401,6 +401,7 @@ fn plan_boards(
                             pairs: of(&g.pairs)?,
                             tolerance_nm: Some(g.tolerance_nm),
                             tolerance_ps: None,
+                            vias_match: None,
                         },
                     ))
                 })

@@ -851,6 +851,23 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
     }
 }
 
+/// The opacity's slider and number. Its number is shown rounded, and only
+/// passed through stays as it is (#2809).
+fn opacity(ui: &mut egui::Ui, opacity: &mut f32) -> egui::Response {
+    let name = ui.label("Opacity");
+    let id = ui.scope_id().with("opacity typed");
+    let shown = ryu_app::number::Shown::new(ui.data(|d| d.get_temp(id)).unwrap_or(false));
+    let r = ui.add(
+        egui::Slider::new(opacity, 0.05..=1.0)
+            .custom_formatter(|n, decimals| shown.write(n, decimals))
+            .custom_parser(|text| shown.read(text)),
+    );
+    // What was typed counts until the number is left.
+    let typed = shown.typed() && r.has_focus();
+    ui.data_mut(|d| d.insert_temp(id, typed));
+    r.labelled_by(name.id)
+}
+
 /// Tools > Appearance: the colour and opacity of what is selected (a
 /// face, its solid or its part; an occurrence's solid or the occurrences
 /// above it), each shown on the model as it is dragged and written once
@@ -924,10 +941,7 @@ pub fn appearance(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                     write = Some("colour");
                 }
             });
-            let name = ui.label("Opacity");
-            let r = ui
-                .add(egui::Slider::new(&mut e.opacity, 0.05..=1.0))
-                .labelled_by(name.id);
+            let r = opacity(ui, &mut e.opacity);
             if r.changed() {
                 preview = Some(Preview {
                     colour: None,
@@ -1149,6 +1163,70 @@ mod tests {
             h.run_steps(4);
             let want: &[i64] = if how == "Esc" { &[] } else { &[512] };
             assert_eq!(h.state().1, want, "{how}");
+        }
+    }
+
+    /// The opacity's number passed through with Tab stays as it is, and one
+    /// typed is taken.
+    #[test]
+    fn an_opacity_only_passed_through_is_left_whole() {
+        let mut h = Harness::builder().build_ui_state(
+            |ui, (o, changes): &mut (f32, usize)| {
+                *changes += usize::from(opacity(ui, o).changed());
+                let _ = ui.button("elsewhere");
+            },
+            (1.0 / 3.0, 0),
+        );
+        h.run_steps(2);
+        for _ in 0..4 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        }
+        assert_eq!(*h.state(), (1.0 / 3.0, 0));
+        (h.get_all_by_role(egui::accesskit::Role::SpinButton).last())
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        h.event(egui::Event::Text("0.5".to_owned()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().0, 0.5);
+    }
+
+    /// A digit typed past what the opacity shows and deleted again is gone.
+    /// The next pass through leaves what was typed whole.
+    /// (0.53125 is exact as an `f32`: egui takes any other for a number
+    /// changed by something else, and shows it rounded at once.)
+    #[test]
+    fn a_digit_deleted_from_an_opacity_is_not_kept() {
+        for (text, want) in [("0.53125<", 0.5312), ("0.53125", 0.53125)] {
+            let mut h = Harness::builder().build_ui_state(
+                |ui, o: &mut f32| {
+                    opacity(ui, o);
+                },
+                1.0,
+            );
+            h.run_steps(2);
+            (h.get_all_by_role(egui::accesskit::Role::SpinButton).last())
+                .unwrap()
+                .click();
+            h.run_steps(3);
+            for c in text.chars() {
+                match c {
+                    '<' => h.key_press(egui::Key::Backspace),
+                    c => h.event(egui::Event::Text(c.to_string())),
+                }
+                h.run_steps(2);
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert_eq!(*h.state(), want, "{text}");
+            for _ in 0..4 {
+                h.key_press(egui::Key::Tab);
+                h.run_steps(3);
+            }
+            assert_eq!(*h.state(), want, "{text}, passed through");
         }
     }
 

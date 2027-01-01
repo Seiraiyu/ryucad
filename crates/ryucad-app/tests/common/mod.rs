@@ -23,8 +23,6 @@ fn shared() -> &'static Path {
             stem = format!("{stem}-{}", std::process::id());
         }
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(stem);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         // Sockets go in a short folder of their own: under a deep checkout
         // the target folder's path leaves no room in a Unix socket address
         // (107 bytes). It is named for `dir`, so checkouts stay apart.
@@ -34,10 +32,18 @@ fn shared() -> &'static Path {
             "ryucad-{:08x}",
             std::hash::Hasher::finish(&h) as u32
         ));
-        let _ = std::fs::remove_dir_all(&run);
         // SAFETY: set once, before any test starts a daemon or reads them.
+        unsafe { std::env::set_var("RYUCAD_RUNTIME_DIR", &run) };
+        // Daemons the last run left (a kept project's) stop first: with
+        // their folder gone they would run on, out of reach (#2818).
+        if run.exists() {
+            let _ = ryucad::client::stop_all();
+        }
+        let _ = std::fs::remove_dir_all(&run);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: as above.
         unsafe {
-            std::env::set_var("RYUCAD_RUNTIME_DIR", &run);
             std::env::set_var("RYUCAD_CONFIG_DIR", dir.join("config"));
             std::env::set_var("RYUCAD_CACHE_DIR", dir.join("cache"));
             std::env::set_var("RYUCAD_IDLE_TIMEOUT", "120");
