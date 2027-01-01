@@ -1391,6 +1391,7 @@ mod tests {
             movable: Some(Ok(("frame".into(), "b2".into()))),
             measuring: true,
             open_assumptions: 1,
+            back: true,
             ..State::default()
         };
         // The Markup bar's own need it open, and are judged apart.
