@@ -10,10 +10,10 @@ use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
 use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, char_places, text_shape};
 
-/// Lines of a text are 5/3 of a character height apart: GB-CART256K-A's
-/// designer's own silkscreen Gerber has its two-line board text's
-/// baselines 2.0 mm apart at 1.2 mm (ryueda 11.F, round gate-kicad-1).
-const LINE_PITCH: (i64, i64) = (5, 3);
+/// Lines of a text are 1.61 of a character height apart (#2402), what
+/// kicad-cli 9 draws of a board's text at every height and justification
+/// measured. It was 5/3, from a Gerber KiCad 5.1.6 wrote.
+const LINE_PITCH: (i64, i64) = (161, 100);
 
 /// How much further a text on `layer` is turned about its centre so that it
 /// doesn't read upside down (#2415): half a turn when it reads at more than
@@ -456,6 +456,21 @@ mod tests {
             .bounds()
             .unwrap();
         assert!(second.max.y < 0 && second.max.x - second.min.x < one.max.x - one.min.x);
+    }
+
+    #[test]
+    fn lines_are_1_61_of_a_height_apart() {
+        let foot = |text: &str, h: i64| {
+            let s = centred(text, [0, 0], 0, [h, h], 100_000, false).unwrap();
+            s.bounds().unwrap().min.y
+        };
+        for (h, pitch) in [(1_000_000, 1_610_000), (1_200_000, 1_932_000)] {
+            // Each line drawn alone in its place among the others.
+            for (upper, lower) in [("H\n", "\nH"), ("H\n\n", "\nH\n"), ("\nH\n", "\n\nH")] {
+                assert_eq!(foot(upper, h) - foot(lower, h), pitch, "{upper:?} at {h}");
+            }
+            assert_eq!(drawn_size("H\nH\nH", [h, h])[1], h + 2 * pitch);
+        }
     }
 
     #[test]

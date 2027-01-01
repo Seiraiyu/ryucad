@@ -199,7 +199,7 @@ pub(super) fn finish(
         }
     }
     report.approximated.sort_by_key(|x| x.0);
-    let faults = check::check(&body);
+    let faults = check::unsound(&body);
     if let Some(f) = faults.first() {
         return Err(fault(&body, f));
     }

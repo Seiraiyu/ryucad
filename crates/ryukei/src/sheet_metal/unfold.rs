@@ -864,7 +864,7 @@ fn run(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Unfolded, Shee
         },
     })?;
     let fallback = model.flanges[p.fixed].name;
-    if let Some(fault) = check::check(&flat).first() {
+    if let Some(fault) = check::unsound(&flat).first() {
         return Err(SheetMetalError::Uncertain {
             at: fault_at(&flat, fault).unwrap_or(fallback),
         });

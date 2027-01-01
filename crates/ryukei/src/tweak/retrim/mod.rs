@@ -1001,7 +1001,7 @@ fn attempt_capped(
             );
         }
     }
-    let faults = crate::check::check(&out);
+    let faults = crate::check::unsound_made(&out, body);
     if !faults.is_empty() {
         // Inside out: a face carried past the opposite side (#704); the
         // solid between them would have to collapse.
