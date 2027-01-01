@@ -10976,7 +10976,9 @@ mod tests {
         if !cfg!(debug_assertions) || std::env::var_os(ryucad::error::details::RECORD).is_some() {
             return;
         }
-        let bad = Error::new(Code::LabelNotFound, "x").with("colour", "red");
+        // Set whole, past `with`, which would refuse it first (#2848).
+        let mut bad = Error::new(Code::LabelNotFound, "x");
+        bad.details = serde_json::json!({"colour": "red"});
         let panic = std::panic::catch_unwind(|| finish(Err(bad), Vec::new(), false)).unwrap_err();
         assert!(panic.downcast_ref::<String>().unwrap().contains("`colour`"));
     }

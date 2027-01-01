@@ -725,6 +725,10 @@ pub struct Board {
     pub owners: BTreeMap<String, Owner>,
     pub ratsnest: Vec<Link>,
     pub findings: Counted<Vec<Finding>>,
+    /// The daemon's words for the gaps DRC leaves out of `findings`
+    /// because only an import's rounding made them short (#2501), with
+    /// how many; none when there are none.
+    pub import_rounding: Option<String>,
     /// The board's lint (ryueda 16.H); none from a daemon that answers
     /// none.
     pub lint: Option<Lint>,
@@ -841,6 +845,7 @@ impl Board {
             owners,
             ratsnest: each(&v["ratsnest"], parse_link),
             findings: each(&v["findings"], parse_finding).into(),
+            import_rounding: rounding(v),
             lint: v["lint"].is_object().then(|| Lint {
                 score: v["lint"]["score"].as_i64().unwrap_or(0),
                 findings: each(&v["lint"]["findings"], parse_finding).into(),
@@ -891,6 +896,12 @@ impl Board {
             .sort_by(|a, b| (a.code.as_str(), &a.refs).cmp(&(b.code.as_str(), &b.refs)));
     }
 
+    /// `board.checked`'s word of the gaps only an import's rounding made
+    /// short (#2501): absent, there are none.
+    pub fn rounded(&mut self, params: &Value) {
+        self.import_rounding = rounding(params);
+    }
+
     /// `board.checked`'s `lint` applied, when the scene had one: another
     /// comes whole with the next scene.
     pub fn linted(&mut self, delta: &Value) {
@@ -930,6 +941,10 @@ impl Board {
         }
         b.map(|b| [b[0] - m, b[1] - m, b[2] + m, b[3] + m])
     }
+}
+
+fn rounding(v: &Value) -> Option<String> {
+    v["import_rounding"]["message"].as_str().map(str::to_owned)
 }
 
 /// How far (nm) a finding's Show frames round it: 1 mm.
