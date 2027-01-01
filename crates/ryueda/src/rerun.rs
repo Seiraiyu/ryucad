@@ -399,7 +399,7 @@ mod tests {
     fn an_id_from_a_try_taken_back_is_never_seen() {
         let (_dir, mut s) = project();
         let mut live = Live::<Eda>::default();
-        let sub = live.hub.subscribe("p-x", &Topic::ALL);
+        let sub = live.hub.subscribe("p-x", Topic::ALL);
         call(&mut s, Some(&mut live), "project.info", json!({})).unwrap();
         ABANDONED.with_borrow_mut(Vec::clear);
         let mut seen = Vec::new();

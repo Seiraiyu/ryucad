@@ -569,7 +569,7 @@ fn changed_outside(
 /// One try of a request, its files up to date.
 fn answer_once(
     session: &mut Session,
-    mut live: Option<&mut Live<Eda>>,
+    live: Option<&mut Live<Eda>>,
     me: Option<&str>,
     req: Request,
     ask: &Ask,
@@ -597,7 +597,7 @@ fn answer_once(
             }
             session.brief = brief;
             session.allow_errors = ask.allow_errors;
-            let r = working(session, live.as_deref_mut(), me, req, job);
+            let r = working(session, live, me, req, job);
             let mut boards = Vec::new();
             let r = r.map(|mut a| {
                 // A dry undo previews its files as a write does (Task 9).
