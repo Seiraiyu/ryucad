@@ -10,7 +10,10 @@
 //! line's equation along its Bézier pieces. The first crossing decides:
 //! a loop has its face on its left in the parameter plane when the face
 //! uses its surface's natural normal, and on its right otherwise, so the
-//! side the loop crosses from says which side the point is on. A ray
+//! side the loop crosses from says which side the point is on. Two edges
+//! that pass within their tolerances may have pcurves that cross over
+//! there, so crossings of both that can't be told apart are passed by
+//! together, and the next decides ([`Pinch`], #2416). A ray
 //! whose first crossing can't be certified (it meets a vertex, touches a
 //! pcurve, or two crossings can't be ordered) is abandoned for one aimed
 //! elsewhere; when none settles it, the answer is
@@ -62,7 +65,7 @@ pub(crate) fn point_in_face_near(
         // Only lone vertices, or no loops at all: the whole surface.
         return Ok(Place::Inside);
     };
-    l.locate(uv, &targets(&l.chains), None)
+    l.locate(body, face, uv, &targets(&l.chains), None)
 }
 
 /// Where a tolerant loop turns at a tolerant vertex: the end of one
@@ -147,6 +150,8 @@ impl Corner {
 struct Loops {
     /// The pcurves' chains, then a tolerant loop's gaps.
     chains: Vec<Chain2>,
+    /// The pcurves' edges, in the chains' order; the gaps have none.
+    edges: Vec<EdgeId>,
     joints: Vec<Chain2>,
     /// A tolerant loop's corners at tolerant vertices: a crossing inside
     /// one settles nothing (#1031).
@@ -170,6 +175,7 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
     let surface = body.surface(f.surface).ok_or(Failure::Uncertain)?;
     let (pu, pv) = surface.periods();
     let mut chains = Vec::new();
+    let mut edges = Vec::new();
     let mut gaps = Vec::new();
     let mut joints = Vec::new();
     let mut corners = Vec::new();
@@ -187,6 +193,7 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
                 Sense::Reversed => (s1, s0),
             };
             chains.push(Chain2::new(&body.curves2[pc.curve], a, b));
+            edges.push(fi.edge);
         }
         if tolerant {
             gaps.extend(closing(&chains[first..], [pu, pv]));
@@ -205,6 +212,7 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
     chains.extend(gaps);
     Ok(Some(Loops {
         chains,
+        edges,
         joints,
         corners,
         periods: [pu, pv],
@@ -218,6 +226,8 @@ impl Loops {
     /// chains a ray can't reach.
     fn locate(
         &self,
+        body: &Body,
+        face: FaceId,
         uv: Point2,
         targets: &[Point2],
         tree: Option<&BoxTree>,
@@ -230,20 +240,32 @@ impl Loops {
             .copied()
             .filter(|c| !c.holds(uv, self.periods))
             .collect();
-        let ray = Rays {
-            chains: &self.chains,
-            joints: &self.joints,
-            corners: &corners,
-            periods: self.periods,
-            tree,
+        let pinch = EdgePinch {
+            body,
+            surface: &body.surfaces[body.faces[face].surface],
+            edges: &self.edges,
         };
-        for &target in targets {
-            if let Some(left) = ray.first_crossing(uv, target) {
-                return Ok(if left == self.left_is_inside {
-                    Place::Inside
-                } else {
-                    Place::Outside
-                });
+        // A face as small as its edges' tolerances, or as narrow, has every
+        // crossing near another, and the first rays settle nothing: then
+        // the order the crossings come in is the best there is, as it is
+        // for a disc 40 nm across.
+        for pinch in [&pinch as &dyn Pinch, &Apart] {
+            let ray = Rays {
+                chains: &self.chains,
+                joints: &self.joints,
+                corners: &corners,
+                periods: self.periods,
+                tree,
+                pinch,
+            };
+            for &target in targets {
+                if let Some(left) = ray.first_crossing(uv, target) {
+                    return Ok(if left == self.left_is_inside {
+                        Place::Inside
+                    } else {
+                        Place::Outside
+                    });
+                }
             }
         }
         Err(Failure::Uncertain)
@@ -352,7 +374,7 @@ impl FaceIndex {
             }
         }
         match &self.loops {
-            Ok(Some(l)) => l.locate(uv, &self.targets, Some(&self.chain_tree)),
+            Ok(Some(l)) => l.locate(body, self.face, uv, &self.targets, Some(&self.chain_tree)),
             Ok(None) => Ok(Place::Inside),
             Err(e) => Err(*e),
         }
@@ -532,6 +554,100 @@ fn transversal(piece: &crate::geom::chain2::Piece2, s: f64, d: Vector2) -> bool 
     len > 0.0 && d.cross(tau).abs() > MIN_CROSSING * len
 }
 
+/// Where two crossings of a ray are too near to be told apart (#2416).
+///
+/// An edge is where two faces meet within its tolerance, and its pcurve
+/// follows it within that. So where two edges of a face pass nearer each
+/// other than their tolerances, their pcurves may cross over: between the
+/// places where they cross, the strip they bound is inside out, and a ray
+/// through it meets the wrong one first. A point millimetres away was put
+/// on the wrong side by it. The order of the two says nothing there, but
+/// they cross the ray opposite ways, so past both the side is what it was
+/// before them, and the next crossing decides.
+trait Pinch {
+    /// Whether the crossings of chains `a.1` and `b.1` at the parameters
+    /// `a.0` and `b.0` may be either way round.
+    fn same(&self, a: (Point2, usize), b: (Point2, usize)) -> bool;
+
+    /// How far past a point, along the unit direction `d`, a crossing may
+    /// lie that is the same as one there.
+    fn past(&self, at: Point2, d: Vector2) -> f64;
+}
+
+/// No two crossings are too near: every ray's first decides.
+struct Apart;
+
+impl Pinch for Apart {
+    fn same(&self, _: (Point2, usize), _: (Point2, usize)) -> bool {
+        false
+    }
+
+    fn past(&self, _: Point2, _: Vector2) -> f64 {
+        0.0
+    }
+}
+
+/// [`Pinch`] as a face's edges' tolerances say.
+struct EdgePinch<'a> {
+    body: &'a Body,
+    surface: &'a crate::geom::Surface,
+    /// Each chain's edge, for those that have one.
+    edges: &'a [EdgeId],
+}
+
+impl EdgePinch<'_> {
+    fn tolerance(&self, e: EdgeId) -> f64 {
+        self.body.edges[e]
+            .tolerance
+            .get()
+            .max(crate::tol::LINEAR_RESOLUTION)
+    }
+}
+
+impl Pinch for EdgePinch<'_> {
+    /// When each crossing is within `2 a + b` of the other's edge, `a` and
+    /// `b` its own edge's tolerance and the other's: it lies on a pcurve,
+    /// within `a` of its edge, which is within `a` of where the faces
+    /// meet, and the other edge is within `b` of it. How far apart the two
+    /// are doesn't count: a ray that grazes two close lines crosses them
+    /// far apart. Two crossings of one edge are near it both, so they must
+    /// be that near each other.
+    fn same(&self, (a, i): (Point2, usize), (b, j): (Point2, usize)) -> bool {
+        let (Some(&e), Some(&f)) = (self.edges.get(i), self.edges.get(j)) else {
+            return false;
+        };
+        let (p, q) = (self.surface.point(a.x, a.y), self.surface.point(b.x, b.y));
+        if e == f {
+            return p.distance(q) <= 3.0 * self.tolerance(e);
+        }
+        let near = |p: Point3, own: EdgeId, other: EdgeId| {
+            let reach = 2.0 * self.tolerance(own) + self.tolerance(other);
+            let edge = &self.body.edges[other];
+            edge_reach(self.body, other)
+                .grow(reach)
+                .intersects(&Box3::from_point(p))
+                && edge_distance(&self.body.curves[edge.curve], edge.interval, p) <= reach
+        };
+        near(p, e, f) && near(q, f, e)
+    }
+
+    /// A hundred times the farthest that [`EdgePinch::same`] allows: a ray
+    /// over 0.6 degrees from two parallel lines that near crosses both.
+    fn past(&self, at: Point2, d: Vector2) -> f64 {
+        let most = self
+            .edges
+            .iter()
+            .fold(0.0f64, |m, &e| m.max(self.tolerance(e)));
+        let (_, du, dv) = self.surface.eval_first(at.x, at.y);
+        let speed = (du * d.x + dv * d.y).length();
+        if speed > 0.0 {
+            300.0 * most / speed
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+
 struct Rays<'a> {
     chains: &'a [Chain2],
     /// Where consecutive pcurves of a loop within `TOUCH_TOLERANCE` end
@@ -547,12 +663,13 @@ struct Rays<'a> {
     /// A tree over the chains' boxes: on a face with no period, only the
     /// chains whose box meets the ray's are read (plan 17.C).
     tree: Option<&'a BoxTree>,
+    pinch: &'a dyn Pinch,
 }
 
 impl Rays<'_> {
     /// Casts a ray from `p` through `target` (moved by whole periods next
-    /// to `p`), a little past it. `Some(left)` when its first crossing is
-    /// certified, `left` when the pcurve crosses it moving to its left
+    /// to `p`), a little past it. `Some(left)` when its first crossing,
+    /// past any the face's [`Pinch`] can't tell apart, is certified, `left` when the pcurve crosses it moving to its left
     /// (so `p` is on the pcurve's left), `None` when the ray settles
     /// nothing.
     fn first_crossing(&self, p: Point2, target: Point2) -> Option<bool> {
@@ -572,7 +689,10 @@ impl Rays<'_> {
         let d = d / len;
         let reach = len * 1.01;
         let n = Vector2::new(-d.y, d.x);
-        let end = p + d * reach;
+        // Far enough to meet both edges where the target is in a pinch; no
+        // test's own margin grows with it.
+        let far = reach + self.pinch.past(q, d).min(10.0 * len);
+        let end = p + d * far;
         // The ray's box, grown by the reach the joint test below takes: a
         // ray along a parameter line has a box of no width, and two
         // pcurves meeting on that line may end an ulp either side of it,
@@ -584,9 +704,9 @@ impl Rays<'_> {
             Vector2::new(p.x.min(end.x) - near, p.y.min(end.y) - near),
             Vector2::new(p.x.max(end.x) + near, p.y.max(end.y) + near),
         );
-        // (along the ray, as an interval; left), and whether anything
+        // (along the ray, as an interval; left; the chain), and whether anything
         // left unsettled lies in reach.
-        let mut hits: Vec<(Interval, bool)> = Vec::new();
+        let mut hits: Vec<(Interval, bool, usize)> = Vec::new();
         let mut unsettled: Vec<Interval> = Vec::new();
         let picked: Vec<usize> = match self.tree {
             Some(t) if self.periods == [None, None] => {
@@ -602,7 +722,7 @@ impl Rays<'_> {
             }
             _ => (0..self.chains.len()).collect(),
         };
-        for c in picked.iter().map(|&k| &self.chains[k]) {
+        for (chain, c) in picked.iter().map(|&k| (k, &self.chains[k])) {
             for (du, dv) in self.shifts(c, lo, hi) {
                 let off = Vector2::new(du, dv);
                 // A ray through a joint between pcurves settles nothing
@@ -612,7 +732,7 @@ impl Rays<'_> {
                 for end in [c.pieces[0].pts[0].p, last.pts[last.pts.len() - 1].p] {
                     let w = end + off - p.to_vector();
                     let a = w.dot(d);
-                    if w.dot(n).abs() <= near && a >= -1e-9 * reach && a <= reach {
+                    if w.dot(n).abs() <= near && a >= -1e-9 * reach && a <= far {
                         unsettled.push(Interval::new(a - near, a + near)?);
                     }
                 }
@@ -653,7 +773,7 @@ impl Rays<'_> {
                         let span = Interval::new(a.min(b), a.max(b))?;
                         let span =
                             Interval::new(span.lo() - 1e-12 * reach, span.hi() + 1e-12 * reach)?;
-                        if span.hi() < 0.0 || span.lo() > reach {
+                        if span.hi() < 0.0 || span.lo() > far {
                             continue;
                         }
                         // A crossing counts only where it is pinned down: a
@@ -669,7 +789,7 @@ impl Rays<'_> {
                             Root::Simple { rising, .. }
                                 if span.lo() > 0.0 && pinned && !cornered() =>
                             {
-                                hits.push((span, rising))
+                                hits.push((span, rising, chain))
                             }
                             _ => unsettled.push(span),
                         }
@@ -695,7 +815,7 @@ impl Rays<'_> {
                 } else {
                     ta.min(tb)
                 };
-                if at < -near || at > reach {
+                if at < -near || at > far {
                     continue;
                 }
                 let wide = (ta - tb).abs() + near;
@@ -703,9 +823,28 @@ impl Rays<'_> {
             }
         }
         hits.sort_by(|x, y| x.0.lo().total_cmp(&y.0.lo()));
-        let (first, left) = *hits.first()?;
+        let at = |h: &(Interval, bool, usize)| (p + d * (0.5 * (h.0.lo() + h.0.hi())), h.2);
+        // Crossings passed by with an opposite one too near to tell apart,
+        // which needn't be the next: two pinches side by side can come as
+        // both one way, then both the other. An outline's crossings
+        // alternate, so at an opposite one near none of those kept, the
+        // first kept decides.
+        let mut kept: Vec<usize> = Vec::new();
+        for (k, h) in hits.iter().enumerate() {
+            if kept.last().is_none_or(|&l| hits[l].1 == h.1) {
+                kept.push(k);
+                continue;
+            }
+            let near = |&l: &usize| self.pinch.same(at(&hits[l]), at(h));
+            let Some(l) = kept.iter().rposition(near) else {
+                break;
+            };
+            kept.remove(l);
+        }
+        let k = *kept.first()?;
+        let (first, left, _) = hits[k];
         let clear = |x: &Interval| x.lo() > first.hi();
-        if hits[1..].iter().all(|h| clear(&h.0)) && unsettled.iter().all(clear) {
+        if hits[k + 1..].iter().all(|h| clear(&h.0)) && unsettled.iter().all(clear) {
             Some(left)
         } else {
             None
@@ -739,6 +878,110 @@ mod tests {
     use crate::name::OpKey;
     use crate::primitive;
     use core::f64::consts::{FRAC_PI_2, PI};
+
+    /// Crossings of different chains within `0` of each other may be
+    /// either way round.
+    struct Within(f64);
+
+    impl Pinch for Within {
+        fn same(&self, (a, i): (Point2, usize), (b, j): (Point2, usize)) -> bool {
+            i != j && a.distance(b) <= self.0
+        }
+
+        fn past(&self, _: Point2, _: Vector2) -> f64 {
+            10.0 * self.0
+        }
+    }
+
+    /// #2416: a square whose left side has a notch cut in from its right,
+    /// the notch's end crossed over the left side by 1e-8. A ray through
+    /// the crossed strip meets the notch's end first, from the wrong side.
+    #[test]
+    fn a_ray_through_a_crossed_strip_reads_the_next_edge() {
+        let chains: Vec<Chain2> = [
+            [(0.0, 0.0), (1.0, 0.0)],
+            [(1.0, 0.0), (1.0, 0.4)],
+            [(1.0, 0.4), (-1e-8, 0.4)],
+            [(-1e-8, 0.4), (-1e-8, 0.6)],
+            [(-1e-8, 0.6), (1.0, 0.6)],
+            [(1.0, 0.6), (1.0, 1.0)],
+            [(1.0, 1.0), (0.0, 1.0)],
+            [(0.0, 1.0), (0.0, 0.0)],
+        ]
+        .iter()
+        .map(|&[a, b]| {
+            let (a, b) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+            let l = Line2::through(a, b).unwrap();
+            Chain2::new(&Curve2::Line2(l), 0.0, a.distance(b))
+        })
+        .collect();
+        let rays = |pinch: &'static dyn Pinch| Rays {
+            chains: &chains,
+            joints: &[],
+            corners: &[],
+            periods: [None, None],
+            tree: None,
+            pinch,
+        };
+        // From the left, outside, at the bottom's far part: through the
+        // strip, then the notch's lower side from within the notch.
+        let (from, target) = (Point2::new(-0.5, 0.65), Point2::new(0.7, 0.4));
+        assert_eq!(rays(&Apart).first_crossing(from, target), Some(true));
+        assert_eq!(
+            rays(&Within(1e-7)).first_crossing(from, target),
+            Some(false)
+        );
+        // Aimed at the strip itself from 3e-7 away, its other side past
+        // the target by more than a hundredth of the way.
+        let (from, target) = (Point2::new(-3e-7, 0.5), Point2::new(-1e-8, 0.5));
+        assert_eq!(rays(&Apart).first_crossing(from, target), Some(true));
+        assert_eq!(rays(&Within(1e-7)).first_crossing(from, target), None);
+        // A point of the face is as it was.
+        let (from, target) = (Point2::new(0.5, 0.2), Point2::new(0.0, 0.3));
+        assert_eq!(rays(&Within(1e-7)).first_crossing(from, target), Some(true));
+    }
+
+    /// Two slots side by side, all four sides within tolerance: the second
+    /// slot's near side is crossed over the first's far one, so a ray meets
+    /// two crossings one way and then two the other. All four are passed.
+    #[test]
+    fn two_crossed_strips_side_by_side_are_passed_together() {
+        // A square with slots of no certain width at 0, 1e-8 and 2e-8 in
+        // from its left side: each line runs up or down through y = 0.5.
+        let line = |x: f64, up: bool| {
+            let (a, b) = (Point2::new(x, 0.1), Point2::new(x, 0.9));
+            let (a, b) = if up { (a, b) } else { (b, a) };
+            Chain2::new(&Curve2::Line2(Line2::through(a, b).unwrap()), 0.0, 0.8)
+        };
+        let run = |ways: &[bool], far: bool| {
+            let mut chains: Vec<Chain2> = (0..ways.len())
+                .map(|k| line(1e-8 * k as f64, ways[k]))
+                .collect();
+            chains.push(line(0.5, far));
+            let rays = Rays {
+                chains: &chains,
+                joints: &[],
+                corners: &[],
+                periods: [None, None],
+                tree: None,
+                pinch: &Within(1e-7),
+            };
+            rays.first_crossing(Point2::new(-0.5, 0.5), Point2::new(0.5, 0.5))
+        };
+        for way in [true, false] {
+            let back = !way;
+            // As they truly lie, then crossed over: the first crossing met
+            // runs the wrong way, and the far side decides.
+            let truly = run(&[back, way, back, way], back);
+            assert_eq!(truly, Some(back));
+            assert_eq!(run(&[way, back, way, back], back), truly);
+            assert_eq!(run(&[way, way, back, back], back), truly);
+            assert_eq!(run(&[way, way, way, back, back, back], back), truly);
+            // One over: a line that nothing passes decides.
+            assert_eq!(run(&[way, way, back], back), Some(way));
+            assert_eq!(run(&[way, way], back), Some(way));
+        }
+    }
 
     fn face_on(body: &Body, pred: impl Fn(&crate::geom::Surface) -> bool) -> FaceId {
         body.faces()
@@ -943,6 +1186,7 @@ mod tests {
             corners: &[],
             periods: [Some(2.0 * PI), None],
             tree: None,
+            pinch: &Apart,
         };
         let from = Point2::new(PI, -2e-4);
         assert_eq!(rays.first_crossing(from, Point2::new(PI, 0.0)), None);
@@ -980,6 +1224,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            pinch: &Apart,
         };
         // Through the gap, it meets the bottom from above: read inside.
         assert_eq!(open.first_crossing(from, target), Some(true));
@@ -991,6 +1236,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            pinch: &Apart,
         };
         assert_eq!(rays.first_crossing(from, target), None);
         // Aimed at the right side's middle, it crosses it from outside.
@@ -1029,6 +1275,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            pinch: &Apart,
         };
         // Through the fold, it meets the gap from the face's side: read
         // inside.
@@ -1047,6 +1294,7 @@ mod tests {
             corners: &[corner],
             periods: [None, None],
             tree: None,
+            pinch: &Apart,
         };
         assert_eq!(rays.first_crossing(from, target), None);
         // Aimed at the right side's middle, it crosses it from outside.
@@ -1099,6 +1347,7 @@ mod tests {
             corners: &corners,
             periods,
             tree: None,
+            pinch: &Apart,
         };
         // From outside on the bottom's line, aimed at the middle: it
         // crosses the right side from outside 0.017 up, clear of both
@@ -1112,6 +1361,7 @@ mod tests {
             corners: &[],
             periods,
             tree: None,
+            pinch: &Apart,
         };
         assert_eq!(bare.first_crossing(from, middle), Some(false));
     }
