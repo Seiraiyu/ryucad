@@ -68,10 +68,19 @@ fn sound(b: &Body, chord: f64) {
             let (u, v) = s.project(p).param;
             s.normal(u, v).map(Vector3::from)
         };
-        let knots = c.knots().flat();
+        // The edge's own stretch of the curve, span by span: it doesn't
+        // answer for the rest. On a closed curve it can run on past the
+        // seam, where the knots come round again.
+        let [t0, t1] = edge.interval;
+        let turns = c.period().map_or(vec![0.0], |p| vec![-p, 0.0, p]);
+        let mut knots = vec![t0, t1];
+        for k in c.knots().flat() {
+            knots.extend(turns.iter().map(|t| k + t).filter(|&k| k > t0 && k < t1));
+        }
+        knots.sort_by(f64::total_cmp);
         let (mut way, mut judged) = (None, 0);
         for w in knots.windows(2).filter(|w| w[1] > w[0]) {
-            for k in 0..64 {
+            for k in 0..=64 {
                 let t = w[0] + (w[1] - w[0]) * f64::from(k) / 64.0;
                 let at = c.eval(t);
                 let (Some(m), Some(n)) = (normal(one, at.point), normal(other, at.point)) else {
