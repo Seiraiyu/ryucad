@@ -4,27 +4,33 @@ permissions: {contents: read}
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy: {fail-fast: false, matrix: {part: [0]}}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - name: build each kernel
         run: |
           mkdir bins; cp crates/ryukei/tests/rev2715.rs /tmp/
-          for v in A:0d432a22094f5401019b06412a44f4b40665ceb5 B:4fcea2380a42fd1d56587cfb4ae60cb1c7412c80 C:73174b7d11fcb6c9d9f0550f6f28a7dd1827165b D:101f6ab100cc6501853600e10d957d65b5bc8ac7; do
-            git fetch -q origin ${v#*:}; git checkout -q -f ${v#*:}; cp /tmp/rev2715.rs crates/ryukei/tests/; touch crates/*/src/lib.rs
+          C=73174b7d11fcb6c9d9f0550f6f28a7dd1827165b; B=4fcea2380a42fd1d56587cfb4ae60cb1c7412c80
+          # Cs: C with only the old fit; Cn: C without the closed form first; Cb: C with B's classify.rs; M: main
+          for v in A:0d432a22094f5401019b06412a44f4b40665ceb5 B:$B C:$C D:101f6ab100cc6501853600e10d957d65b5bc8ac7 Cs:$C Cn:$C Cb:$C M:origin/main; do
+            n=${v%%:*}; git fetch -q origin ${v#*:} 2>/dev/null || true; git checkout -q -f ${v#*:}; cp /tmp/rev2715.rs crates/ryukei/tests/
+            [ $n = Cs ] && sed -i 's/told: way == Way::Told/told: false/' crates/ryukei/src/intersect/fit.rs
+            [ $n = Cn ] && sed -i 's/if !m.in_first_build()$/if false \&\& !m.in_first_build()/' crates/ryukei/src/intersect/ss.rs
+            [ $n = Cb ] && git checkout -q $B -- crates/ryukei/src/boolean/classify.rs
+            git diff HEAD --stat; touch crates/*/src/lib.rs
             cargo test -p ryukei --release --test rev2715 --no-run --message-format=json 2>/tmp/err | tee /tmp/json | grep -o '"executable":"[^"]*rev2715[^"]*"' | cut -d'"' -f4 > /tmp/exe || true
-            if [ ! -s /tmp/exe ]; then tail -5 /tmp/err; grep '"level":"error"' /tmp/json | grep -o '"rendered":"[^}]*' | head -20; exit 1; fi
-            cp $(cat /tmp/exe) bins/${v%%:*}; rm crates/ryukei/tests/rev2715.rs
+            if [ ! -s /tmp/exe ]; then tail -5 /tmp/err; grep '"level":"error"' /tmp/json | grep -o '"rendered":"[^}]*' | head -20; echo "NOT BUILT $n"; git reset -q --hard; continue; fi
+            cp $(cat /tmp/exe) bins/$n; rm crates/ryukei/tests/rev2715.rs; git reset -q --hard
           done; sha256sum bins/*
       - name: run
-        env: {P: "${{ matrix.part }}"}
         run: |
-          mkdir out
-          for v in A B C D; do for q in 332 3788; do FROM=$q STEP=1 TO=$((q+1)) timeout 300 bins/$v --nocapture --test-threads=1 > out/$v-d$q.txt 2>&1; done; done; grep -h '^F' out/* | cut -c1-900
-          for t in 0 1 2 3; do ( for v in C D; do FROM=$((t+100)) STEP=8 TO=1600 RAYON_NUM_THREADS=1 timeout 2400 bins/$v --nocapture --test-threads=1 > out/$v-$t.txt 2>&1 || echo "EXIT $? $v $t"; done ) & done; wait
-          grep -c '^END' out/* ; grep -h panicked out/* | head
+          set +e; mkdir out; export SAY=1
+          for v in $(ls bins); do for q in 332 3788 203 691 4785 50; do FROM=$q STEP=1 TO=$((q+1)) DENSE=1 timeout 200 bins/$v --nocapture --test-threads=1 > out/$v-d$q.txt 2>&1; done
+            for o in 0 1; do ONE=$o FROM=691 STEP=1 TO=692 timeout 200 bins/$v --nocapture --test-threads=1 > out/$v-one$o.txt 2>&1; done; done
+          for f in out/*; do echo "== $f"; grep -E '^(L|F|E|R) ' $f | cut -c1-500; done
+          for t in 0 1 2 3; do ( for v in C D; do FROM=$((t+100)) STEP=8 TO=1600 RAYON_NUM_THREADS=1 timeout 1200 bins/$v --nocapture --test-threads=1 > out/$v-$t.txt 2>&1; done ) & done; wait
+          grep -c '^END' out/?-?.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "out-${{ matrix.part }}", path: out}
+        with: {name: out, path: out}

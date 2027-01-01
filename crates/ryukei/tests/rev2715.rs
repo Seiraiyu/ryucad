@@ -64,6 +64,7 @@ fn back(b:&Body)->(usize,f64){let(mut n,mut worst)=(0,0f64);for e in b.edges(){l
  let mut s=from;while s<to{let seed=s;s+=step;let f=(seed%6) as usize;if fam!=99&&fam as usize!=f{continue}
   let mut g=G(Lcg::new(seed*9973+2715));let Some((a,ts))=layout(f,&mut g)else{println!("R {seed} - none");continue};
   if std::env::var("SAY").is_ok(){println!("L {seed} {a:?} {ts:?}")}
+  let ts:Vec<T>=match std::env::var("ONE"){Ok(i)=>ts.get(i.parse::<usize>().unwrap()).copied().into_iter().collect(),_=>ts};if ts.is_empty(){continue}
   let ab=a.body(1);let tb:Vec<Body>=ts.iter().enumerate().map(|(i,t)|t.0.body(10+i as u128)).collect();let tools:Vec<Tool>=ts.iter().zip(&tb).enumerate().map(|(i,(t,b))|Tool{key:ToolKey(i as u128+1),body:b,place:t.1}).collect();
   let inv:Vec<Rigid>=ts.iter().map(|t|t.1.inverse()).collect();let fs:Vec<Box<dyn Fn(Point3)->f64>>=std::iter::once(Box::new(move|p|a.d(p)) as Box<dyn Fn(Point3)->f64>).chain(ts.iter().zip(&inv).map(|(t,i)|{let(k,i)=(t.0,*i);Box::new(move|p|k.d(i.apply_point(p))) as Box<dyn Fn(Point3)->f64>})).collect();
   // points: about each tool, about each pair's meeting, about all three's
@@ -73,10 +74,11 @@ fn back(b:&Body)->(usize,f64){let(mut n,mut worst)=(0,0f64);for e in b.edges(){l
   for set in &sets{let fns:Vec<&dyn Fn(Point3)->f64>=set.iter().map(|&i|&*fs[i]).collect();let mut seeds=vec![];for _ in 0..120{let t=ts[set[set.len()-1]-1];let m=match t.0{K::Cyl(r,h)|K::Cone(r,h)|K::Fru(r,_,h)=>Vector3::new(w.u(-r,r),w.u(-r,r),w.u(-h/2.,h/2.)),K::Box(a,b,c)=>Vector3::new(w.u(-a/2.,a/2.),w.u(-b/2.,b/2.),w.u(-c/2.,c/2.)),k=>w.v(k.size())};
     if let Some(p)=onto(&fns,t.1.apply_point(Point3::ORIGIN+m),small){seeds.push(p)}if seeds.len()>=40{break}}if seeds.is_empty(){continue}
    for k in 0..250{let p=seeds[k%seeds.len()];let o=w.l(1e-7,0.3*small);pts.push(p+w.v(o))}}
+  if std::env::var("DENSE").is_ok(){for i in 1..fs.len(){let k=ts[i-1].0;if matches!(k,K::Box(..)){continue}for _ in 0..60000{let(q,m,_)=k.at(w.u(0.,6.2832),w.n());let dn=w.l(1e-7,0.1*k.size());pts.push(ts[i-1].1.apply_point(q-m*dn))}}}
   let at:Vec<(Point3,Vec<f64>)>=pts.into_iter().map(|p|(p,fs.iter().map(|f|f(p)).collect::<Vec<f64>>())).filter(|(_,d)|d.iter().all(|d|d.abs()>3e-8)).collect();
   let mut vs=[f64::NAN;3];let va=vol(&ab);
   for(i,(n,op))in[("S",Subtract),("I",Intersect),("U",Unite)].into_iter().enumerate(){let t0=std::time::Instant::now();
-   match boolean(OpKey(100),op,&ab,&tools){Err(e)=>println!("R {seed} {n} ref {}",format!("{e:?}").chars().filter(|c|!c.is_whitespace()).take(60).collect::<String>()),
+   match boolean(OpKey(100),op,&ab,&tools){Err(e)=>{if std::env::var("SAY").is_ok(){println!("E {seed} {n} {e:?}")}println!("R {seed} {n} ref {}",format!("{e:?}").chars().filter(|c|!c.is_whitespace()).take(60).collect::<String>())},
    Ok((x,_))=>{let ms=t0.elapsed().as_millis();let empty=x.faces().next().is_none();let(mut bad,mut asked,mut eg)=(0,0,String::new());
     for(p,d)in&at{let any=d[1..].iter().any(|d|*d<0.);let want=match op{Subtract=>d[0]<0.&&!any,Intersect=>d[0]<0.&&any,_=>d[0]<0.||any};
      let got=if empty{false}else{match point_in_body(&x,*p){Ok(Inclusion::Inside)=>true,Ok(Inclusion::Outside)=>false,_=>continue}};asked+=1;if got!=want{bad+=1;if eg.is_empty(){eg=format!("{p:?} {d:?}").replace(' ',"")}}}
