@@ -297,6 +297,68 @@ fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
     shown(bytes)
 }
 
+/// The folders a side of the merge moved the project in `working` from
+/// ([`crate::git::moved_from`]), and whether its ID says so.
+fn moved_from(
+    repo: &Repo,
+    state: &MergeState,
+    working: &crate::activity::Files,
+) -> Result<(Vec<String>, bool)> {
+    let manifest = working
+        .get(crate::doc::project::MANIFEST)
+        .and_then(|b| json_of(b));
+    let project = manifest.as_ref().and_then(|m| m["project"].as_str());
+    crate::git::moved_from(repo, state, project)
+}
+
+/// A warning for each folder a side moved the project from where the merge
+/// left files the other side added or changed (#2894): Git merges those
+/// with no conflict, or someone staged them there, and the project doesn't
+/// have them. Files the project now has as they are there don't count. It
+/// isn't a conflict, so it stops no merge.
+fn left_warnings(
+    repo: &Repo,
+    state: &MergeState,
+    working: &crate::activity::Files,
+    folders: &[String],
+    known: bool,
+) -> Result<Vec<Value>> {
+    let was = if known { "was" } else { "may have been" };
+    let mut out = Vec::new();
+    for folder in folders {
+        let mut files = Vec::new();
+        for (rel, bytes) in repo.staged_in(folder)? {
+            let path = format!("{folder}{rel}");
+            let same = |b: &[u8]| crate::git::same_text(b, &bytes);
+            if working.get(&rel).is_some_and(|b| same(b)) {
+                continue;
+            }
+            let at = |commit: &str| repo.file_at(commit, &path);
+            let before = state.base.as_deref().map(at).transpose()?.flatten();
+            let brought = at(&state.ours)?.is_some() || at(&state.theirs)?.is_some();
+            if brought && !before.is_some_and(|b| same(&b)) {
+                files.push(path_from(repo.prefix(), &path));
+            }
+        }
+        if files.is_empty() {
+            continue;
+        }
+        let mut named = files.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        if files.len() > 5 {
+            named += &format!(" and {} more", files.len() - 5);
+        }
+        let e = Error::new(
+            Code::MergeFilesLeft,
+            format!(
+                "the merge leaves {} file(s) in the folder this project {was} in before it, which the project doesn't have: {named} (move what it needs into the project with `git mv`, or `git rm` them)",
+                files.len()
+            ),
+        );
+        out.push(json!(e.with("files", files)));
+    }
+    Ok(out)
+}
+
 /// The project's files Git left unmerged in a folder it was in before one
 /// side of the merge moved it ([`crate::git::moved_from`], #2886), each by
 /// its path from the project now (`../cad/parts/p/part.json`): the change
@@ -304,20 +366,11 @@ fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
 /// project, so these have no choices: the change is made again in the
 /// project, and the file `git rm`ed. Listed until Git has it settled,
 /// whether or not the file is still there.
-fn left_behind(
-    repo: &Repo,
-    state: &MergeState,
-    working: &crate::activity::Files,
-) -> Result<Vec<Value>> {
-    let manifest = working
-        .get(crate::doc::project::MANIFEST)
-        .and_then(|b| json_of(b));
-    let project = manifest.as_ref().and_then(|m| m["project"].as_str());
+fn left_behind(repo: &Repo, folders: &[String], known: bool) -> Result<Vec<Value>> {
     let mut out = Vec::new();
-    let (folders, known) = crate::git::moved_from(repo, state, project)?;
     let was = if known { "was" } else { "may have been" };
     for folder in folders {
-        for (rel, u) in repo.unmerged_in(&folder)? {
+        for (rel, u) in repo.unmerged_in(folder)? {
             // Gone from both sides, as when each moved the project somewhere
             // else: nobody's change is left here.
             let gone = u.ours.is_none() && u.theirs.is_none();
@@ -1506,14 +1559,14 @@ fn compute(session: &mut Session) -> Result<Value> {
     stage.step(|| "merged".into())?;
     let mut found = findings(session, None, &working, &paths, staged, &sides, true)?;
     drop(stage);
-    found
-        .conflicts
-        .extend(left_behind(&repo, &state, &working)?);
+    let (folders, known) = moved_from(&repo, &state, &working)?;
+    let warnings = left_warnings(&repo, &state, &working, &folders, known)?;
+    found.conflicts.extend(left_behind(&repo, &folders, known)?);
     found
         .conflicts
         .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     let commit = |c: Option<&String>| json!({ "commit": c });
-    Ok(json!({
+    let mut v = json!({
         "step": state.step.as_str(),
         "ours": commit(Some(&state.ours)),
         "theirs": commit(Some(&state.theirs)),
@@ -1523,7 +1576,11 @@ fn compute(session: &mut Session) -> Result<Value> {
         "already_failing": found.already,
         "unstaged": found.unstaged,
         "untracked": untracked,
-    }))
+    });
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
+    Ok(v)
 }
 
 /// A merge's three sides, rebuilt.
