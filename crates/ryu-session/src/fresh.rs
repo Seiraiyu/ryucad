@@ -116,6 +116,19 @@ impl Stamps {
         }
     }
 
+    /// The file at `rel` under `root` holds `bytes`, as [`Stamps::frozen`]
+    /// stamps one, without the others being stamped again.
+    fn lay(&mut self, root: &Path, rel: &str, bytes: Bytes) {
+        let path = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+        let stamp = Stamp {
+            modified: None,
+            len: bytes.len() as u64,
+            bytes: Arc::clone(&bytes),
+        };
+        self.stamps.insert(path, stamp);
+        Arc::make_mut(&mut self.files).insert(rel.to_owned(), bytes);
+    }
+
     /// Checks every file in `files` (each with its metadata, as
     /// [`read_dir`] gives them) against its stamp, reading only those whose
     /// size or time moved or whose time is too recent to trust. Returns

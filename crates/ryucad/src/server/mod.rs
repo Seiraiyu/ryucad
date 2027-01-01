@@ -14,6 +14,7 @@ use crate::session::Session;
 use crate::units::Unit;
 use crate::view::StandardView;
 use ryu_session::job::Job;
+use ryu_session::stopped::{self, Stopped};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -869,13 +870,15 @@ pub fn handle_job_raw(
     job: &Job,
 ) -> Result<Answer> {
     let watch = live.is_some();
+    let mut live = live;
+    let asked = req.mutates().then(|| (req.method(), req.params()));
     guarded(slot, root, watch, |s| {
         s.set_job(job.clone());
         // A `config set heal.budget` or `edit.budget` in another process
         // reaches this session at its next request.
         s.set_heal_budget(crate::session::heal_budget());
         s.set_edit_budget(crate::session::edit_budget());
-        let a = answer_live(s, live, me, req);
+        let a = answer_live(s, live.as_deref_mut(), me, req);
         s.set_job(Job::default());
         // A write a cancel came too late for says so, as a daemon's does.
         // A failure written as text is a failure, which settling leaves.
@@ -890,6 +893,7 @@ pub fn handle_job_raw(
             a
         })
     })
+    .unwrap_or_else(|s| Err(s.answer(live, me, asked)))
 }
 
 /// The display meshes a `mesh.get` of the working files needs that the
@@ -995,13 +999,10 @@ pub fn prepare_job(
     }))
 }
 
-fn guarded<T>(
-    slot: &mut Option<Session>,
-    root: &Path,
-    watch: bool,
-    f: impl FnOnce(&mut Session) -> Result<T>,
-) -> Result<T> {
-    let session = match slot {
+/// The session in `slot`, opened when there is none; a daemon's (`watch`)
+/// with its watch.
+fn opened<'a>(slot: &'a mut Option<Session>, root: &Path, watch: bool) -> Result<&'a mut Session> {
+    Ok(match slot {
         Some(s) => s,
         None => {
             // A daemon's first request trims what earlier ones left.
@@ -1027,19 +1028,23 @@ fn guarded<T>(
             }
             slot.insert(s)
         }
+    })
+}
+
+/// What `f` gives, or how it panicked: `slot` is then empty, so the next
+/// request starts again from the files.
+fn guarded<T>(
+    slot: &mut Option<Session>,
+    root: &Path,
+    watch: bool,
+    f: impl FnOnce(&mut Session) -> Result<T>,
+) -> std::result::Result<Result<T>, Box<Stopped>> {
+    let session = match opened(slot, root, watch) {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e)),
     };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(session))) {
-        Ok(r) => r,
-        Err(panic) => {
-            *slot = None;
-            let msg = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".to_owned());
-            Err(Error::new(Code::Internal, format!("internal error: {msg}")).with("panic", msg))
-        }
-    }
+    let at = session.root().to_path_buf();
+    stopped::caught(&at, || f(session)).inspect_err(|_| *slot = None)
 }
 
 /// Tells subscribers what changed since they were last told: the project

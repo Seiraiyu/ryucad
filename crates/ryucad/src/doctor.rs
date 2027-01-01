@@ -3029,6 +3029,8 @@ pub fn repair_with(
             skipped.push(id.clone());
             continue;
         };
+        let files = r.changes.iter().filter(|c| c.path != GIT_INSTALL);
+        crate::doc::source::plan_writes(files.map(|c| root.join(&c.path)));
         for c in &r.changes {
             if c.path == GIT_INSTALL {
                 let g = crate::drivers::install(root, true)?;

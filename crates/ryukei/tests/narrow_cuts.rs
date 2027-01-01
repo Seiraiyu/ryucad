@@ -184,3 +184,124 @@ fn a_bore_leaning_over_in_a_cone_is_not_lost() {
         );
     }
 }
+
+/// #2641: a round hole whose wall passes a cone's tip by up to resolution.
+/// The curve's two ends meet at a point between the cone's two halves, a
+/// few nanometres off the tip, and where that lay past the tip the whole
+/// curve was taken for the other half's: `subtract` gave the whole cone
+/// back and `intersect` nothing, both as successes. Each is right or
+/// refused, and right wherever the miss is a nanometre.
+#[test]
+fn a_hole_past_a_cones_tip_by_a_hair_is_never_lost() {
+    let (r, h, bore) = (0.02, 0.06, 0.01);
+    let cone = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap().0;
+    let middle = Rigid::translation(Vector3::new(0.0, 0.0, -0.3));
+    let rod = primitive::cylinder(OpKey(5), bore, 0.6, &middle).unwrap().0;
+    let mut g = Lcg::new(2641);
+    let points: Vec<Point3> = (0..1000)
+        .map(|_| {
+            let z = h - 0.02 * g.next_f64(0.0, 1.0) * g.next_f64(0.0, 1.0);
+            let q = 1.2 * (h - z) * r / h;
+            Point3::new(g.next_f64(-q, q), g.next_f64(-q, q), z)
+        })
+        .collect();
+    for miss in [1e-9, -1e-9, 5e-9, -5e-9, 9e-9] {
+        for lean in [30.0_f64, 45.0, 60.0, 75.0] {
+            let (s, c) = ryukei::math::sin_cos(lean.to_radians());
+            let o = Point3::new(bore + miss, 0.0, h);
+            let z = Vector3::new(0.0, s, c);
+            let place = Rigid::from_frame(&Frame::new(o, z, Vector3::new(1.0, 0.0, 0.0)).unwrap());
+            let in_rod = |p: Point3| {
+                let d = p - o;
+                bore - (d - z * d.dot(z)).length()
+            };
+            let shared = points
+                .iter()
+                .filter(|&&p| in_cone(r, h, p) > 1e-6 && in_rod(p) > 1e-6);
+            assert!(shared.count() > 20, "points of both");
+            for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+                let tool = Tool {
+                    key: ToolKey(1),
+                    body: &rod,
+                    place,
+                };
+                let body = match boolean(OpKey(100), op, &cone, &[tool]) {
+                    Ok((body, _)) => body,
+                    Err(e) => {
+                        assert!(miss.abs() > 1e-9, "{op:?} {miss:e} {lean}: {e:?}");
+                        continue;
+                    }
+                };
+                assert_eq!(check(&body), [], "{op:?} {miss:e} {lean}");
+                for &p in &points {
+                    let (a, b) = (in_cone(r, h, p), in_rod(p));
+                    if a.abs() < 1e-6 || b.abs() < 1e-6 {
+                        continue;
+                    }
+                    let want = match op {
+                        BooleanOp::Subtract => a > 0.0 && b < 0.0,
+                        BooleanOp::Intersect => a > 0.0 && b > 0.0,
+                        BooleanOp::Unite => a > 0.0 || b > 0.0,
+                    };
+                    let found = point_in_body(&body, p).unwrap() == Inclusion::Inside;
+                    assert_eq!(found, want, "{op:?} {miss:e} {lean} at {p:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The same curve where the rod is a spline surface, which another tracer
+/// follows: it dropped the curve in the same way.
+#[test]
+fn a_spline_past_a_cones_tip_by_a_hair_meets_it_too() {
+    use ryukei::geom::{Box3, Cylinder, Surface};
+    use ryukei::intersect::{SurfaceHit, surface_surface};
+    let cone = primitive::cone(OpKey(1), 0.02, 0.06, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let cone = cone
+        .faces()
+        .map(|f| cone.surface(cone.face(f).unwrap().surface).unwrap())
+        .find(|s| matches!(s, Surface::Cone(_)))
+        .unwrap();
+    let region = Box3::new(
+        Point3::new(-0.021, -0.021, -0.001),
+        Point3::new(0.021, 0.021, 0.061),
+    );
+    for [a, e, w, r, miss] in [
+        [
+            3.5889766704759043,
+            -0.0037057127210818885,
+            0.1276266450314097,
+            0.015319738706519127,
+            1.1647340404083722e-9,
+        ],
+        [
+            1.1786168104901154,
+            -0.06704865442083674,
+            2.937200065653616,
+            0.025495451291556462,
+            2.7693686713772297e-9,
+        ],
+    ] {
+        let turn = ryukei::math::sin_cos;
+        let ((sa, ca), (se, ce), (sw, cw)) = (turn(a), turn(e), turn(w));
+        // Out of the tip to the rod's middle, and two ways square to it.
+        let out = Vector3::new(ce * ca, ce * sa, se);
+        let side = Vector3::new(-sa, ca, 0.0);
+        let axis = side * cw + out.cross(side) * sw;
+        let o = Point3::new(0.0, 0.0, 0.06) + out * (r + miss);
+        let rod = Cylinder::new(Frame::new(o, axis, out).unwrap(), r).unwrap();
+        let rod = Surface::Cylinder(rod)
+            .to_nurbs([[0.0, core::f64::consts::TAU], [-0.1, 0.1]])
+            .unwrap()
+            .0;
+        let rod = Surface::Nurbs(std::sync::Arc::new(rod));
+        let hit = surface_surface(&rod, cone, &region);
+        assert!(
+            matches!(&hit, Ok(SurfaceHit::Meet { branches, .. }) if !branches.is_empty()),
+            "{hit:?}"
+        );
+    }
+}

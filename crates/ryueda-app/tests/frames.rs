@@ -976,3 +976,132 @@ fn the_buck_turns_in_3d_with_its_models_at_sixty_frames() {
         );
     }
 }
+
+/// `tile` scrolled down and back up with the pointer on it, 240 frames of
+/// the whole window: a median of 6 ms and none over 16 (ryucad 59.F, as
+/// ryucad's lists are held to). What a frame has beside the list is the
+/// breakout's sheet, still.
+fn list_scrolls(h: &mut Harness<'static, App>, what: &str, info: &eframe::wgpu::AdapterInfo) {
+    // The same window, nothing moving: what a frame costs without the
+    // scroll, the picture read back from the GPU included.
+    let mut at_rest: Vec<f64> = (0..60)
+        .map(|_| {
+            let begin = Instant::now();
+            h.step();
+            let _ = h.render();
+            begin.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    at_rest.sort_by(f64::total_cmp);
+    let at_rest = at_rest[at_rest.len() / 2];
+    let (mut times, mut laid) = (Vec::new(), Vec::new());
+    let still = h.render().unwrap();
+    for f in 0..240 {
+        if f == 120 {
+            let moved = h.render().unwrap();
+            assert!(moved.as_raw() != still.as_raw(), "{what}: nothing moved");
+        }
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, if f < 120 { -90.0 } else { 90.0 }),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        let begin = Instant::now();
+        h.step();
+        laid.push(begin.elapsed().as_secs_f64() * 1e3);
+        let _ = h.render();
+        times.push(begin.elapsed().as_secs_f64() * 1e3);
+    }
+    let mut steady = times[10..].to_vec();
+    steady.sort_by(f64::total_cmp);
+    laid.sort_by(f64::total_cmp);
+    let (median, worst) = (steady[steady.len() / 2], steady[steady.len() - 1]);
+    println!(
+        "{} ({:?}): {what}, median {median:.2} ms, worst {worst:.2} ms ({:.2} ms before drawing); at rest {at_rest:.2} ms; {}",
+        info.name,
+        info.backend,
+        laid[laid.len() / 2],
+        load()
+    );
+    let times = if strict() { 1.0 } else { 10.0 };
+    assert!(
+        median <= 6.0 * times && worst <= 16.0 * times,
+        "{what}: median {median:.2} ms, worst {worst:.2} ms"
+    );
+}
+
+/// The breakout's window with nothing waited for.
+fn at_rest(name: &str) -> (Harness<'static, App>, eframe::wgpu::AdapterInfo) {
+    let root = common::breakout(name);
+    let (mut h, info) = window_on(&root, egui::vec2(1600.0, 1000.0));
+    on_hardware(&info);
+    loaded(&mut h, "breakout", Duration::from_secs(30));
+    let end = Instant::now() + Duration::from_secs(60);
+    while !h.state().opened().is_some_and(|w| w.idle()) {
+        assert!(Instant::now() < end, "never idle");
+        h.step();
+    }
+    (h, info)
+}
+
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn a_thousand_findings_scroll_within_6_ms() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let (mut h, info) = at_rest("frames-findings");
+    let all: Vec<_> = (0..1_000)
+        .map(|k| {
+            json!({"code": "format_too_new", "severity": "error",
+                   "message": format!("file {k} was written by a newer ryueda")})
+        })
+        .collect();
+    let w = h.state_mut().opened_mut().unwrap();
+    w.findings.check(&json!({"files": all}));
+    h.get_all_by_label("Findings").next().unwrap().click();
+    h.run_steps(5);
+    let at = h.get_by_label("Run check").rect().center() + egui::vec2(0.0, 80.0);
+    h.hover_at(at);
+    list_scrolls(&mut h, "1,000 findings scrolled", &info);
+    let w = h.state().opened().unwrap();
+    assert!(w.findings.len() >= 1_000, "the findings were read again");
+}
+
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn a_thousand_comments_scroll_within_6_ms() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let (mut h, info) = at_rest("frames-comments");
+    let all: Vec<_> = (0..1_000)
+        .map(|k| {
+            json!({"comment": format!("c{k}"), "number": k + 1, "type": "comment",
+                   "by": {"participant": "dana", "kind": "person"},
+                   "text": format!("words {k}, long enough to take a second line in a tile"),
+                   "state": {"status": "open"},
+                   "replies": {"r": {"by": {"participant": "agent"}, "at": 1, "text": "seen"}},
+                   "at_now": [{"ref": "breakout/r1", "block": "breakout", "stands": true}]})
+        })
+        .collect();
+    h.state_mut().opened_mut().unwrap().open_comments();
+    h.run_steps(5);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !h.state().opened().is_some_and(|w| w.idle()) {
+        assert!(Instant::now() < end, "never idle");
+        h.step();
+    }
+    let w = h.state_mut().opened_mut().unwrap();
+    w.comments.read(&json!({"comments": all, "open": 1_000}));
+    h.run_steps(5);
+    let at = h.get_by_label("Reply to #1").rect().center();
+    h.hover_at(at);
+    list_scrolls(&mut h, "1,000 comments scrolled", &info);
+}

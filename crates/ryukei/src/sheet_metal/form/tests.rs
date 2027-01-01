@@ -1579,6 +1579,130 @@ fn a_hole_through_an_offsets_floor_is_read_and_drawn() {
     }
 }
 
+/// `region_at`'s plate with `cut` taken out, then its offset pressed: the
+/// part, the offset as it holds it, and the first cut's wall's name.
+fn offset_over(up: bool, cut: &Body) -> (Result<(Body, Form), crate::Error>, Body) {
+    let plate = crate::primitive::block(OpKey(1), 0.12, 0.08, T, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tools = [Tool {
+        key: ToolKey(8),
+        body: cut,
+        place: Rigid::IDENTITY,
+    }];
+    let (holed, _) = boolean(OpKey(9), BooleanOp::Subtract, &plate, &tools).unwrap();
+    let shape = FormShape::Offset {
+        height: 0.002,
+        run: 0.002,
+    };
+    let spec = region_at(up, shape);
+    let options = SheetOptions::default();
+    let specs = core::slice::from_ref(&spec);
+    let out = super::form(OpKey(6), &holed, specs, &options, &[]);
+    let out = out.map(|(b, j)| {
+        let made = super::forms_made(&b, &j, [&spec]).remove(0);
+        (b, made)
+    });
+    (out, holed)
+}
+
+fn drill(r: f64, x: f64, y: f64) -> Body {
+    let at = Rigid::translation(Vector3::new(x, y, -0.01));
+    crate::primitive::cylinder(OpKey(7), r, 0.02, &at)
+        .unwrap()
+        .0
+}
+
+/// #2639: a hole wholly under the raised plate goes up with it, as if cut
+/// after the form: the same volume, faces and flat.
+#[test]
+fn an_offset_pressed_over_holes_is_as_if_they_were_cut_after() {
+    let slot = crate::primitive::block(
+        OpKey(7),
+        0.004,
+        0.003,
+        0.02,
+        &Rigid::translation(Vector3::new(0.058, 0.0385, -0.01)),
+    )
+    .unwrap()
+    .0;
+    let options = SheetOptions::default();
+    let vol = |b: &Body| {
+        let m = crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default());
+        m.unwrap().volume.value()
+    };
+    for up in [true, false] {
+        for (cut, walls) in [(&drill(0.0015, 0.06, 0.04), 1), (&slot, 4)] {
+            let (b, form) = offset_over(up, cut).0.unwrap();
+            let (after, form_after) = cut_offset(up, cut);
+            assert!(crate::check::check(&b).is_empty(), "{up}");
+            assert!((vol(&b) - vol(&after)).abs() < 1e-15, "{up}");
+            assert_eq!(b.faces().count(), after.faces().count(), "{up}");
+            let flat = |b: &Body, form: &Form| {
+                let m = recognize_with(b, &options, core::slice::from_ref(form)).unwrap();
+                assert_eq!(m.forms[0].cuts.len(), walls, "{up}");
+                let spec = super::super::UnfoldSpec::all(super::super::Allowance::KFactor(0.5));
+                let u = super::super::unfold(OpKey(5), b, &m, &spec).unwrap();
+                u.pattern.loops.iter().map(|l| l.area()).collect::<Vec<_>>()
+            };
+            let (got, want) = (flat(&b, &form), flat(&after, &form_after));
+            assert_eq!(got.len(), 2, "{up}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-12, "{up}: {g} {w}");
+            }
+        }
+    }
+}
+
+/// #2639: a hole under the ramp, or across its edge with the plate, has no
+/// true shape once pressed. It is refused, naming the hole's wall.
+#[test]
+fn an_offset_over_a_hole_its_ramp_reaches_is_refused_by_the_hole() {
+    // The plate's flat part ends `lead` = 2.5 mm inside x = 75 mm.
+    for x in [0.0755, 0.0725] {
+        let (out, holed) = offset_over(true, &drill(0.001, x, 0.04));
+        let round = |f: &crate::topo::FaceId| {
+            let s = &holed.surfaces[holed.faces[*f].surface];
+            matches!(s, crate::geom::Surface::Cylinder(_))
+        };
+        let wall = holed.faces[holed.faces().find(round).unwrap()].name;
+        let e = out.unwrap_err();
+        let crate::Error::InvalidSheetMetal(SheetMetalError::FormOffFlange { face, .. }) = e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(face, wall, "{x}");
+    }
+}
+
+/// #2639: an earlier form under the raised plate isn't a hole in the
+/// sheet, though the sheet is missing there.
+#[test]
+fn an_offset_over_an_earlier_form_is_still_refused() {
+    let plate = crate::primitive::block(OpKey(1), 0.12, 0.08, T, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let options = SheetOptions::default();
+    let dimple = FormSpec {
+        key: Name::from_u128(77),
+        ..at(0.06, 0.04, false, DIMPLE)
+    };
+    let specs = core::slice::from_ref(&dimple);
+    let (b, j) = super::form(OpKey(6), &plate, specs, &options, &[]).unwrap();
+    let made = super::forms_made(&b, &j, [&dimple]);
+    let shape = FormShape::Offset {
+        height: 0.002,
+        run: 0.002,
+    };
+    let e = super::form(OpKey(10), &b, &[region_at(true, shape)], &options, &made).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            crate::Error::InvalidSheetMetal(SheetMetalError::FormOffFlange { .. })
+        ),
+        "{e:?}"
+    );
+}
+
 /// A cut that reaches the offset's ramp has no true shape in the flat, and
 /// is refused as before.
 #[test]
