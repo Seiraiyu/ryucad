@@ -1,0 +1,29 @@
+name: scratch ryumfg 1b tables
+on:
+  push:
+    branches: [scratch/ryumfg-1b-tables]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  tables:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: switchwire, run: "sh scripts/fetch-corpus.sh && UPDATE_MANIFEST=1 cargo test -p ryucad --release --test corpus -- --ignored --exact the_switchwires_parts_are_judged_as_recorded --nocapture"}
+          - {name: nist, run: "UPDATE_MANIFEST=1 cargo test -p ryucad --release --test mfg_walls every_wall_of_the_nist -- --include-ignored --nocapture; cargo test -p ryucad --release --test determinism; cargo test -p ryucad --release --test mfg --test mfg_corners"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true, shared-key: "ryumfg-final-${{ matrix.name }}"}
+      - run: |
+          (${{ matrix.run }}) 2>&1 | grep -vE 'Compiling' | cut -c1-2500
+      - if: always()
+        run: git diff | cut -c1-3000
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "table-${{ matrix.name }}", path: "crates/ryucad/tests/corpus/mfg-*.txt"}
