@@ -1,0 +1,85 @@
+# The speed tests that must pass at their real limits before each release.
+# On the release gate's shared runners a time may only warn, so this list
+# is what catches a slowdown. One command runs a product's:
+#
+#   gh workflow run bars.yml --ref <the pre-release's tag> -f product=ryuplm
+#
+# crates/ryu-doc/tests/release_only.rs fails while a test that reads a
+# strict switch (RYU…_BARS) is neither run by a row nor named by a `hand` one.
+#
+# product | where | crate | test target | switch | features | corpus | tests | why by hand
+#
+# where:
+#   bars          the quiet self-hosted runner
+#   devcontainer  a hosted runner in the devcontainer, which has OCCT; these
+#                 race OCCT on the same machine, so its noise hits both
+#   hand          not by the command, for the reason in the last column; the
+#                 run's last line names them
+#
+# corpus: what is fetched first, several apart by spaces. The command sets
+# every `…_REQUIRE_…` variable, so a test fails rather than skip what it lacks.
+#   import  scripts/fetch-import-corpus.sh --no-kicad
+#   kicad   KiCad 9.0.9's symbols, footprints and 3D models, from
+#           scripts/fetch-kicad.sh; `kicad-3d` is its 3D models alone
+#   step    scripts/fetch-corpus.sh
+#   dfm     the board that KiCad exports in the devcontainer, which bars.yml
+#           hands to the quiet runner
+#
+# tests: the functions' names, each of which must have run, or none for the
+# whole target; `--ignored` for its always ignored tests alone,
+# `--include-ignored` for those too.
+
+ryucad|bars|ryukei|sheet_metal_bar|RYUKEI_BARS||||
+ryucad|bars|ryukei|corner_props|RYUKEI_BARS|||case_6_builds_under_the_trace_cap|
+ryucad|bars|ryukei|offsets|RYUKEI_BARS|||a_closing_edge_on_a_spline_offset_traces_quickly|
+ryucad|bars|ryukei|spline_blends|RYUKEI_BARS|||a_twisted_loft_s_every_edge_checks_clean a_twisted_loft_s_top_rim_trims_at_its_corners|
+ryucad|bars|ryukei|tangent_crossings|RYUKEI_BARS|||footed_pipes_at_a_ball_corner_meet_through_their_tangent_points|
+ryucad|bars|ryukei|work|RYUKEI_BARS|||units_follow_time_across_surfaces|
+ryucad|bars|ryukei|hidden_lines|RYUKEI_BARS|||--ignored race_views_refuse_quickly|
+ryucad|bars|ryukei|unite_glyphs|RYUCAD_BARS||||
+ryucad|bars|ryukei|fuzz_regressions|RYUKEI_BARS||||
+ryucad|bars|ryustep|checks|RYUKEI_BARS||kicad-3d step|--include-ignored|
+ryucad|bars|ryustep|defeature|RYUKEI_BARS||step|--include-ignored imported_bodies_lose_their_small_blends pinned_bodies_defeature|
+ryucad|bars|ryustep|mass|RYUKEI_BARS||kicad-3d|--include-ignored|
+ryucad|bars|ryustep|reference|RYUCAD_BARS||||
+ryucad|bars|ryupdm|api|RYUCAD_BARS|||where_used_over_a_hundred_released_assemblies_is_quick|
+ryucad|bars|ryucad|bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|sheet_metal_flat_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|forms_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|drawing_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|assembly_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|fastener_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|motion_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|step_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|reference_bar|RYUCAD_BARS||step|--include-ignored the_committed_corpus_imports_as_references_under_a_second the_switchwire_imports_as_references_under_5_minutes|
+ryucad|bars|ryucad|hole_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|script_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|text_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|fuzz_regressions|RYUCAD_BARS||||
+ryucad|bars|ryucad|shared_meshes|RYUCAD_BARS|||a_board_of_forty_components_placed_a_thousand_times_meshes_forty|
+ryucad|bars|ryucad|pcba_bar|RYUCAD_BARS|||--ignored|
+ryucad|bars|ryucad|fields|RYUFIELD_BARS|||the_field_rebuild_bar|
+ryucad|bars|ryucad|infill_bar|RYUFIELD_BARS||||
+ryucad|bars|ryucad-app|script_burst|RYUCAD_BARS||||
+ryucad|bars|ryucad|scale_bar|RYUCAD_BARS|bench||--ignored|
+ryucad|devcontainer|ryukei-bench|drafts|RYUKEI_BARS|occt|||
+ryucad|devcontainer|ryukei-bench|defeaturing|RYUKEI_BARS|occt|||
+ryucad|hand|ryustep|defeature|RYUKEI_BARS|||ftc_07s_and_ftc_10s_blends_are_deleted|refused today whatever the limit; its #[ignore] says why (#652)
+ryucad|hand|ryustep|defeature|RYUKEI_BARS|||the_refused_bodies_are_deleted_partially pinned_refused_bodies_are_deleted_partially|takes hours
+ryucad|hand|ryucad|reference_bar|RYUCAD_BARS|||the_nucleo_board_flattens_and_a_cold_daemon_rebuilds_it_under_30_s|needs the owner's board file, which isn't in the repository
+ryucad|hand|ryucad|assembly_bar|RYUCAD_BARS|||a_batch_solves_the_assembly_once_per_op|prints a measurement and judges nothing
+ryucad|hand|ryukei-bench|defeaturing|RYUKEI_BARS|occt||deleting_holes_scales|prints a measurement and judges nothing
+ryucad|hand|ryucad|insert_bar|RYUCAD_BARS||||needs a flattened KiCad board that isn't in the repository
+ryucad|hand|ryucad-app|first_frame|RYUCAD_BARS||||needs a real graphics card
+ryucad|hand|ryucad-app|frame_bar|RYUCAD_BARS||||needs a real graphics card
+ryucad|hand|ryucad-app|frames|RYUCAD_BARS||||needs a real graphics card
+
+ryueda|bars|ryueda|bar|RYUEDA_BARS||import kicad|--include-ignored|
+ryueda|bars|ryueda|schematic_corpus|RYUEDA_BARS|||the_corpus_from_nothing_lays_out_within_its_bar a_scene_is_drawn_within_its_bar|
+ryueda|bars|ryu-spice|bar|RYUSPICE_BARS||||
+ryueda|hand|ryueda-app|frames|RYUEDA_BARS||||needs a real graphics card
+
+ryudfm|bars|ryudfm|bar|RYUDFM_BARS||dfm||
+
+ryuplm|bars|ryuplm|bar|RYUPLM_BARS||||
+ryuplm|hand|ryuplm-app|frames|RYUPLM_BARS||||needs a real graphics card
