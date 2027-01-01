@@ -60,7 +60,7 @@ ryueda board rules unset main clearance
 - **The keys.** Lengths: `clearance`, `track_width`, `via=DRILL,DIAMETER`, `hole_clearance`, `edge_clearance`, `courtyard_clearance`, `placement_grid`. Pours: `pour.clearance`, `pour.min_width`, `pour.thermal_gap`, `pour.thermal_spoke`. Pairs: `pair.gap`, `pair.width`, `pair.uncoupled_max`, `pair.skew_max`, `pair.via_pitch`. Lengths and tuning: `length.min`, `length.max`, `length.match`, `tune.amplitude`, `tune.spacing`. Per layer: `layer.<L>.track_width`, `layer.<L>.pair.gap`, `layer.<L>.pair.width`. Power integrity: `pi.*`. `board rules set --help` has the full list.
 - **Least widths.** `track_width`, `pair.width` and both per layer are the width new tracks are drawn with and the least DRC accepts (`drc_track_width`). A class's come before the board's, a layer's before the plain one, and a paired net's `pair.width` before any `track_width` at the same level. `details.rule` on a finding names the one that applied. A track that must pass narrower for a short way needs `neck=width=0.15mm,length=2mm`: each run of joined narrow tracks may be that narrow for that long, outside pads, and past either it is `drc_neck`. A via or a pad of the net ends a run.
 - **`rules show`.** Gives each rule with its `source`: the preset, the board, a class, or ryueda's default.
-- **`rules explain REF`.** Says which rules apply to a pad, track, net or hole, and why. A hole (`R1/1#hole`, a pad with a drill, a via's drill) gets its `hole_clearance`, as DRC resolves it per kind. `board near` and `board measure` judge a hole and a keepout by their own clearances too.
+- **`rules explain REF`.** Says which rules apply to a pad, track, net or hole, and why. A hole (`R1/1#hole`, a pad with a drill, a via's drill) gets its `hole_clearance`, as DRC resolves it per kind. `board near` and `board measure` judge a hole and a keepout by their own clearances too. Both `rules explain` and `board near` say whether a hole is `plated`, and give a plated board hole its `net`. DRC judges a board hole by the unplated clearance even when it is plated, so that is the one shown.
 - **The fab's limits.** A rule below what the preset can make is refused. Ask the person before you choose another preset.
 
 ## Scoped rules, spacing and severities
@@ -130,6 +130,7 @@ ryueda board rules set main 'testpoint_pads={"kind":"via"}'
 
 - **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered, or not applicable with its reason.
 - **An imported board's rules** are the source's, at its scopes (`altium-…`, `kicad-…` in `rules show`). The import's answer names each rule it left out (`import_rule_dropped`, with a `reason`), and `checks_off` lists the checks the source had turned off, which `board drc` then doesn't run. Read both before trusting a clean DRC.
+- **`import_rounding`** in `board drc` and `check` lists the gaps of an imported Altium board that are a few nanometres under their rule here only because the import rounded: each meets its rule in the source file's own units, so it is no error, and it is one again once an item, its footprint or the rule changes. A gap that is short in the source, by however little, stays an error.
 
 ## Net classes and impedance
 

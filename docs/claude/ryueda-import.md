@@ -146,7 +146,7 @@ Design 1145's phase 8, plan 11.F (plan document 1346).
   - **`import_part_moved`** names the hard rule broken and its message.
   - **One import.** `import check` and `import show` default to the project's one import.
   - **Board text.**
-    - A text of several lines stacks them, 5/3 of a height apart, as GB-CART256K-A's own silkscreen Gerber measures.
+    - A text of several lines stacks them, 1.61 of a height apart (#2402; the owner's choice for every board text), as kicad-cli 9 draws them. It was 5/3, from GB-CART256K-A's own silkscreen Gerber, which KiCad 5.1.6 wrote. An imported text justified to its top or bottom keeps the centre it was imported at.
     - KiCad's overbar markup `~{…}` is a bar over its characters.
     - KiCad board text keeps its `(justify …)`; a mirrored text's `left` and `right` run the other way, as KiCad draws them (the review of #1598). Footprints' texts keep theirs since #2398 ("KiCad's text anchors", below).
   - **KiCad fields stay readable.** A footprint field that would read in (90°, 270°] is turned half round, as KiCad draws them.
@@ -388,3 +388,14 @@ KiCad hangs a text from its place by `(justify …)`; ryueda places a text by it
 - **A back-side designator at exactly 90° or 270°** came in upside down before this, justified or not: KiCad keeps a flipped part's texts at the part's angle plus 180°, and the reader only negated it.
 - **Telling and repairing a board imported before.** Its designators sit half their length from their corners: compare the silkscreen with KiCad's. `ryueda import update <name>` moves them. A placement changed here since stays as it is, whether its designator or its part was moved, with `import_conflict`; `--take source <path>` takes the source's whole placement.
 - **IPC-2581 imports bring in no designator text**, so none of this reaches them.
+
+## Gaps only an import's rounding made short (decided in #2501)
+
+Altium stores 2.54 nm steps. Bringing a board in rounds each coordinate, width and rule to a nanometre, so a gap drawn exactly at its rule could come in a nanometre or two under it, and `board drc` called each one an error.
+
+- **Judged in the file's own integers** (`altium/gap.rs`), with nothing rounded: each item is a point, a segment or a box grown by a radius, and two keep a rule when their cores lie at least the rule and both radii apart. The rule asked is the largest in the file that comes in as the one `board drc` used, and only where the file states that rule (`rounded::stated`): one of the preset's that comes to the same nanometres, or a board setting `floors::fit` took from the preset, is judged as it stands.
+- **Kept in the import record**, as `rounded`: the finding's ID, its rule, the rule's level (`board`, `class:…`, `rule:…`) and gap as they came in, and the files its two items are drawn by. A record that has any is format 5, which older versions refuse by name (`format_too_new`).
+- **It holds only while nothing about it has changed** (`import/rounded.rs`): both files hash as the import wrote them, each part still has that footprint, and the finding's rule, its level and its gap are the same. An entry more than `MOST_NM` under its rule, or with no files, holds nothing, whoever wrote it. Move either item or change the rule and it is an error again. `board drc` leaves such a finding out; it is never a waiver.
+- **Never left out without a word.** `import_rounding` is `{count, message, gaps, truncated}` in `board drc` and in each of `check`'s boards: every such gap with its `id`, `code`, `refs`, `distance_nm` and `rule_nm`, at most `drc::CAP` of them (five in a brief answer), `count` always the whole number and `truncated` how many aren't listed. `board status`, a write's `drc`, an export's `drc`, `board.scene` and `board.checked` give `count` and `message` alone, and the app's Findings tile says the message under the board's count. Absent where there are none, so every other board answers as before.
+- **A real violation in the source stays an error**, by one of Altium's steps as by a millimetre. So does a gap more than `MOST_NM` (10 nm) under its rule here.
+- **Not judged, so still errors:** arcs, slots, pours, regions, texts, pads at other than quarter turns, and pads or vias whose copper differs by layer.

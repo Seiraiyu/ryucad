@@ -56,7 +56,8 @@ use crate::work::{Meter, Work};
 
 /// Edges that meet themselves, in edge order, flat faces whose outlines
 /// cross themselves, in face order, then faces that cross, overlap or
-/// can't be checked, by pair in face order.
+/// can't be checked, by pair in face order, then faces that enclose no
+/// area.
 /// For a body that passes [`super::check`]. With none of these, also
 /// `NotOutward` for a solid with a curved face wound inside out, which
 /// `check` can't decide (#692).
@@ -83,10 +84,12 @@ fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
     } else {
         check_faces_in(body, m)
     });
+    faults.extend(super::no_area::faces(body));
     faults
 }
 
-/// [`check_intersections_in`] but for the edges that meet themselves: for
+/// [`check_intersections_in`] but for the edges that meet themselves and
+/// the faces of no area: for
 /// the offsets, which ask whether they made one ([`super::newly_folded`]),
 /// and the self-union, which doesn't mend one.
 pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
@@ -99,7 +102,7 @@ pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
     faults
 }
 
-/// [`check_intersections_in`]'s first fault, for an operation that
+/// [`check_intersections_in`]'s first fault, but for the faces of no area, for an operation that
 /// refuses on the first (a loft, a sweep along a path): the same fault,
 /// found without checking the pairs after it. The pairs go in chunks of
 /// 4, 8, 16, … in pair order, each chunk in parallel, stopping after the
@@ -1873,7 +1876,8 @@ mod tests {
     fn met_caps(q: &[[f64; 2]]) -> bool {
         let post = post_on(q);
         // unmetered: a test, its fixture small and bounded
-        let flat = |f| marked::outline_crosses(&post, f, false, &Meter::free()).is_some();
+        let m = Meter::free();
+        let flat = |f| marked::outline_crosses(&post, f, false, &|_| vec![], &m).is_some();
         post.faces().take(2).all(flat)
     }
 

@@ -80,6 +80,7 @@ impl Live {
             necks: c.necks.clone(),
             off: c.off.clone(),
             truncated: c.truncated.clone(),
+            rounded: c.rounded.clone(),
             notes: c.notes.clone(),
             uncapped: c.uncapped.clone(),
             sums: c.sums.clone(),

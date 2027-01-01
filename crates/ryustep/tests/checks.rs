@@ -738,3 +738,118 @@ fn vorons_molex_body_heals_and_checks() {
     }
     assert!(tried > 3000, "{tried}");
 }
+
+/// A cone cut into a flat face at `at`, its tip `r` into the material,
+/// which lies along `into` from there, and its rim of radius `r` on the
+/// face. `turn` takes the z axis to `into`.
+fn countersunk(
+    body: &Body,
+    at: ryukei::geom::Point3,
+    into: ryukei::geom::Vector3,
+    turn: ryukei::geom::Rigid,
+    r: f64,
+) -> Result<Body, ryukei::Error> {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::geom::{Point3, Rigid};
+    let cone = ryukei::primitive::cone(OpKey(1), 1.5 * r, 1.5 * r, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let base = at - into * (0.5 * r);
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &cone,
+        place: Rigid::translation(base - Point3::ORIGIN).then_after(&turn),
+    };
+    boolean(OpKey(9), BooleanOp::Subtract, body, &[tool]).map(|(b, _)| b)
+}
+
+/// #2803: a flat face whose outline crosses itself as it came, in KiCad's
+/// SSO-4. Edges the cut left alone are let be where they can't be told
+/// from each other, not where they surely cross: a cone cut in the face is
+/// still refused.
+#[test]
+#[ignore = "needs KiCad's 3D models (scripts/fetch-kicad.sh)"]
+fn a_countersink_in_a_crossed_face_stays_refused() {
+    use ryukei::geom::{Point3, Rigid, UnitVector3, Vector3};
+    use ryukei::{BooleanError, Error};
+    let _serial = serial();
+    let path = kicad("Package_SO.3dshapes/SSO-4_6.7x5.1mm_P2.54mm_Clearance8mm.step");
+    let (_, body) = bodies(&path).remove(0);
+    // Two flat faces do, among the file's other faults.
+    let crossed = check_intersections(&body);
+    let outlines = crossed
+        .iter()
+        .filter(|f| matches!(f, Fault::OutlineCrossesItself { .. }));
+    assert_eq!(outlines.count(), 2, "{crossed:?}");
+    let turn = Rigid::rotation(UnitVector3::X, core::f64::consts::PI);
+    for (x, y) in [(-0.672e-3, -0.938e-3), (1.861e-3, 1.032e-3)] {
+        let at = Point3::new(x, y, 3.73e-3);
+        let got = countersunk(&body, at, Vector3::new(0.0, 0.0, -1.0), turn, 0.13e-3);
+        let got = got.map(|b| b.faces().count());
+        assert!(
+            matches!(
+                got,
+                Err(Error::InvalidBoolean(BooleanError::Uncertain { .. }))
+            ),
+            "{x} {y}: {got:?}"
+        );
+    }
+}
+
+/// #2803: ctc_02's large flat face is bounded by two splines, the halves of
+/// one smooth loop, which the search can't tell apart from each other where
+/// they join. Every cone cut in the face was refused for them, however far
+/// off it was. Away from them a countersink is cut, and removes its cone.
+/// One that cuts into either of them is still refused: they can't be told
+/// from each other, and the cut has changed one.
+#[test]
+#[ignore = "needs the pinned corpus (scripts/fetch-corpus.sh)"]
+fn a_countersink_away_from_an_undecided_outline_is_cut() {
+    use ryukei::geom::{Point3, Rigid, UnitVector3, Vector3};
+    use ryukei::{BooleanError, Error};
+    let _serial = serial();
+    let path = pinned("NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_02_asme1_rc.stp");
+    let (rep, body) = bodies(&path).remove(0);
+    assert_eq!(rep, 20754);
+    // The part lies below the face x = 265 mm.
+    let (r, into) = (3.6e-3, Vector3::new(-1.0, 0.0, 0.0));
+    let turn = Rigid::rotation(UnitVector3::Y, -core::f64::consts::FRAC_PI_2);
+    let cut = |at: Point3| countersunk(&body, at, into, turn, r);
+    let volume = |b: &Body| {
+        let m = ryukei::measure::mass(b, 1.0, &Default::default()).unwrap();
+        m.volume.value()
+    };
+    let removed = core::f64::consts::PI * r * r * r / 3.0;
+    for (y, z) in [(0.14, -0.155), (0.26, -0.255), (0.23, -0.135)] {
+        let made = cut(Point3::new(0.265, y, z)).unwrap();
+        assert_eq!(ryukei::check::check(&made), [], "{y} {z}");
+        let off = volume(&body) - volume(&made) - removed;
+        assert!(off.abs() < 1e-5 * removed, "{y} {z}: {off:e}");
+    }
+    // The two halves: from one end of the loop to the other.
+    let ends = [-0.095, -0.275].map(|z| Point3::new(0.265, 0.2, z));
+    let halves: Vec<Point3> = body
+        .edges()
+        .map(|e| body.edge(e).unwrap())
+        .filter(|e| {
+            let [p, q] = [e.start, e.end].map(|v| body.vertex(v).unwrap().point);
+            let near = |a: Point3, b: Point3| a.distance(b) < 1e-7;
+            (near(p, ends[0]) && near(q, ends[1])) || (near(p, ends[1]) && near(q, ends[0]))
+        })
+        .map(|e| {
+            let middle = (e.interval[0] + e.interval[1]) / 2.0;
+            body.curve(e.curve).unwrap().point(middle)
+        })
+        .collect();
+    assert_eq!(halves.len(), 2);
+    for at in halves {
+        let got = cut(at).map(|b| b.faces().count());
+        assert!(
+            matches!(
+                got,
+                Err(Error::InvalidBoolean(BooleanError::Uncertain { .. }))
+            ),
+            "{at:?}: {got:?}"
+        );
+    }
+}
