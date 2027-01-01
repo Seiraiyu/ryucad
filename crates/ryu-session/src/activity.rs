@@ -64,7 +64,8 @@ pub struct FileChange {
 }
 
 impl FileChange {
-    fn change(&self) -> &'static str {
+    /// `created`, `modified` or `deleted`.
+    pub fn change(&self) -> &'static str {
         match (&self.before, &self.after) {
             (None, _) => "created",
             (_, None) => "deleted",
@@ -497,6 +498,14 @@ pub trait Project {
         let _ = files;
         Ok(())
     }
+    /// Sets right what a file of `files` only derives from others, over the
+    /// files as they are (`current`), before they are checked and put back:
+    /// another's write since may have moved it, or made what this entry
+    /// held of it untrue (ryueda's mark of an outlined text, #2331).
+    /// Nothing by default.
+    fn settle(&self, current: &Files, files: &mut Vec<FileChange>) {
+        let _ = (current, files);
+    }
 }
 
 /// Puts each file back the way it was before `files` changed it, but only
@@ -602,9 +611,10 @@ pub fn undo_plan<P: Product>(
             }
         }
     };
-    let files = live.log.get(target).expect("found above").files.clone();
+    let mut files = live.log.get(target).expect("found above").files.clone();
     project.may_revert(&files)?;
     let current = project.current()?;
+    project.settle(&current, &mut files);
     let moved: Vec<&str> = files
         .iter()
         .filter(|f| current.get(&f.path) != f.after.as_ref())

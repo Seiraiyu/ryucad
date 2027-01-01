@@ -221,6 +221,7 @@ mod tests {
 
     fn board(outline: FileContour, cutouts: Vec<FileContour>) -> Board {
         Board {
+            outlined_texts: false,
             mcad: None,
             name: "b".into(),
             design: Id::parse("d", "design").unwrap(),

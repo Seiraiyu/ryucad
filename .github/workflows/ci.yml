@@ -172,6 +172,8 @@ jobs:
         run: |
           shellcheck scripts/own-processes.sh scripts/test-own-processes.sh
           bash scripts/test-own-processes.sh
+          shellcheck scripts/release-bars.sh scripts/test-release-bars.sh
+          bash scripts/test-release-bars.sh
       # ryupdm's core without ryucad's half (design 629): what ryueda builds.
       - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
 
