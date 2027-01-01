@@ -393,10 +393,7 @@ pub(super) mod tests {
                 "feature.edit",
                 json!({"part": "p", "id": "b", "params": {"x": 2}, "assume": guess}),
             ),
-            (
-                "annotation.create",
-                json!({"pins": [{"feature": "p/b"}], "comment": "here"}),
-            ),
+            ("annotation.create", json!({"comment": "here"})),
             (
                 "annotation.propose",
                 json!({"request": {"method": "feature.edit",
