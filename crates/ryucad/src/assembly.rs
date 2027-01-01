@@ -3517,6 +3517,7 @@ pub(crate) mod tests {
             occurrences: 2,
             opened_bytes: fixed["opened_bytes"].as_u64().unwrap(),
             verdicts: fixed["verdicts"].as_u64().unwrap(),
+            file_looks: fixed["file_looks"].as_u64().unwrap(),
         };
         assert_eq!(fixed["bytes"], f.bytes(), "{st}");
         let held = st["held_bytes"].as_u64().unwrap();

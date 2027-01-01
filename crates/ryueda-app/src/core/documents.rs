@@ -15,6 +15,7 @@
 
 use ryu_app::canvas::inside;
 pub use ryu_app::canvas::{Camera, P};
+use ryu_app::panel::table::Counted;
 use ryu_app::sheet::{Item, bounds_of, point, range};
 use ryu_doc::error::Error;
 use serde_json::{Value, json};
@@ -389,6 +390,13 @@ impl DimensionForm {
         ) != self.was
     }
 
+    /// As the file has it.
+    pub fn written(&self) -> DimensionForm {
+        let mut f = self.clone();
+        f.revert();
+        f
+    }
+
     pub fn revert(&mut self) {
         let w = self.was.clone();
         (
@@ -468,6 +476,11 @@ impl FieldsForm {
 
     pub fn dirty(&self) -> bool {
         self.rows != self.was
+    }
+
+    /// Whether row `k` isn't as the file has it.
+    pub fn changed(&self, k: usize) -> bool {
+        self.rows.get(k) != self.was.get(k)
     }
 
     /// The op that writes every field (the map is replaced whole), rows
@@ -582,7 +595,7 @@ pub struct Documents {
     /// The sheet asked for, by key.
     pub want_sheet: Option<String>,
     pub sheet: Option<Sheet>,
-    pub findings: Vec<Finding>,
+    pub findings: Counted<Vec<Finding>>,
     /// The lint's score of each sheet, by its key.
     pub scores: BTreeMap<String, i64>,
     pub camera: Option<Camera>,

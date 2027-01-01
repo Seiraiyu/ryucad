@@ -76,9 +76,8 @@ pub(crate) fn trace(
                 Err(Failure::Uncertain) => continue,
                 Err(e) => return Err(e),
                 Ok(mut topo) => {
-                    // What lies on a cone's other nappe is no intersection.
-                    topo.branches
-                        .retain(|b| !b.points.iter().any(|&x| imp.beyond_apex(x)));
+                    // What lies on a cone's other nappe is no intersection
+                    // (branches there are left out as they are joined).
                     topo.points.retain(|&x| !imp.beyond_apex(x));
                     return Ok(topo);
                 }
@@ -915,6 +914,7 @@ impl<'a> Tracer<'a> {
                 continue;
             }
             let (chain, _) = walk(c, k, &mut used);
+            let other = self.on_other_nappe(&chain);
             let mut points: Vec<Point3> = chain.iter().map(|&i| self.crossings[i].point).collect();
             let mut params: Vec<[f64; 2]> =
                 chain.iter().map(|&i| self.crossings[i].param).collect();
@@ -928,6 +928,9 @@ impl<'a> Tracer<'a> {
                 params.push(clusters[ci].2);
                 touched[ci] = true;
             }
+            if other {
+                continue;
+            }
             out.branches.push(Traced {
                 points,
                 closed: false,
@@ -940,6 +943,9 @@ impl<'a> Tracer<'a> {
             }
             let (chain, closed) = walk(arcs[k][0], k, &mut used);
             debug_assert!(closed);
+            if self.on_other_nappe(&chain) {
+                continue;
+            }
             let points = chain.iter().map(|&i| self.crossings[i].point).collect();
             let params = chain.iter().map(|&i| self.crossings[i].param).collect();
             out.branches.push(Traced {
@@ -954,6 +960,18 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// Whether a chain of crossings lies on a cone's other nappe, as
+    /// [`super::ss_trace`] tells it: by its crossings, never by a singular
+    /// point it ends at (#2641).
+    fn on_other_nappe(&self, chain: &[usize]) -> bool {
+        match self.field.form {
+            Form::Implicit(imp) => chain
+                .iter()
+                .any(|&i| imp.beyond_apex(self.crossings[i].point)),
+            Form::Contour(_) => false,
+        }
     }
 
     /// The singular leaves grouped by touching, each group with its one

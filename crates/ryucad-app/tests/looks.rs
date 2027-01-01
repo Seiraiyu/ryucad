@@ -9,9 +9,10 @@
 
 mod common;
 
-use common::{Project, drawn_afresh, gpu, ryucad};
+use common::{Project, gpu, ryucad};
 use eframe::egui;
 use egui_kittest::Harness;
+use ryu_app::testing::drawn_afresh;
 use ryucad_app::ui::app::{App, Screen};
 use std::path::Path;
 use std::time::{Duration, Instant};

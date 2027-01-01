@@ -571,6 +571,12 @@ fn as_line(c: &Curve2) -> Option<(Curve2, [f64; 2])> {
     Some((Curve2::Line2(line), [-s0 * m1, m1]))
 }
 
+/// Whether the curves lie on one line, one circle or one ellipse by rule
+/// ([`crossings`] then settles them in closed form).
+pub(crate) fn one_carrier(a: (&Curve2, [f64; 2]), b: (&Curve2, [f64; 2]), tol: f64) -> bool {
+    same_carrier(a, b, tol).is_some()
+}
+
 /// Curves on one line, one circle or one ellipse, by rule (their
 /// carriers within `tol` of each other): where their ranges overlap, in
 /// closed form. `None` for any other pair.
