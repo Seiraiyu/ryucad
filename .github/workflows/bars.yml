@@ -50,7 +50,7 @@ permissions:
 jobs:
   hover:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     defaults: { run: { shell: bash } }
     env:
       RYUCAD_TEST_PREBUILT: "1"
@@ -63,21 +63,22 @@ jobs:
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
       - run: |
           git worktree add -f --detach target/new c7de0816ef652531a42ae2d6483b8c71bfc35e9a; git worktree add -f --detach target/old bb078377e2b975a33b6dd74498b18fdc944e4a9c
-          for k in old new; do (cp crates/ryucad-app/tests/zz_{pick,hover}.rs target/$k/crates/ryucad-app/tests/; cd target/$k; export CARGO_TARGET_DIR=$PWD/target
-            git log --oneline -1; cargo test -p ryucad-app --release --test zz_pick --test zz_hover --no-run; cargo build -p ryucad --release --bin ryucad); done
-          sha256sum target/{old,new}/target/release/ryucad target/{old,new}/target/release/deps/zz_hover-????????????????
+          for k in old new; do (cp crates/ryucad-app/tests/zz_pick.rs target/$k/crates/ryucad-app/tests/; cd target/$k; export CARGO_TARGET_DIR=$PWD/target
+            git log --oneline -1; cargo test -p ryucad-app --release --test zz_pick --no-run; cargo build -p ryucad --release --bin ryucad); done
+          sha256sum target/{old,new}/target/release/ryucad target/{old,new}/target/release/deps/zz_pick-????????????????
       - name: Runs
         run: |
           lscpu | grep 'Model name'; nproc; mkdir -p $ZZ_DIR
           b() { realpath $(ls -t $PWD/target/$1/target/release/deps/$2-* | grep -v '\.d$' | head -1); }
-          for k in old new; do export H_$k=$(b $k zz_hover) P_$k=$(b $k zz_pick); done
-          # The project is made, and the cache filled, by the first.
-          (cd target/old/crates/ryucad-app; ZZ_ONLY=none ZZ_HITS=/dev/null ZZ_PARTS=10000 $P_old --ignored --nocapture | tail -3 | cut -c1-200)
-          n=0
-          for k in old new new old; do
-            n=$((n + 1)); h=H_$k; echo "== $k round $n $(date -u +%T)"
-            (cd target/$k/crates/ryucad-app; ZZ_ANSWERS=/tmp/answers.$k.$n timeout 1500 ${!h} --ignored --nocapture) > /tmp/out.$n 2>&1 && ok=ok || ok=FAILED
-            grep -E '^(HOVER|PHASES|ERRORS|LOAD first|thread|assertion)' /tmp/out.$n | cut -c1-330; echo "$k $n $ok"; [ $ok = ok ]
+          for k in old new; do export P_$k=$(b $k zz_pick); done
+          for k in old new; do
+            p=P_$k; echo "== $k $(date -u +%T)"
+            (cd target/$k/crates/ryucad-app; ZZ_HITS=/tmp/hits.$k ZZ_PARTS=10000 timeout 1800 ${!p} --ignored --nocapture) > /tmp/out.$k 2>&1 && ok=ok || ok=FAILED
+            grep -E '^(loaded|BOXES|PICK|thread|assertion|[0-9]+ picks)' /tmp/out.$k | cut -c1-200; echo "$k $ok"; [ $ok = ok ]
           done
-          wc -l /tmp/answers.*; grep -vc None /tmp/answers.old.1
-          for a in new.2 new.3 old.4; do cmp /tmp/answers.old.1 /tmp/answers.$a && echo "ANSWERS old.1 $a THE SAME" || { echo "ANSWERS old.1 $a DIFFER"; diff /tmp/answers.old.1 /tmp/answers.$a | head -8 | cut -c1-300 || true; }; done
+          wc -l /tmp/hits.old /tmp/hits.new
+          for k in old new; do echo "$k: $(grep -c ' Some(' /tmp/hits.$k || true) picked something; $(grep -o 'kind: Body([A-Za-z]*)' /tmp/hits.$k | sort | uniq -c | tr '\n' ' ' || true)"; done
+          cmp /tmp/hits.old /tmp/hits.new && echo "PICKS THE SAME" || { echo "PICKS DIFFER"; diff /tmp/hits.old /tmp/hits.new | head -20 | cut -c1-300; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: hits, path: /tmp/hits.*, retention-days: 7 }

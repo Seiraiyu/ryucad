@@ -118,20 +118,22 @@ fn pick_times() {
                 / 2.0;
             let pr = Projector::new(&camera, size[0] / size[1], c, r);
             let (mut times, before, boxes) = (Vec::new(), triangle_tests(), boxes_looked_at());
-            for n in 0..60 {
-                let b = &all[ids[(n * 7919) % ids.len()]];
-                let mid = [0, 1, 2].map(|k| (b.lo[k] + b.hi[k]) / 2.0);
-                let Some(q) = pr.ndc(mid) else { continue };
-                let px = [(q[0] + 1.0) / 2.0 * size[0], (1.0 - q[1]) / 2.0 * size[1]];
-                let mut best = f64::INFINITY;
-                for _ in 0..3 {
-                    let t = Instant::now();
-                    let hit = picker.pick_with(&pr, size, px, Filter::default());
-                    best = best.min(t.elapsed().as_secs_f64() * 1e3);
-                    writeln!(out, "{name} {v:?} {n} {hit:?}").unwrap();
-                    hits += usize::from(hit.is_some());
-                }
-                times.push(best);
+            // Anywhere in the view, the same places for both versions: on
+            // bodies, between them and off them.
+            let mut seed = 0x2537_u64 ^ (name.len() as u64) << 8 ^ v as u64;
+            let mut r = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 11) as f64 / (1u64 << 53) as f64
+            };
+            for n in 0..500 {
+                let px = [r() * size[0], r() * size[1]];
+                let t = Instant::now();
+                let hit = picker.pick_with(&pr, size, px, Filter::default());
+                times.push(t.elapsed().as_secs_f64() * 1e3);
+                writeln!(out, "{name} {v:?} {n} {px:?} {hit:?}").unwrap();
+                hits += usize::from(hit.is_some());
             }
             if let Some(c) = &mut perf {
                 let _ = std::process::Command::new("kill")
@@ -141,7 +143,7 @@ fn pick_times() {
             }
             println!(
                 "BOXES {name} {v:?} {} a pick",
-                (boxes_looked_at() - boxes) / 180
+                (boxes_looked_at() - boxes) / 500
             );
             times.sort_by(f64::total_cmp);
             let at = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
@@ -152,7 +154,7 @@ fn pick_times() {
                 at(0.5),
                 at(0.95),
                 at(1.0),
-                (triangle_tests() - before) / 180
+                (triangle_tests() - before) / 500
             );
         }
     }
