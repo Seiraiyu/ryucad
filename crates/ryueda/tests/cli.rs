@@ -800,6 +800,62 @@ fn title_blocks_and_locks_run_dry_and_undo() {
     }
 }
 
+/// #2679: a refused `--ops` list says which of its entries the findings
+/// name, whose made-up IDs the caller never saw; one thing added without a
+/// list has no entries.
+#[test]
+fn a_refused_ops_list_names_its_entries() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    // The second and the fourth hole are 0.1 mm apart; the third has an ID.
+    let ops = r#"[{"at":["5 mm","5 mm"],"drill":"1 mm"},
+        {"at":["15 mm","5 mm"],"drill":"1 mm"},
+        {"id":"own","at":["5 mm","15 mm"],"drill":"1 mm"},
+        {"at":["16.1 mm","5 mm"],"drill":"1 mm"}]"#;
+    for top in p.tops() {
+        let (code, v) = p.run_in(
+            top,
+            "board",
+            &["board", "hole", "add", "main", "--ops", ops],
+        );
+        assert_eq!(code, 1, "{v}");
+        let e = &v["error"];
+        assert_eq!(e["code"], "route_blocked", "{v}");
+        let entries = e["details"]["entries"].as_array().expect("entries");
+        let at: Vec<&Value> = entries.iter().map(|x| &x["index"]).collect();
+        assert_eq!(at, [1, 3], "{v}");
+        let mut named: Vec<&Value> = entries.iter().map(|x| &x["reference"]).collect();
+        let message = e["message"].as_str().unwrap();
+        for x in entries {
+            let (r, i) = (x["reference"].as_str().unwrap(), &x["index"]);
+            assert!(
+                message.contains(&format!("{r} is --ops entry {i}")),
+                "{message}"
+            );
+        }
+        let mut refs: Vec<&Value> = (e["details"]["findings"][0]["refs"].as_array())
+            .expect("refs")
+            .iter()
+            .collect();
+        named.sort_by_key(|r| r.to_string());
+        refs.sort_by_key(|r| r.to_string());
+        assert_eq!(named, refs, "as the finding has them: {v}");
+    }
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "5,5", "--drill", "1", "--id", "own",
+    ]);
+    let e = p.fails(
+        &[
+            "board", "hole", "add", "main", "--at", "6.1,5", "--drill", "1", "--id", "near",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert!(e["details"]["entries"].is_null(), "{e}");
+}
+
 /// ryueda 15.A: a library write that moves a board's DRC answers each
 /// board's delta in `checks.boards`; any write answers `checks`.
 #[test]

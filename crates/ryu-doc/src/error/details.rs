@@ -1990,6 +1990,7 @@ details! {
         key("by", Str, "What blocked the route, by its board reference."),
         key("board", Str, "The board a write is refused on, when the request guard refused it (ryueda 15.A)."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
+        key("entries", Arr, "The entries of a refused `--ops` list the findings name, `[{index, reference}]`, `index` from 0 and `reference` as the findings have it (#2679)."),
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),

@@ -390,6 +390,8 @@ pub fn answer(
     // A daemon keeps what its writes change, for the log and for undo;
     // undo and redo log themselves.
     let (method, mut params) = (req.method(), req.params());
+    // A list of things to add, whose entries a refusal names (#2679).
+    let listed = method != "batch" && params["ops"].is_array();
     // Whether --allow-errors let an error through (ryueda 15.A): the
     // activity entry's params then say so.
     let mut allowed = false;
@@ -508,6 +510,15 @@ pub fn answer(
                         Ok(a)
                     } else {
                         let e = crate::guard::refusal(&method, &found);
+                        // Which of `--ops` it was (#2679).
+                        let e = if listed {
+                            let refs: Vec<String> = (found.iter())
+                                .flat_map(|(_, f)| f.refs.iter().cloned())
+                                .collect();
+                            crate::guard::with_entries(e, &crate::guard::entries(&a.result, &refs))
+                        } else {
+                            e
+                        };
                         // A batch is judged on its end state: no one op.
                         Err(if method == "batch" {
                             e.with("op", Value::Null)
