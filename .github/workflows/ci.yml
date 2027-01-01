@@ -41,10 +41,10 @@ on:
 
 concurrency:
   # A new push to a pull request cancels its run in progress; main's runs
-  # finish, one at a time, the newest push waiting (one group per branch). A merge group has no
-  # pull request number, so its group is its own commit; the event keeps
-  # it apart from main's push of that same commit after the queue lands
-  # it.
+  # finish, one at a time, the newest push waiting (one group per
+  # branch). A merge group has no pull request number, so its group is its
+  # own commit; the event keeps it apart from main's push of that same
+  # commit after the queue lands it.
   group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref || github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
