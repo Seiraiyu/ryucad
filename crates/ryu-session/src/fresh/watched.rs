@@ -2,7 +2,7 @@
 //! every product's session makes before a request (ryucad 34, design
 //! 1022), lifted from ryucad's and ryueda's sessions.
 
-use super::{Bytes, Changes, Files, Stamps, Watch, WatchStats};
+use super::{BACK, Bytes, Changes, Files, Stamps, Watch, WatchStats};
 use ryu_doc::error::{Error, Result};
 use ryu_doc::source::relative;
 use std::collections::BTreeSet;
@@ -288,6 +288,27 @@ pub fn next_check_writes() {
     WRITES_NEXT.with(|w| w.set(true));
 }
 
+thread_local! {
+    /// Whether this thread is in [`before_request`].
+    static BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `check`, a session brought up to date before a request or for
+/// those watching it: a file of the project's that [`Fresh::check`] finds
+/// gone is waited for, 100 ms in all, as some tools save a file by
+/// deleting it and writing it again (#2779). No other check waits, so
+/// what a request deletes itself costs it nothing.
+pub fn before_request<T>(check: impl FnOnce() -> T) -> T {
+    struct Was(bool);
+    impl Drop for Was {
+        fn drop(&mut self) {
+            BEFORE.set(self.0);
+        }
+    }
+    let _was = Was(BEFORE.replace(true));
+    check()
+}
+
 /// A daemon's watch of its folder, or why it has none, and its counts.
 struct Watching {
     watch: std::result::Result<Watch, String>,
@@ -308,13 +329,23 @@ fn timed(watch: &mut Watch, stats: &mut WatchStats) -> Changes {
     changes
 }
 
+/// Every file `T` tracks under `root`, checked against `stamps`.
+fn scan<T: Tracked>(stamps: &mut Stamps, root: &Path) -> Result<Vec<(String, &'static str)>> {
+    let under = [root.to_path_buf()];
+    stamps.scan_waiting(root, T::listed(root)?, &under, &|r| T::listed_at(root, r))
+}
+
 impl Fresh {
     /// Every file `T` tracks under `root`, read.
     pub fn open<T: Tracked>(root: &Path) -> Result<Fresh> {
         // Every file is read now: drop what this process noted of them.
         let _ = ryu_doc::source::take_written(&[root.to_path_buf()]);
-        let mut stamps = Stamps::default();
-        stamps.scan(root, T::listed(root)?)?;
+        let mut stamps = Stamps {
+            left: BACK,
+            ..Stamps::default()
+        };
+        scan::<T>(&mut stamps, root)?;
+        stamps.left = Duration::ZERO;
         Ok(Fresh {
             root: root.to_path_buf(),
             stamps,
@@ -400,8 +431,7 @@ impl Fresh {
     fn every<T: Tracked>(&mut self) -> Result<Vec<(String, &'static str)>> {
         // Every file is read anyway: drop what this process noted.
         let _ = ryu_doc::source::take_written(std::slice::from_ref(&self.root));
-        let listed = T::listed(&self.root)?;
-        self.stamps.scan(&self.root, listed)
+        scan::<T>(&mut self.stamps, &self.root)
     }
 
     /// The files as last read.
@@ -468,13 +498,19 @@ impl Fresh {
     /// can't say, every `every`, or while `outside` (the session also
     /// reads files outside its folder, which the watch can't see). Any
     /// other session checks every file, as does the check after one that
-    /// failed. Returns what changed, sorted.
+    /// failed. Files gone are waited for within [`before_request`].
+    /// Returns what changed, sorted.
     pub fn check<T: Tracked>(&mut self, outside: bool) -> Result<Vec<(String, &'static str)>> {
         let writes = WRITES_NEXT.with(|w| w.replace(false));
+        self.stamps.left = match BEFORE.get() {
+            true => BACK,
+            false => Duration::ZERO,
+        };
         let found = match self.failed {
             true => self.every::<T>(),
             false => self.check_named::<T>(outside, writes),
         };
+        self.stamps.left = Duration::ZERO;
         self.settled(found)
     }
 
@@ -495,12 +531,12 @@ impl Fresh {
         else {
             // Every file is read anyway: drop what this process noted.
             let _ = ryu_doc::source::take_written(std::slice::from_ref(&root));
-            return self.stamps.scan(&root, T::listed(&root)?);
+            return scan::<T>(&mut self.stamps, &root);
         };
         if outside {
             // The events are drained, but every file is checked.
             let _ = timed(watch, stats);
-            return self.stamps.scan(&root, T::listed(&root)?);
+            return scan::<T>(&mut self.stamps, &root);
         }
         if writes && !*trust {
             // Where events can come late (macOS), a writing check checks
@@ -513,14 +549,14 @@ impl Fresh {
             // meaning. Not a narrowed check, so it counts no `missed`.
             stats.writes += 1;
             let _ = ryu_doc::source::take_written(std::slice::from_ref(&root));
-            return self.stamps.scan(&root, T::listed(&root)?);
+            return scan::<T>(&mut self.stamps, &root);
         }
         let named = match timed(watch, stats) {
             Changes::All(why) => {
                 stats.full += 1;
                 stats.last_full = Some(why);
                 *last_full = Instant::now();
-                return self.stamps.scan(&root, T::listed(&root)?);
+                return scan::<T>(&mut self.stamps, &root);
             }
             Changes::Paths(p) => p,
         };
@@ -531,14 +567,15 @@ impl Fresh {
             files.extend(T::listed_at(&root, rel)?);
             under.push(path_of(&root, rel));
         }
-        let mut changes = self.stamps.scan_under(&root, files, &under)?;
+        let listed_at = |r: &str| T::listed_at(&root, r);
+        let mut changes = (self.stamps).scan_waiting(&root, files, &under, &listed_at)?;
         if last_full.elapsed() >= *every {
             // The safety net: what events missed, which a platform whose
             // events lie would show here, not as stale answers.
             *last_full = Instant::now();
             stats.full += 1;
             stats.last_full = Some("the time came to check every file");
-            let missed = T::listed(&root).and_then(|l| self.stamps.scan(&root, l));
+            let missed = scan::<T>(&mut self.stamps, &root);
             let missed = match missed {
                 Ok(m) => m,
                 Err(e) => {
@@ -591,8 +628,7 @@ impl Fresh {
     ) -> Result<Vec<(String, &'static str)>> {
         let watched = matches!(&self.watching, Some(Watching { watch: Ok(_), .. }));
         if outside || !watched {
-            let listed = T::listed(&self.root)?;
-            return self.stamps.scan(&self.root, listed);
+            return scan::<T>(&mut self.stamps, &self.root);
         }
         let mut files = Vec::new();
         for w in written {
@@ -605,6 +641,7 @@ impl Fresh {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::waited;
     use super::*;
     use serde_json::json;
 
@@ -775,6 +812,94 @@ mod tests {
             ["deleted a/d/y.json", "modified a/x.json"]
         );
         assert!(f.check::<Unreadable>(false).unwrap().is_empty());
+    }
+
+    /// #2779: a file deleted and written again between two requests, as
+    /// some tools save one, is waited for before a request, whether every
+    /// file is checked or those events named.
+    #[test]
+    fn a_file_away_when_it_is_listed_is_waited_for() {
+        for watched in [false, true] {
+            let (_d, root, marks) = project();
+            let mut f = Fresh::open::<Toy>(&root).unwrap();
+            if watched {
+                // A full check follows, so events that come late do no harm.
+                f.watch::<Toy>(&marks, Duration::ZERO);
+                f.check::<Toy>(false).unwrap();
+            }
+            let y = root.join("a/d/y.json");
+            let mut check = || before_request(|| given(f.check::<Toy>(false).unwrap()));
+            fs::remove_file(&y).unwrap();
+            let saved = waited(&y, Some("saved"), &mut check);
+            assert_eq!(saved, (vec!["modified a/d/y.json".to_owned()], 3));
+            // Back with what it held: nothing changed.
+            fs::remove_file(&y).unwrap();
+            assert_eq!(waited(&y, Some("saved"), &mut check), (vec![], 3));
+        }
+    }
+
+    /// #2779: files really deleted (a branch without them checked out)
+    /// cost one wait together, and the next request none.
+    #[test]
+    fn many_deleted_files_cost_one_wait() {
+        for watched in [false, true] {
+            let (_d, root, marks) = project();
+            let of = |i: u32| root.join(format!("a/d/{i}.json"));
+            for i in 0..300 {
+                fs::write(of(i), "{}").unwrap();
+            }
+            let mut f = Fresh::open::<Toy>(&root).unwrap();
+            if watched {
+                // And the full check every so often shares it too.
+                f.watch::<Toy>(&marks, Duration::ZERO);
+                f.check::<Toy>(false).unwrap();
+            }
+            for i in 0..300 {
+                fs::remove_file(of(i)).unwrap();
+            }
+            let mut check = || before_request(|| f.check::<Toy>(false).unwrap());
+            let (gone, n) = waited(&of(0), None, &mut check);
+            assert_eq!((gone.len(), n), (300, 10));
+            assert!(gone.iter().all(|(_, how)| *how == "deleted"));
+            assert_eq!(waited(&of(0), None, &mut check), (vec![], 0));
+        }
+    }
+
+    /// #2779: a session taking in its own writes, and one whose folder Git
+    /// just wrote for it, wait for nothing they deleted.
+    #[test]
+    fn a_session_s_own_deletes_are_not_waited_for() {
+        let (_d, root, _) = project();
+        let y = root.join("a/d/y.json");
+        let gone = (vec!["deleted a/d/y.json".to_owned()], 0);
+        type How = fn(&mut Fresh) -> Result<Vec<(String, &'static str)>>;
+        let ways: [How; 3] = [
+            |f| f.adopt::<Toy>(&["a/d/y.json".to_owned()], false),
+            |f| f.check::<Toy>(false),
+            |f| f.check_all::<Toy>(),
+        ];
+        for way in ways {
+            fs::write(&y, "y").unwrap();
+            let mut f = Fresh::open::<Toy>(&root).unwrap();
+            fs::remove_file(&y).unwrap();
+            assert_eq!(waited(&y, None, || given(way(&mut f).unwrap())), gone);
+            let next = || before_request(|| given(f.check::<Toy>(false).unwrap()));
+            assert_eq!(waited(&y, None, next), (vec![], 0));
+        }
+    }
+
+    /// A folder in a file's place isn't the file back: it is deleted at
+    /// once.
+    #[test]
+    fn a_folder_in_a_file_s_place_is_not_waited_for() {
+        let (_d, root, _) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        let y = root.join("a/d/y.json");
+        fs::remove_file(&y).unwrap();
+        fs::create_dir(&y).unwrap();
+        let check = || before_request(|| given(f.check::<Toy>(false).unwrap()));
+        let gone = vec!["deleted a/d/y.json".to_owned()];
+        assert_eq!(waited(&y, None, check), (gone, 0));
     }
 
     /// What a session couldn't load is given again, as it differs from
