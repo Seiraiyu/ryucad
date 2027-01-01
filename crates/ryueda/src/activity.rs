@@ -59,7 +59,8 @@ pub fn is_index(p: &str) -> bool {
 /// drawings will be once `files` are put back over `current`. Undo writes
 /// its files itself, past `write::commit`, and another's write may have
 /// moved the mark since the entry: that is no change of theirs to keep, and
-/// what the entry held of it may no longer be so.
+/// what the entry held of it may no longer be so. While a drawing can't be
+/// read, the mark is what it is now.
 fn settle_marks(current: &Files, files: &mut Vec<FileChange>) {
     use crate::board::file as bf;
     let boards: BTreeSet<String> = files
@@ -97,7 +98,7 @@ fn settle_marks(current: &Files, files: &mut Vec<FileChange>) {
         };
         let folder = format!("{}/{id}/{}/", bf::BOARDS, bf::DRAWINGS);
         let put: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        let outlined = current
+        let drawings: Vec<&Arc<[u8]>> = current
             .range(folder.clone()..)
             .take_while(|(p, _)| p.starts_with(&folder))
             .filter(|(p, _)| !put.contains(p.as_str()))
@@ -108,7 +109,12 @@ fn settle_marks(current: &Files, files: &mut Vec<FileChange>) {
                     .filter(|f| f.path.starts_with(&folder))
                     .filter_map(|f| f.before.as_ref()),
             )
-            .any(|b| bf::holds_outline(b));
+            .collect();
+        // The mark stays while a drawing that can't be read may hold one
+        // (#2814). Every drawing is read only where that would take it out.
+        let outlined = drawings.iter().any(|b| bf::holds_outline(b))
+            || (now.and_then(|b| bf::read_board(b))).is_some_and(|b| b.outlined_texts)
+                && drawings.iter().any(|b| bf::read_drawing(b).is_none());
         if board.outlined_texts != outlined {
             board.outlined_texts = outlined;
             let right = Some(Arc::from(bf::board_text(&board).as_bytes()));

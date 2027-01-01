@@ -185,7 +185,8 @@ pub fn commit_laying(session: &mut Session, what: &str, writes: Writes) -> Resul
 }
 
 /// The board files whose `outlined_texts` isn't what their drawings are
-/// after `writes`, set right (#2331).
+/// after `writes`, set right (#2331); left alone where a drawing that can't
+/// be read may hold one (#2814).
 fn outline_marks(after: &Project, writes: &Writes) -> Writes {
     use crate::board::file as bf;
     let touched: std::collections::BTreeSet<&str> = (writes.0.iter())
@@ -206,7 +207,9 @@ fn outline_marks(after: &Project, writes: &Writes) -> Writes {
             continue;
         };
         let Ok(file) = &b.board.item else { continue };
-        let outlined = b.outlined();
+        let Some(outlined) = b.outlined() else {
+            continue;
+        };
         if file.outlined_texts != outlined {
             let file = bf::Board {
                 outlined_texts: outlined,

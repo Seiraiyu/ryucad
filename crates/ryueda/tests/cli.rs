@@ -20337,6 +20337,82 @@ fn a_boards_stale_outline_mark_is_said_and_cleared() {
     assert_eq!(stale(), Vec::<Value>::new());
 }
 
+/// #2814: while a drawing can't be read, nobody knows whether it holds an
+/// outlined text, so neither `check`, a write, an undo nor a redo judges the
+/// board's mark; a text that can be read still sets it.
+#[test]
+fn a_drawing_that_cant_be_read_leaves_the_boards_outline_mark() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let (board, a, b) = (
+        "board/boards/main/board.json",
+        "board/boards/main/drawings/rev_a.json",
+        "board/boards/main/drawings/rev_b.json",
+    );
+    let read = |rel: &str| fs::read_to_string(p.direct.join(rel)).unwrap();
+    let plain = read(board);
+    let text = |words: &str| {
+        let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+            "size_nm": [1_000_000, 1_000_000], "text": words, "thickness_nm": 150_000},
+            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": words,
+            "thickness_nm": 150_000, "type": "text"});
+        serde_json::to_string_pretty(&j).unwrap() + "\n"
+    };
+    let said = || {
+        let v = p.both_in("board", &["check"]).1.to_string();
+        v.contains("board_outline_mark_stale")
+    };
+    // Undo needs the daemon. Both sides hold `then` after it.
+    let back = |way: &str, then: &str, when: &str| {
+        let (code, v) = p.run_in(&p.daemon, "board", &[way]);
+        assert_eq!(code, 0, "{when}: {v}");
+        let got = fs::read_to_string(p.daemon.join(board)).unwrap();
+        assert_eq!(got, then, "{when}");
+        p.write(board, then);
+    };
+    p.write(a, &text("REV A"));
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    let marked = read(board);
+    assert!(marked.contains("\"outlined_texts\": true"), "{marked}");
+    // A merge's conflict markers in the one outlined text.
+    p.write(a, &format!("<<<<<<< ours\n{}", text("REV A")));
+    assert!(!said(), "check doesn't judge the mark");
+    p.ok(&["board", "edit", "main", "--name", "Yours"]);
+    let yours = read(board);
+    assert_eq!(yours, marked.replace("\"Main\"", "\"Yours\""), "a write");
+    back("undo", &marked, "an undo");
+    back("redo", &yours, "a redo");
+    back("undo", &marked, "an undo again");
+    // Half a save, without the word: no more is known of it.
+    p.write(a, "{\"at\": [10000000,");
+    assert!(!said());
+    p.ok(&["board", "edit", "main", "--name", "Yours"]);
+    assert_eq!(read(board), yours);
+    back("undo", &marked, "half a save");
+    // Nor is a mark made for it, until a text that can be read holds one.
+    p.write(board, &plain);
+    assert!(!said());
+    p.ok(&["board", "edit", "main", "--name", "Yours"]);
+    assert!(!read(board).contains("outlined_texts"));
+    p.write(b, &text("REV B"));
+    assert!(said(), "one holds an outline, whatever the other does");
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    assert_eq!(read(board), marked);
+    // Mended, it is judged as before: with no outlined text the mark goes.
+    for f in [a, b] {
+        for top in [&p.direct, &p.daemon] {
+            fs::remove_file(top.join(f)).unwrap();
+        }
+    }
+    assert!(said());
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    assert_eq!(read(board), plain);
+    assert!(!said());
+}
+
 /// #2331: undo writes its files itself, so it sets the board's mark of an
 /// outlined text too. Ann deletes one such text, Bob the last, and the mark
 /// goes; when Ann takes hers back the board is format 7 again and its text
