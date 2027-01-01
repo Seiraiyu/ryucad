@@ -264,3 +264,43 @@ pub fn limit(asm: &mut Assembly, g: &mut Lcg, size: f64, spread: f64) {
         }
     }
 }
+
+/// A random mechanism that may not solve: loops closed through it, with
+/// stops or without, jostled a little or right round, and at times a loop
+/// that can't close.
+pub fn troubled(seed: u64) -> Assembly {
+    let mut g = Lcg::new(seed);
+    let n = 2 + (g.next_u64() >> 32) as u32 % 7;
+    let size = [0.01, 0.5, 20.0][(seed % 3) as usize];
+    let (mut asm, _) = mechanism(&mut g, n, size);
+    let ids: Vec<u32> = asm.bodies.keys().copied().collect();
+    for k in 0..(seed / 3 % 3) as u32 {
+        let mut pick = || ids[(g.next_u64() >> 32) as usize % ids.len()];
+        let (a, b) = (pick(), pick());
+        if a == b {
+            continue;
+        }
+        let at = pose(&mut g, size);
+        let apart = if seed.is_multiple_of(5) {
+            size * 0.1
+        } else {
+            0.0
+        };
+        let off = at.then_after(&moved([apart, 0.0, 0.0]));
+        asm.mates.insert(
+            1000 + k,
+            Mate {
+                kind: Kind::Ball,
+                a: on(a, asm.bodies[&a].pose.inverse().then_after(&at)),
+                b: on(b, asm.bodies[&b].pose.inverse().then_after(&off)),
+                limits: ryumate::Limits::NONE,
+            },
+        );
+    }
+    if (seed / 9).is_multiple_of(2) {
+        limit(&mut asm, &mut g, size, 0.03);
+    }
+    let angle = [0.05, 1.0, 3.0][(seed / 18 % 3) as usize];
+    jostle(&mut asm, &mut g, angle, size * angle * 0.2);
+    asm
+}

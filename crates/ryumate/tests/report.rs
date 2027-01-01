@@ -787,3 +787,20 @@ fn a_mate_half_a_turn_away_is_found_from_another_start() {
     assert!(!s.report.converged);
     assert_eq!(s, plain);
 }
+
+/// Two mates a little over a tolerance apart settle with each just within
+/// it, and the steps run out short of their aim. That holds, so no other
+/// start is tried.
+#[test]
+fn a_solve_that_stops_just_within_tolerance_starts_nothing_anew() {
+    for over in [1.2, 1.4, 1.6, 1.8] {
+        let mut asm = half_a_turn(0.1);
+        let b = moved([0.1 + over * ryusketch::SOLVE_TOL, 0.0, 0.0]);
+        asm.mates.get_mut(&11).unwrap().b = on(2, b);
+        let plain = solve(&asm).unwrap();
+        assert!(plain.report.converged && plain.report.iterations > 0);
+        let s = solve_starting_anew(&asm).unwrap();
+        assert!(!s.anew, "{over}");
+        assert_eq!(s, plain);
+    }
+}

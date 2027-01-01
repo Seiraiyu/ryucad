@@ -2715,6 +2715,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// The rod's mates are a little over a tolerance apart, so it settles
+    /// with both just within theirs: that holds, and the part moved stays
+    /// where it was put.
+    #[test]
+    fn a_move_held_just_within_tolerance_is_held() {
+        for over in ["12", "14", "16", "18"] {
+            let (_dir, mut s) = rods();
+            for m in [
+                ball("m1", ("far", "0 mm"), ("rod", "0 mm")),
+                ball(
+                    "m2",
+                    ("far", "100 mm"),
+                    ("rod", &format!("100.000000{over} mm")),
+                ),
+            ] {
+                call(&mut s, "feature.add", m).unwrap();
+            }
+            for component in [false, true] {
+                let v = call(
+                    &mut s,
+                    "assembly.solve",
+                    json!({"part": "frame", "component": component,
+                           "moves": [{"instance": "far", "translate": ["10 mm", "20 mm", "30 mm"]}]}),
+                )
+                .unwrap();
+                assert_eq!(
+                    (&v["converged"], &v["held"]),
+                    (&json!(true), &json!(true)),
+                    "{over} {component}: {v}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn solved_poses_written_back_hold_as_stored() {
         let (dir, mut s) = hinged();

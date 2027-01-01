@@ -38,5 +38,5 @@ pub use assembly::{
 pub use limits::{Limits, MateValues, Measured, Range, Stop, Values, unwrap_angle, values};
 pub use pose::Pose;
 pub use report::{Axis, BodyReport, BodyState, Freedom, MateState, Report, State};
-pub use solve::{Solved, solve, solve_starting_anew, solve_whole};
+pub use solve::{Solved, solve, solve_hubs_past, solve_starting_anew, solve_whole};
 pub use system::copy_poses;

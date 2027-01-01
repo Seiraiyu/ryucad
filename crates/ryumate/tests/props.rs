@@ -108,6 +108,19 @@ proptest! {
         prop_assert_eq!(s.anew, !plain.report.converged);
     }
 
+    /// Whatever solves is solved to the same bits, stops and all: another
+    /// start is only for what doesn't.
+    #[test]
+    fn what_solves_keeps_its_bits(seed in any::<u64>()) {
+        let asm = troubled(seed);
+        let (plain, s) = (solve(&asm).unwrap(), solve_starting_anew(&asm).unwrap());
+        if plain.report.converged {
+            prop_assert_eq!(&s, &plain);
+        } else {
+            prop_assert!(s.report.converged || !s.anew || asm.mates.values().all(|m| m.limits.is_none()));
+        }
+    }
+
     #[test]
     fn pieces_and_whole_components_report_alike(seed in any::<u64>(), n in 2u32..10, size in 0.001f64..20.0, variant in 0u8..3) {
         let mut g = Lcg::new(seed);
@@ -203,4 +216,14 @@ proptest! {
         let s = solve(&asm).unwrap();
         prop_assert!(s.report.converged, "{:?}", s.report);
     }
+}
+
+/// Its first round fails and a later one, pinned at a stop, holds: started
+/// anew in the first, it came out at other poses.
+#[test]
+fn a_mechanism_that_holds_once_pinned_keeps_its_bits() {
+    let asm = troubled(3929);
+    let plain = solve(&asm).unwrap();
+    assert!(plain.report.converged);
+    assert_eq!(solve_starting_anew(&asm).unwrap(), plain);
 }
