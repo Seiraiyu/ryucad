@@ -378,7 +378,9 @@ fn format_of(kind: &str, v: &Value, ours: &Value, theirs: &Value) -> u64 {
         | crate::lint::KIND
         | crate::style::KIND
         | crate::rulelang::rule::KIND
-        | crate::sim::bench::KIND => conn::format_of(kind, v),
+        | crate::sim::bench::KIND
+        | crate::board::BOARD_KIND
+        | crate::board::file::DRAWING_KIND => conn::format_of(kind, v),
         crate::symbol::KIND => {
             if v.get("class").is_some() {
                 2
@@ -678,6 +680,38 @@ mod tests {
             newest(crate::board::HOLE_KIND),
             Some(crate::board::file::HOLE_NEWEST)
         );
+    }
+
+    /// #2331: one branch takes out an outline, or the board's mark of one,
+    /// and the other moves the text or renames the board: merged, neither
+    /// holds it, so neither keeps the format that only it needs.
+    #[test]
+    fn a_merge_that_drops_an_outline_drops_its_format() {
+        let outlined = json!({"kind": crate::board::file::DRAWING_KIND, "format": 4,
+            "type": "text", "layer": "silk.top", "at": [0, 0], "rotation_mdeg": 0,
+            "text": "REV A", "size_nm": [1, 1], "thickness_nm": 1,
+            "outline": {"text": "REV A", "size_nm": [1, 1], "thickness_nm": 1,
+                "polygons": [[[[0, 0], [9, 0], [0, 9]]]]}});
+        let marked = json!({"kind": crate::board::BOARD_KIND, "format": 7, "name": "Main",
+            "outlined_texts": true});
+        for (base, held, key, other, was) in [
+            (outlined, "outline", "at", json!([5, 5]), 4),
+            (marked, "outlined_texts", "name", json!("Ours"), 7),
+        ] {
+            let mut without = base.clone();
+            without.as_object_mut().unwrap().remove(held);
+            without["format"] = json!(1);
+            let mut moved = base.clone();
+            moved[key] = other.clone();
+            for (ours, theirs) in [(&without, &moved), (&moved, &without)] {
+                let m = merge(Some(&base), ours, theirs);
+                assert_eq!(m.value["format"], 1, "{}", m.value);
+                assert_eq!(m.value[key], other);
+                assert!(m.value.get(held).is_none());
+            }
+            let m = merge(Some(&base), &moved, &base);
+            assert_eq!(m.value["format"], was, "{}", m.value);
+        }
     }
 
     /// ryueda 25.B: a merge writes a hole at 4 only when it is tented; the
