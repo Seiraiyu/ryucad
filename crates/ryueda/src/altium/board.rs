@@ -2171,19 +2171,26 @@ fn shapes(
     let mut left = Left::default();
     // Copper of no net: drawn as copper, or said with why not.
     let mut undrawn = Left::default();
+    // Whether it put one more on the board.
     let mut draw = |b: &mut crate::import::model::Board, id: u8, key: String, shape: Shape| {
         let layer = match drawn_on(layers, id) {
             Some(Ok(l)) => l,
-            Some(Err(why)) => return undrawn.add(why),
-            None => return,
+            Some(Err(why)) => {
+                undrawn.add(why);
+                return false;
+            }
+            None => return false,
         };
         if crate::footprint::undrawable(&shape).is_some() {
-            return undrawn.add("undrawable");
+            undrawn.add("undrawable");
+            return false;
         }
         let key = Key::new("drawing", key);
         if b.drawings.insert(key, Graphic { layer, shape }).is_some() {
             undrawn.add("duplicate");
+            return false;
         }
+        true
     };
     let top = b.pours.values().map(|p| p.1.priority).max().unwrap_or(0) + 1;
     let nm = |v: i32, r: &mut Rounding| units::nm(i64::from(v), r);
@@ -2469,9 +2476,6 @@ fn shapes(
                         .filter(|l| crate::board::drawing::layer_ok(l)),
                 };
                 if let Some(l) = l {
-                    if let Some(name) = unread {
-                        *literal.entry(name).or_default() += 1;
-                    }
                     let h = nm(*height, r);
                     let stroke = nm(*stroke, r);
                     // Altium's height is the box's outer height; ryueda's
@@ -2487,6 +2491,7 @@ fn shapes(
                     // its layer's way (bottom silk reads mirrored, #1814).
                     let drawn = drawn_rotation(rot, *mirrored);
                     let own = (*mirrored != l.ends_with(".bottom")).then_some(*mirrored);
+                    let value = named.map(|n| (n, t.clone(), l.clone()));
                     let shape = Shape::Text {
                         text: t,
                         at: centre,
@@ -2498,17 +2503,23 @@ fn shapes(
                         justify: None,
                         outline: None,
                     };
-                    if on.is_some() {
-                        if let Some(why) = drawn_here(*font, &shape) {
+                    let drawn = if on.is_some() {
+                        let why = drawn_here(*font, &shape);
+                        let drawn = draw(b, *layer, key.clone(), shape);
+                        if drawn && let Some(why) = why {
                             // `areas::texts_said` names it, kept or not.
-                            b.approximate.insert(Key::new("drawing", key.clone()), why);
-                        } else if let (Some(name), Shape::Text { text, .. }) = (named, &shape) {
-                            valued.push((name, text.clone(), l));
+                            b.approximate.insert(Key::new("drawing", key), why);
+                        } else if drawn && let Some(v) = value {
+                            valued.push(v);
                         }
-                        draw(b, *layer, key, shape);
+                        drawn
                     } else {
                         b.drawings
                             .insert(Key::new("drawing", key), Graphic { layer: l, shape });
+                        true
+                    };
+                    if drawn && let Some(name) = unread {
+                        *literal.entry(name).or_default() += 1;
                     }
                 }
             }
@@ -4268,6 +4279,77 @@ mod tests {
             "{}",
             copper[0].0.error.message
         );
+    }
+
+    /// #2330: a special string that draws nothing (on every layer, on a
+    /// plane, on copper the stack lacks) is said to be left out, and never
+    /// that it, or its name, is on the board.
+    #[test]
+    fn a_special_string_left_out_is_never_said_to_be_drawn() {
+        use super::super::pcblib::{Prefix, Prim};
+        let text = |i: usize, layer, t: &str| {
+            let pre = Prefix {
+                layer,
+                flags: 0,
+                net: None,
+                polygon: None,
+                component: None,
+            };
+            let text = Prim::Text {
+                layer,
+                at: [100_000 * i as i32, 100_000],
+                height: 600_000,
+                rotation: 0.0,
+                stroke: 100_000,
+                text: t.into(),
+                wide: -1,
+                mirrored: false,
+                comment: false,
+                designator: false,
+                flipped: false,
+                font: 0,
+            };
+            ("Texts6", i, pre, text)
+        };
+        let on = [74, 39, 5];
+        let prims = on.iter().enumerate().flat_map(|(i, l)| {
+            let i = 2 * i;
+            [text(i, *l, ".Rev"), text(i + 1, *l, ".Nope")]
+        });
+        let doc = PcbDoc {
+            prims: prims.collect(),
+            parameters: [("rev".to_owned(), "B".to_owned())].into(),
+            ..PcbDoc::default()
+        };
+        let mut layers = Layers::default();
+        let top = crate::board::file::CopperLayer::Top;
+        layers.copper.insert(1, top);
+        layers.planes.insert(39, Default::default());
+        let mut b = empty_board();
+        let mut notes = Vec::new();
+        shapes(
+            &doc,
+            &layers,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut b,
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert!(b.drawings.is_empty(), "{:?}", b.drawings);
+        assert!(b.approximate.is_empty(), "{:?}", b.approximate);
+        let mut said: Vec<(String, u64)> = notes
+            .iter()
+            .map(|n| {
+                let d = &n.0.error.details;
+                let why = d["reason"].as_str().unwrap().to_owned();
+                (why, d["count"].as_u64().unwrap())
+            })
+            .collect();
+        said.sort();
+        let want = ["layer", "multi_layer", "plane"].map(|w| (w.to_owned(), 2));
+        assert_eq!(said, want, "{notes:?}");
     }
 
     fn empty_board() -> crate::import::model::Board {
