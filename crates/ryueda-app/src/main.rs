@@ -1,4 +1,5 @@
-//! `ryueda-app [DIR]`: ryueda's window on the project in or above DIR.
+//! `ryueda-app [DIR] [--document BOARD/DOCUMENT]`: ryueda's window on the
+//! project in or above DIR, and on one of its boards' documents.
 //! `--version` prints the build in the CLI's envelope; `--smoke [DIR]`
 //! draws one frame offscreen, for release checks.
 
@@ -10,14 +11,35 @@ use ryueda_app::ui::platform;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: ryueda-app [DIR]
+const USAGE: &str = "Usage: ryueda-app [DIR] [--document BOARD/DOCUMENT]
 
 Opens the ryueda project in or above DIR (this folder by default).
 
 Options:
+  --document BOARD/DOCUMENT
+                 Show this board document first
   --version      Print the build, as JSON
   --smoke [DIR]  Load the project and draw one frame offscreen (release checks)
   -h, --help     Print this help";
+
+/// The folder and the board document (board, document) `args` name; the
+/// arguments back when they aren't understood.
+fn opened(args: &[String]) -> Result<(PathBuf, Option<(String, String)>), String> {
+    let (mut dir, mut document) = (None, None);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if a == "--document" && document.is_none() {
+            let named = rest.next().and_then(|d| d.split_once('/'));
+            let (b, d) = named.ok_or_else(|| args.join(" "))?;
+            document = Some((b.to_owned(), d.to_owned()));
+        } else if a.starts_with('-') || dir.is_some() {
+            return Err(args.join(" "));
+        } else {
+            dir = Some(PathBuf::from(a));
+        }
+    }
+    Ok((dir.unwrap_or_else(|| PathBuf::from(".")), document))
+}
 
 fn main() -> ExitCode {
     platform::started();
@@ -48,16 +70,13 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    if args.len() > 1 || args.first().is_some_and(|a| a.starts_with('-')) {
-        eprintln!(
-            "ryueda-app: unexpected argument '{}'\n\n{USAGE}",
-            args.join(" ")
-        );
-        return ExitCode::from(2);
-    }
-    let dir = args
-        .first()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let (dir, document) = match opened(&args) {
+        Ok(o) => o,
+        Err(said) => {
+            eprintln!("ryueda-app: unexpected argument '{said}'\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
     let daemon = match find_ryueda() {
         Ok(d) => d,
         Err(e) => {
@@ -80,7 +99,13 @@ fn main() -> ExitCode {
     let run = eframe::run_native(
         "ryueda",
         options,
-        Box::new(move |cc| Ok(Box::new(App::open(&cc.egui_ctx, &dir, &daemon)))),
+        Box::new(move |cc| {
+            let mut app = App::open(&cc.egui_ctx, &dir, &daemon);
+            if let (Some(w), Some((b, d))) = (app.opened_mut(), &document) {
+                w.show_document(b, d);
+            }
+            Ok(Box::new(app))
+        }),
     );
     match run {
         Ok(()) => ExitCode::SUCCESS,
@@ -90,6 +115,31 @@ fn main() -> ExitCode {
                 &platform::cant_run(&e.to_string()),
             );
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opened;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_folder_and_a_document_are_read_in_either_order() {
+        let of = |args: &[&str]| opened(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+        let fab = Some(("buck".to_owned(), "fab".to_owned()));
+        let is = |dir: &str, d: &Option<(String, String)>| Ok((PathBuf::from(dir), d.clone()));
+        assert_eq!(of(&[]), is(".", &None));
+        assert_eq!(of(&["p"]), is("p", &None));
+        assert_eq!(of(&["p", "--document", "buck/fab"]), is("p", &fab));
+        assert_eq!(of(&["--document", "buck/fab", "p"]), is("p", &fab));
+        for bad in [
+            &["p", "q"][..],
+            &["--other"],
+            &["--document"],
+            &["--document", "fab"],
+        ] {
+            assert_eq!(of(bad), Err(bad.join(" ")));
         }
     }
 }

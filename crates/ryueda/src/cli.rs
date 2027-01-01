@@ -159,6 +159,10 @@ enum Command {
         /// The folder to open: this one (or -C's) by default.
         #[arg(id = "folder", value_name = "DIR")]
         dir: Option<PathBuf>,
+        /// A board document to show first, in the Documents tile; the
+        /// project's only board when BOARD is left out.
+        #[arg(long, value_name = "[BOARD/]DOCUMENT")]
+        document: Option<String>,
     },
     /// Create a project in this folder, or with --library a library
     /// project, which other projects name with `lib add`.
@@ -10621,10 +10625,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Docs { .. } => unreachable!("main answers docs"),
         Command::Session { .. } => unreachable!("main runs the session"),
         Command::Skills(cmd) => skills(cmd, &here, warnings),
-        Command::Open { dir } => {
+        Command::Open { dir, document } => {
             let dir = dir.as_ref().map_or_else(|| here.clone(), |d| here.join(d));
             let dir = ryueda::source::plain(dir.canonicalize().map_err(|e| Error::io(&dir, &e))?);
-            client::open(&dir)
+            let document = (document.as_deref())
+                .map(|d| board_document(cli, &find_root(&dir)?, d))
+                .transpose()?;
+            client::open(&dir, document.as_deref())
         }
         Command::Init {
             unit,
@@ -10921,6 +10928,44 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             .and_then(|a| deliver(cmd, &here, a))
         }
     }
+}
+
+/// `BOARD/DOCUMENT` of the board document `text` names, its board the
+/// project's only one unless said; refused when there is none or it
+/// doesn't read, before a window opens on something else.
+fn board_document(cli: &Cli, root: &std::path::Path, text: &str) -> Result<String> {
+    // `board/buck/fab` is `buck/fab`, as a board's reference is its ID.
+    let text = text
+        .strip_prefix("board/")
+        .filter(|t| t.contains('/'))
+        .unwrap_or(text);
+    // `board document show` gives its reference, `buck:document/fab`.
+    let named = text
+        .split_once(":document/")
+        .or_else(|| text.split_once('/'));
+    let (board, document) = match named {
+        Some((b, d)) => (Some(b.to_owned()), d),
+        None => (None, text),
+    };
+    let req = Call::from(Request::BoardDocumentShow {
+        board: board.into(),
+        document: document.to_owned(),
+        items: false,
+    });
+    let me = participant(cli);
+    let sent = (!no_daemon(cli)).then(|| client::request(root, &req, me.as_deref()));
+    let v = match sent {
+        Some(Ok(answer)) => answer,
+        // Never delivered: a read, run here.
+        _ => {
+            let job = ryu_session::job::Job::default();
+            server::handle_call(&mut None, None, me.as_deref(), root, req, &job)
+        }
+    }?
+    .result;
+    let board = v["board"].as_str().unwrap_or_default();
+    let board = board.strip_prefix("board/").unwrap_or(board);
+    Ok(format!("{board}/{document}"))
 }
 
 /// A token for one CLI request: its process and the time, unique enough
