@@ -267,8 +267,22 @@ fn way(n: usize, radius: f64, depth: f64, access: Access) -> Way {
         at: [n as f64, 0.0, 0.0],
         radius: at(radius / 1e3),
         depth: at(depth / 1e3),
+        each_side: false,
         access,
     }
+}
+
+/// A reach from each side is told apart from a depth of the same size.
+#[test]
+fn a_reach_from_each_side_is_a_finding_of_its_own() {
+    let each = Way {
+        each_side: true,
+        ..way(1, 1.0, 9.0, Access::Open)
+    };
+    let all = vec![vec![way(0, 1.0, 9.0, Access::Open)], vec![each]];
+    let found = fold(corners(all, &limits("inner_corner_radius")).raws);
+    let told: Vec<_> = found.iter().map(|f| (f.count, f.each_side)).collect();
+    assert_eq!(told, [(1, false), (1, true)]);
 }
 
 fn corners(all: Vec<Vec<Way>>, limits: &[Entry]) -> Outcome {

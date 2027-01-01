@@ -87,7 +87,8 @@ fn alike(a: &Raw, b: &Raw) -> bool {
         (x.lo() - y.lo()).abs() <= ALLOWANCE && (x.hi() - y.hi()).abs() <= ALLOWANCE
     };
     a.verdict == Verdict::CannotSay
-        || a.measured.len() == b.measured.len()
+        || a.each_side == b.each_side
+            && a.measured.len() == b.measured.len()
             && a.measured
                 .iter()
                 .zip(&b.measured)
@@ -138,6 +139,7 @@ fn finding(group: &[&Raw]) -> Finding {
         measured: worst.measured.clone(),
         limit: worst.limit,
         impossible: first.impossible,
+        each_side: first.each_side && first.verdict == Verdict::Fault,
         at: first.at,
     }
 }

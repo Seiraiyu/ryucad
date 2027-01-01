@@ -46,6 +46,8 @@ pub struct Raw {
     pub limit: Option<Judged>,
     /// No tool of the process can make it, whatever the profile says.
     pub impossible: bool,
+    /// Its depth is a tool's reach from each of two sides.
+    pub each_side: bool,
     pub at: Option<[f64; 3]>,
 }
 
@@ -66,6 +68,8 @@ pub struct Finding {
     pub limit: Option<Judged>,
     /// No tool of the process can make it, whatever the profile says.
     pub impossible: bool,
+    /// Its depth is a tool's reach from each of two sides.
+    pub each_side: bool,
     /// The first place, by name.
     pub at: Option<[f64; 3]>,
 }

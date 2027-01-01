@@ -452,6 +452,9 @@ fn finding(part: &Id, f: &Finding, limits: &[Entry], all: bool, unit: Unit) -> V
                 m[format!("{k}_bounds_m")] = json!([x.lo(), x.hi()]);
             }
         }
+        if f.each_side {
+            m["each_side"] = json!(true);
+        }
         v["measured"] = m;
     }
     if let Some((l, e)) = limit {
@@ -525,7 +528,11 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
                 _ if sharp => "no radius".to_owned(),
                 r => format!("a radius of {r}"),
             };
-            format!("{whose}, {} deep, {has} {radius}", size("depth"))
+            let from = match f.each_side {
+                true => " from each side",
+                false => "",
+            };
+            format!("{whose}, {} deep{from}, {has} {radius}", size("depth"))
         }
         ("slot_width", _) => {
             // A gap seen where its faces aren't nearest is known from

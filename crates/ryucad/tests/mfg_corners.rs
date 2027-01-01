@@ -382,6 +382,47 @@ fn a_windows_corners_are_as_deep_as_the_part() {
     }
 }
 
+/// Plates between `z`s, joined by a wall at their back, with one window
+/// through them all from `floor` up, its corners rounded 2.
+fn plates(l: &Lay, s: &mut Session, z: &[[f64; 2]], floor: f64) {
+    for (k, w) in z.windows(2).enumerate() {
+        let (lo, hi) = ([5.0, -1.0, w[0][1]], [61.0, 41.0, w[1][0]]);
+        l.brick(s, &format!("air{k}"), "cut", lo, hi);
+    }
+    l.brick(s, "w", "cut", [10.0, 10.0, floor], [30.0, 24.0, 31.0]);
+    l.round(s, "r", 2.0, upright);
+}
+
+/// Pieces of a corner with air between are cut from both ends where both
+/// are open, in the shares that need the shortest reach.
+#[test]
+fn a_corner_in_plates_set_apart_is_reached_from_each_side() {
+    let two = [[0.0, 1.2], [28.8, 30.0]];
+    let three = [[0.0, 2.0], [5.0, 9.0], [20.0, 30.0]];
+    for l in lays() {
+        for (z, deep) in [(&two[..], 1.2), (&three[..], 10.0)] {
+            let (_dir, mut s) = part(&l, |l, s| plates(l, s, z, -1.0));
+            let c = corners(&mut s);
+            assert_eq!(told(&c), vec![vec![(2.0, deep, Open)]; 4], "{l:?}");
+            assert!(c.corners.iter().all(|c| c.ways[0].each_side), "{c:?}");
+        }
+        // With a floor in the lowest, a tool comes from above alone and
+        // reaches right down over the air.
+        let (_dir, mut s) = part(&l, |l, s| plates(l, s, &[[0.0, 5.0], [28.8, 30.0]], 2.0));
+        let c = corners(&mut s);
+        let t = told(&c);
+        assert_eq!(t.len(), 4, "{l:?}: {t:?}");
+        assert!(t.iter().all(|w| w.contains(&(2.0, 28.0, Open))), "{t:?}");
+        // One unbroken corner is as deep as it is long, open at both ends
+        // or not.
+        let (_dir, mut s) = part(&l, |l, s| plates(l, s, &[[0.0, 30.0]], -1.0));
+        let whole = corners(&mut s);
+        assert_eq!(told(&whole), vec![vec![(2.0, 30.0, Open)]; 4], "{l:?}");
+        let ways = c.corners.iter().chain(&whole.corners).flat_map(|c| &c.ways);
+        assert!(ways.into_iter().all(|w| !w.each_side), "{l:?}");
+    }
+}
+
 /// A notch right through whose mouth is bridged at one height alone, wherever
 /// that is: walls go all round its inner edges there (the Switchwire's
 /// `guilder_a`, whose bridge a look at three heights went past).
@@ -1088,6 +1129,29 @@ fn four_corners_of_a_pocket_are_one_finding_that_says_what_it_needs() {
     assert_eq!((&v["passed"], &v["errors"]), (&json!(false), &json!(1)));
     let said = v["findings"][0]["message"].as_str().unwrap();
     assert!(said.contains("jlccnc takes at least 1.5 mm"), "{said}");
+}
+
+/// An ordinary bracket, two flanges with a window through both: JLCCNC
+/// makes it, though not a corner as deep as the flanges are far apart.
+#[test]
+fn two_flanges_with_air_between_are_no_deep_corner() {
+    let two = [[0.0, 1.2], [28.8, 30.0]];
+    let (_dir, mut s) = part(&FLAT, |l, s| plates(l, s, &two, -1.0));
+    for profile in ["generic", "jlccnc"] {
+        let v = check(&mut s, "milled", profile);
+        assert_eq!(row(&v, "inner_corner_radius")["verdict"], "clear", "{v}");
+    }
+    // Plates thick enough to need more say where the depth is from.
+    let thick = [[0.0, 12.0], [18.0, 30.0]];
+    let (_dir, mut s) = part(&FLAT, |l, s| plates(l, s, &thick, -1.0));
+    let v = check(&mut s, "milled", "generic");
+    let f = &v["findings"][0];
+    assert_eq!(
+        f["message"],
+        "4 inner corners of r, w, 12 mm deep from each side, have a radius of 2 mm; generic \
+         advises at least 2.4 mm (https://sendcutsend.com/guidelines/cnc-machining/)"
+    );
+    assert_eq!(f["measured"]["each_side"], json!(true));
 }
 
 #[test]

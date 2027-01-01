@@ -70,6 +70,35 @@ impl Inner {
     }
 }
 
+/// Where along a corner's line a tool has to reach, from and to, for its
+/// pieces `spans`, and whether that is from each of its two ends. One that
+/// gets in at `both` cuts some pieces from either side, and never has to
+/// cross the air between the two lots: of the ways to share them out, the
+/// one that needs the shortest reach. From one end it reaches the far end of
+/// the last piece it cuts, over any air before it. Air is more than `least`.
+fn reach(mut spans: Vec<[f64; 2]>, both: bool, least: f64) -> ([f64; 2], bool) {
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let lo = spans.first().map_or(0.0, |s| s[0]);
+    let hi = spans.iter().map(|s| s[1]).fold(lo, f64::max);
+    let mut best = ([lo, hi], false);
+    let mut end = lo;
+    for s in spans.iter().filter(|_| both) {
+        if s[0] - end > least {
+            let (near, far) = ([lo, end], [s[0], hi]);
+            let longer = if near[1] - near[0] >= far[1] - far[0] {
+                near
+            } else {
+                far
+            };
+            if longer[1] - longer[0] < best.0[1] - best.0[0] {
+                best = (longer, true);
+            }
+        }
+        end = end.max(s[1]);
+    }
+    best
+}
+
 /// Vertices joined into the places inner edges end at.
 #[derive(Default)]
 struct Joined(BTreeMap<VertexId, VertexId>);
@@ -500,19 +529,23 @@ impl At<'_> {
     fn way(&self, pieces: &[&Inner], at: &BTreeSet<VertexId>, solid: &Id, far: f64) -> Way {
         let body = &self.b.body;
         let on = pieces[0];
-        // Every piece's span along the first one's axis.
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut take = |p: Point3| {
-            let h = on.along(p);
-            (lo, hi) = (lo.min(h), hi.max(h));
-        };
-        for i in pieces {
-            i.span.iter().for_each(|h| take(i.at(*h)));
+        // Every piece's span along the first one's axis, and a floor's
+        // fillet, which is part of the depth.
+        let mut spans: Vec<[f64; 2]> = pieces
+            .iter()
+            .map(|i| {
+                let [a, b] = i.span.map(|h| on.along(i.at(h)));
+                [a.min(b), a.max(b)]
+            })
+            .collect();
+        for h in at.iter().filter_map(|v| body.vertex(*v)) {
+            let h = on.along(h.point);
+            let off = |s: &[f64; 2]| (s[0] - h).max(h - s[1]);
+            let nearest = spans.iter_mut().min_by(|a, b| off(a).total_cmp(&off(b)));
+            if let Some(s) = nearest {
+                *s = [s[0].min(h), s[1].max(h)];
+            }
         }
-        // A floor's fillet is part of the depth.
-        at.iter()
-            .filter_map(|v| body.vertex(*v))
-            .for_each(|v| take(v.point));
         let middle = on.at((on.span[0] + on.span[1]) / 2.0);
         let u = on.axis.get();
         let sights = [1.0, -1.0].map(|s| self.sight(middle, middle + u * (s * far)));
@@ -528,7 +561,9 @@ impl At<'_> {
             } else {
                 0.0
             };
-        let depth = Interval::point(hi) - Interval::point(lo);
+        let both = sights == [Some(true); 2];
+        let (reach, each_side) = reach(spans, both, walls::SAME + loose);
+        let depth = Interval::point(reach[1]) - Interval::point(reach[0]);
         let depth = depth + Interval::point(-loose).hull(Interval::point(loose));
         let mut members = BTreeSet::new();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
@@ -544,6 +579,7 @@ impl At<'_> {
             at: array(middle + on.wall),
             radius: Interval::point(on.radius),
             depth: depth.max(Interval::point(0.0)),
+            each_side,
             access,
         }
     }

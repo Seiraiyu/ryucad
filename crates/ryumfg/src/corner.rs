@@ -27,8 +27,11 @@ pub struct Way {
     pub at: [f64; 3],
     /// 0 for a sharp one.
     pub radius: Interval,
-    /// How long it is, along the tool.
+    /// How far along it a tool has to reach.
     pub depth: Interval,
+    /// Its pieces are cut from both its ends, with air between, and `depth`
+    /// is the longer reach of the two.
+    pub each_side: bool,
     pub access: Access,
 }
 

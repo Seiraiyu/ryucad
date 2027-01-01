@@ -217,6 +217,7 @@ fn blank(rule: &'static str, features: &[String], members: &[String], at: Option
         measured: Vec::new(),
         limit: None,
         impossible: false,
+        each_side: false,
         at,
     }
 }
@@ -279,6 +280,7 @@ fn corner(c: &Corner, limits: &[Entry]) -> Vec<Raw> {
                 };
                 let sizes = [("radius", w.radius), ("depth", w.depth)];
                 place(INNER_CORNER, &spot, None, &sizes, limits, &mut own);
+                own.iter_mut().for_each(|r| r.each_side = w.each_side);
                 own
             }
         };
