@@ -14,7 +14,7 @@ ryueda-board/references/pours-and-planes.md cba6d486f4bcd832336de596842f4288323a
 
 ryueda-board/references/query.md edd5675d471f2b0bcba0fb815c83c5ee3c70ffe0e8a2f05323ff43575939c3a5
 
-ryueda-board/references/release-checklist.md 3c3c463d7412dd6bcecab5d7eee7722a24a04beb0b05b8fd6302d2915977d1b4
+ryueda-board/references/release-checklist.md 638bd3f5898e549a0aaa201a6d265132e09aec242474365370cd1327b9c503ca
 
 ryueda-board/references/renetting.md f7df85f6613b8a5d8d9c0eee2cacfa84f50f55fc033933b5ca9a33246452983a
 

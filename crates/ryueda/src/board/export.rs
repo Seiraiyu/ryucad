@@ -515,12 +515,14 @@ pub fn package(
     });
     // #2214: rules that may not have been applied to these files, said
     // even where the finding is waived.
-    let unsure: Vec<Value> = super::rules::unreliable(&check.rules.file)
+    let mut warnings: Vec<Value> = super::rules::unreliable(&check.rules.file)
         .iter()
         .map(|u| json!({"code": Code::RuleScopeUnreliable, "message": u.message(), "rule": u.rule, "settings": u.names(), "scopes": u.scopes}))
         .collect();
-    if !unsure.is_empty() {
-        v["warnings"] = json!(unsure);
+    // #2786: an assembled board can't be ordered from this BOM.
+    warnings.extend(crate::pdm::bom::export_warning(&lines));
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
     }
     // ryueda 20.A (#999): how the form wrote bottom parts' rotations, and
     // when that was checked, only for boards with parts on the bottom.

@@ -37441,7 +37441,12 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
     ]);
     assert!(of(&quiet["drc"]["added"]).is_empty(), "{quiet}");
     let r = ok(&["board", "export", board, "--out", "fab0"]);
-    assert!(r.get("warnings").is_none(), "{r}");
+    assert!(of(&r["warnings"]).is_empty(), "{r}");
+    // #2786: its one warning is that no line of its BOM can be bought.
+    let said = r["warnings"].as_array().unwrap();
+    assert_eq!(said.len(), 1, "{r}");
+    assert_eq!(said[0]["code"], "bom_unidentified");
+    assert_eq!(said[0]["lines"], 15, "{r}");
     let added = ok(&[
         "board",
         "rules",
