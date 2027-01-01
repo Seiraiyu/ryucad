@@ -1233,7 +1233,14 @@ pub fn publish(live: &mut Live, session: &mut Session) {
         .filter(|id| !revisions.contains_key(*id))
         .collect();
     if !parts.is_empty() || !removed.is_empty() {
-        let params = json!({"parts": parts, "removed": removed});
+        let mut params = json!({"parts": parts, "removed": removed});
+        // What places what moved: whoever shows it asks `part.uses` again.
+        // Said the first time too, when nothing tells.
+        let uses = crate::uses::all(session);
+        if live.seen.uses.as_ref() != Some(&uses) {
+            params["uses_changed"] = json!(true);
+            live.seen.uses = Some(uses);
+        }
         live.hub.send(Topic::Model, "model.changed", &params);
     }
     live.seen.parts = revisions;

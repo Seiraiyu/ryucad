@@ -118,6 +118,9 @@ pub struct View {
 pub struct Seen {
     pub project: Value,
     pub parts: BTreeMap<Id, String>,
+    /// What each part placed when `model.changed` was last sent: `None`
+    /// until then.
+    pub(crate) uses: Option<crate::uses::ByPart>,
     pub merge: Option<String>,
     /// While the last status announced failed, what it is asked again on
     /// ([`crate::validate::retry_stamp`]): a failure is said again once
