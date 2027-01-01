@@ -12,6 +12,7 @@ use crate::units::Unit;
 use crate::{Dfm, activity, boards};
 use ryu_session::activity::EntryKind;
 use ryu_session::live::{self, Live};
+use ryu_session::stopped::{self, Stopped};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -85,16 +86,18 @@ pub fn handle_safely(
 ) -> Result<Answer> {
     // A daemon's session lives on: file events narrow its checks.
     let watch = live.is_some();
-    guarded(slot, root, watch, |s| answer(s, live, me, req))
+    let mut live = live;
+    let asked = req.mutates().then(|| (req.method(), req.params()));
+    guarded(slot, root, watch, |s| {
+        answer(s, live.as_deref_mut(), me, req)
+    })
+    .unwrap_or_else(|s| Err(s.answer(live, me, asked)))
 }
 
-fn guarded<T>(
-    slot: &mut Option<Session>,
-    root: &Path,
-    watch: bool,
-    f: impl FnOnce(&mut Session) -> Result<T>,
-) -> Result<T> {
-    let session = match slot {
+/// The session in `slot`, opened when there is none; a daemon's (`watch`)
+/// with its watch.
+fn opened<'a>(slot: &'a mut Option<Session>, root: &Path, watch: bool) -> Result<&'a mut Session> {
+    Ok(match slot {
         Some(s) => s,
         None => {
             let mut s = Session::open(root)?;
@@ -108,19 +111,23 @@ fn guarded<T>(
             }
             slot.insert(s)
         }
+    })
+}
+
+/// What `f` gives, or how it panicked: `slot` is then empty, so the next
+/// request starts again from the files.
+fn guarded<T>(
+    slot: &mut Option<Session>,
+    root: &Path,
+    watch: bool,
+    f: impl FnOnce(&mut Session) -> Result<T>,
+) -> std::result::Result<Result<T>, Box<Stopped>> {
+    let session = match opened(slot, root, watch) {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e)),
     };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(session))) {
-        Ok(r) => r,
-        Err(panic) => {
-            *slot = None;
-            let msg = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".to_owned());
-            Err(Error::new(Code::Internal, format!("internal error: {msg}")).with("panic", msg))
-        }
-    }
+    let at = session.root().to_path_buf();
+    stopped::caught(&at, || f(session)).inspect_err(|_| *slot = None)
 }
 
 /// Answers one request against `session`, after bringing it up to date
@@ -130,13 +137,13 @@ pub fn answer(
     session: &mut Session,
     mut live: Option<&mut Live<Dfm>>,
     me: Option<&str>,
-    req: Request,
+    mut req: Request,
 ) -> Result<Answer> {
     // A write starts from the disk as it is, events late or not (#1373).
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
-    let external = session.refresh_changes()?;
+    let external = ryu_session::fresh::before_request(|| session.refresh_changes())?;
     let before = live.as_deref().map(Live::snapshot);
     if let Some(l) = live.as_deref_mut() {
         if !external.is_empty() {
@@ -150,29 +157,52 @@ pub fn answer(
     // undo and redo log themselves.
     let (method, params) = (req.method(), req.params());
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
-    let files_before = match (&live, req.mutates() && !logs_itself) {
-        (Some(_), true) => {
-            // What the disk holds as the request writes, kept (#1373).
-            ryu_session::activity::keep_found_under(session.root());
-            Some(session.files())
+    let writes = req.mutates();
+    let reads = ryu_session::activity::ReadsOnly::begin(session.root(), writes);
+    let mut check = crate::rerun::check(&method, writes && !logs_itself);
+    let mut tries = 1;
+    let (result, written) = loop {
+        if !writes {
+            break (dispatch(session, live.as_deref_mut(), me, req), None);
         }
-        _ => None,
+        // Each file is replaced only while it holds what is read here
+        // (#2747), and what it held is kept (#1373).
+        crate::rerun::expect(session);
+        let files_before = session.files();
+        let given = req.clone();
+        let result = dispatch(session, live.as_deref_mut(), me, req);
+        let Some(met) = crate::rerun::met(&mut check, session, &files_before, &result) else {
+            let found = ryu_session::activity::take_found(session.root());
+            break (result, Some((files_before, found)));
+        };
+        // Somebody saved a file since it was read: theirs is kept, what
+        // this try wrote is taken back, and the request runs again on top.
+        match crate::rerun::take_back(session, &files_before) {
+            Ok(external) => {
+                if let (Some(l), false) = (live.as_deref_mut(), external.is_empty()) {
+                    ryu_session::activity::record_external(l, external);
+                }
+            }
+            Err(e) => break (Err(e), None),
+        }
+        if let Some(path) = met {
+            if tries == crate::rerun::TRIES {
+                let e = crate::rerun::conflict(session.root(), &path);
+                break (Err(e), None);
+            }
+            tries += 1;
+        }
+        req = given;
     };
-    let reads = ryu_session::activity::ReadsOnly::begin(session.root(), req.mutates());
-    let result = dispatch(session, live.as_deref_mut(), me, req);
     reads.end::<Dfm>(&method);
-    let found = files_before
-        .as_ref()
-        .map(|_| ryu_session::activity::take_found(session.root()));
-    if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, result.is_ok())
-    {
+    if let (Some(l), Some((files_before, found)), true) = (
+        live.as_deref_mut(),
+        written.filter(|_| !logs_itself),
+        result.is_ok(),
+    ) {
         let after = session.files();
-        let files_before = ryu_session::activity::as_found(
-            files_before,
-            &after,
-            session.root(),
-            found.unwrap_or_default(),
-        );
+        let files_before =
+            ryu_session::activity::as_found(files_before, &after, session.root(), found);
         let files = ryu_session::activity::diff(&files_before, &after);
         if !files.is_empty() {
             let who = l.caller(me);
@@ -360,7 +390,7 @@ pub fn publish(live: &mut Live<Dfm>, session: &Session) {
 pub fn settle(slot: &mut Option<Session>, live: &mut Live<Dfm>, root: &Path) {
     let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
-        let external = s.refresh_changes()?;
+        let external = ryu_session::fresh::before_request(|| s.refresh_changes())?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
         }

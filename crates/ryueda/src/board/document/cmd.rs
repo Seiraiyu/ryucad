@@ -881,7 +881,10 @@ pub fn render(
 ) -> Result<ryu_session::rpc::Answer> {
     let (bid, did, _, _, built) = built(session, board, document)?;
     let s = sheet_of(&built, sheet)?;
-    let head = json!({"board": format!("board/{bid}"), "document": did, "sheet": s.key.to_string(), "findings": built.findings.len()});
+    let mut head = json!({"board": format!("board/{bid}"), "document": did, "sheet": s.key.to_string(), "findings": built.findings.len()});
+    // A picture is still drawn, but says what it lacks (#2746).
+    let p = session.project();
+    crate::board::cmd::say_unreadable(&mut head, p, &p.boards[&bid]);
     match format.unwrap_or("png") {
         "png" => Ok(ryu_session::rpc::Answer::bytes(
             head,
@@ -909,6 +912,7 @@ pub fn export(
     let bid = crate::board::cmd::find(session.project(), board)?
         .id
         .clone();
+    crate::board::cmd::refuse_unreadable(session.project(), &session.project().boards[&bid])?;
     let _ = session.board_check_whole(&bid);
     let (bid, did, doc, _, built) = built(session, board, document)?;
     let head = json!({"board": format!("board/{bid}"), "document": did, "format": format, "sheets": built.sheets.len(), "findings": built.findings.len()});

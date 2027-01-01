@@ -2221,15 +2221,53 @@ fn the_scoped_bar_is_asserted_on_linux_and_printed_elsewhere() {
     ignore = "release only: cargo test -p ryueda --release --test bar"
 )]
 fn ten_hv_nets_creepage_under_its_bar() {
+    let code = ryueda::error::Code::DrcCreepage;
+    ten_hv_nets(
+        "creepage",
+        ("creepage_nm", 2_500_000),
+        code,
+        board_gen::Spec::bar(),
+    );
+}
+
+/// The same for the clearance between layers (ryueda 16.K, #2383), held to
+/// creepage's bar: 3.5 mm through the board, which its whole height is
+/// under, so every HV net is judged against all that passes it (rows are
+/// 3 mm apart), with every fourth part and its tracks on the bottom.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn ten_hv_nets_layer_clearance_under_its_bar() {
+    let code = ryueda::error::Code::DrcLayerClearance;
+    let spec = board_gen::Spec {
+        bottom_every: 4,
+        ..board_gen::Spec::bar()
+    };
+    ten_hv_nets(
+        "layer clearance",
+        ("layer_clearance_nm", 3_500_000),
+        code,
+        spec,
+    );
+}
+
+fn ten_hv_nets(
+    what: &str,
+    (key, nm): (&str, i64),
+    code: ryueda::error::Code,
+    spec: board_gen::Spec,
+) {
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     let mut scoped = serde_json::json!({});
     for k in 0..10 {
         scoped[format!("hv{k}")] = serde_json::json!({"priority": k,
-            "scope": {"net": format!("c{k}/n50")}, "set": {"creepage_nm": 2_500_000}});
+            "scope": {"net": format!("c{k}/n50")}, "set": {key: nm}});
     }
     let spec = board_gen::Spec {
         rules: Some(serde_json::json!({"scoped": scoped})),
-        ..board_gen::Spec::bar()
+        ..spec
     };
     let dir = tempfile::tempdir().unwrap();
     board_gen::write(dir.path(), &spec);
@@ -2243,7 +2281,7 @@ fn ten_hv_nets_creepage_under_its_bar() {
         hv = c
             .findings
             .iter()
-            .filter(|f| f.code == ryueda::error::Code::DrcCreepage)
+            .filter(|f| f.code == code)
             .flat_map(|f| f.details["nets"].as_array().cloned().unwrap_or_default())
             .filter_map(|n| {
                 n.as_str()
@@ -2253,7 +2291,7 @@ fn ten_hv_nets_creepage_under_its_bar() {
             .collect();
     }
     let best = *rounds.iter().min().unwrap();
-    println!("ten HV nets' creepage on Spec::bar(), checked cold: {best:?} (rounds {rounds:?})");
+    println!("ten HV nets' {what} on Spec::bar(), checked cold: {best:?} (rounds {rounds:?})");
     assert_eq!(hv.len(), 10, "{hv:?}");
     in_time!(best < bar(Duration::from_millis(500)), "{best:?}");
 }
@@ -4571,6 +4609,10 @@ fn a_board_crossing_search_is_within_its_bar() {
 /// the RP2040's QFN as one band, `--ends free`, a dry run through a warm
 /// daemon, worst of five, under 2 s. The two-net band with its entries
 /// and exits is timed and printed; the design set no bar for it.
+///
+/// Its middle is at 16.5, not round 2's 16.08: since ryueda 16.K (#2385)
+/// USB's two lanes are as wide as the board's `pair.width`, 0.3 mm, so the
+/// band is 2.65 mm wide, not 2.0, and would meet C9/1 there.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -4607,9 +4649,9 @@ fn the_round_2_band_is_within_its_bar() {
         "--net",
         "swclk",
         "--through",
-        "19.6,16.08",
+        "19.6,16.5",
         "--through",
-        "29.3,16.08",
+        "29.3,16.5",
         "--layer",
         "bottom",
         "--ends",
@@ -5977,8 +6019,8 @@ fn the_rp2040s_review_brief_within_its_bar() {
 /// #1593's bar: `libcomp create --from` through a warm daemon, the
 /// regulator's family symbol found among every library KiCad 9.0.9 has
 /// (the pinned corpus laid out as an install, after
-/// `scripts/fetch-kicad.sh`; the fixture KiCad without it), as a dry run
-/// so each call makes the same part: under 1 s.
+/// `scripts/fetch-kicad.sh`; the fixture KiCad without it, unless
+/// `RYUEDA_REQUIRE_KICAD=1`), as a dry run so each call makes the same part: under 1 s.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -5990,7 +6032,15 @@ fn a_part_is_made_from_lcsc_under_its_bar() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"));
     let install = dir.path().join("kicad");
-    let full = cfg!(unix) && corpus.join("kicad-symbols-9.0.9").is_dir();
+    let full = cfg!(unix)
+        && ["symbols", "footprints", "packages3D"]
+            .iter()
+            .all(|l| corpus.join(format!("kicad-{l}-9.0.9")).is_dir());
+    assert!(
+        full || std::env::var("RYUEDA_REQUIRE_KICAD").as_deref() != Ok("1"),
+        "no KiCad 9.0.9 in {}: run scripts/fetch-kicad.sh",
+        corpus.display()
+    );
     let kicad = if full {
         std::fs::create_dir_all(&install).unwrap();
         #[cfg(unix)]

@@ -317,6 +317,24 @@ fn one(ui: &mut Ui, p: &Palette, i: Item) -> Response {
     }
 }
 
+/// The edge round a field: the accent where what is typed in it isn't
+/// applied, red where it can't be.
+pub fn edge(ui: &Ui, field: &Response, typed: &table::Typed) {
+    let p = palette(ui);
+    let colour = match typed {
+        table::Typed::Same => return,
+        table::Typed::Changed => rgb(p.accent),
+        table::Typed::Wrong(_) => rgb(p.danger),
+    };
+    let round = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_stroke(
+        field.rect,
+        round,
+        Stroke::new(1.5, colour),
+        StrokeKind::Inside,
+    );
+}
+
 /// Labels and values in two columns, each a call.
 pub struct Pairs {
     /// How wide the labels' column is.
@@ -350,10 +368,7 @@ impl Pairs {
     ) -> Response {
         let r = self.row(ui, label, changed, |ui, _| add(ui));
         if changed {
-            let edge = Stroke::new(1.5, rgb(palette(ui).accent));
-            let round = ui.visuals().widgets.inactive.corner_radius;
-            ui.painter()
-                .rect_stroke(r.rect, round, edge, StrokeKind::Inside);
+            edge(ui, &r, &table::Typed::Changed);
         }
         r
     }
@@ -503,6 +518,26 @@ pub fn slider(ui: &mut Ui, f: &mut f64, ends: Ends) -> Response {
         r
     })
     .inner
+}
+
+/// The lines under a table: each what is wrong with a row or worth
+/// knowing about it, beginning with its name.
+pub fn words(ui: &mut Ui, words: &[(table::Tone, String)]) {
+    if words.is_empty() {
+        return;
+    }
+    section(ui, |ui| {
+        for (tone, w) in words {
+            let v = ui.visuals();
+            let colour = match tone {
+                table::Tone::Bad => v.error_fg_color,
+                table::Tone::Warning => v.warn_fg_color,
+                table::Tone::Plain => v.text_color(),
+                _ => v.weak_text_color(),
+            };
+            ui.add(egui::Label::new(RichText::new(w).color(colour)).wrap());
+        }
+    });
 }
 
 /// The fill of the `k`th row of a list that isn't a [`table`]: as the

@@ -202,8 +202,9 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
         .filter(|f| f["code"] == "pi_decoupling_far")
         .map(|f| f["message"].as_str().unwrap().to_owned())
         .collect();
-    // C13's VSYS has no via to its ground: the clean board's own.
-    assert_eq!(pi_clean.len(), 1, "{pi_clean:?}");
+    // Since ryueda 16.K's re-route (#1883) C13's way to its ground is short
+    // too: the clean board has none.
+    assert_eq!(pi_clean, Vec::<String>::new());
     // The round's copy: its eight faults.
     review_round::adjustable_symbol(&rp);
     run(&rp, review_round::faults(id));
@@ -321,9 +322,9 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
 /// `near` on the RP2040 (ryueda 22.F, #1559): each IOVDD pin of U3 has a
 /// 100 nF capacitor on its net within 8 mm by its loop on the routed
 /// board (its loops, the way back to a ground via included, are 4.9 to
-/// 7.2 mm); C9 moved 20 mm away lengthens U3/42's loop, another capacitor
-/// on the net standing in; without a board the check is skipped
-/// `no_board`.
+/// 7.2 mm); C10, the nearest to U3/42 by its loop since 16.K's re-route,
+/// moved 20 mm away lengthens it (5.41 to 5.89 mm), another capacitor on
+/// the net standing in; without a board the check is skipped `no_board`.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -391,8 +392,8 @@ fn the_rp2040s_decoupling_is_near_its_pins() {
             .unwrap_or_else(|| panic!("{v}"))
     };
     let before = pin42(&measured);
-    assert_eq!(before["details"]["nearest"], "pico:c9", "{before}");
-    // C9 serves U3/42: 20 mm away, its pin's loop is long. Every IOVDD
+    assert_eq!(before["details"]["nearest"], "pico:c10", "{before}");
+    // C10 serves U3/42: 20 mm away, its pin's loop is long. Every IOVDD
     // capacitor is on the one net, so the nearest other one stands in.
     ryueda(
         &rp,
@@ -400,15 +401,15 @@ fn the_rp2040s_decoupling_is_near_its_pins() {
             "board",
             "place",
             id,
-            "C9",
+            "C10",
             "--at",
-            "41.6,15.4",
+            "40.3,13.6",
             "--allow-errors",
         ],
     );
     let moved = ryueda(&rp, &["review", "checklist", "run", "--board", id]);
     let after = pin42(&moved);
-    assert_ne!(after["details"]["nearest"], "pico:c9", "{after}");
+    assert_ne!(after["details"]["nearest"], "pico:c10", "{after}");
     let mm = |f: &Value| f["details"]["distance_mm"].as_f64().unwrap();
     assert!(mm(&after) > mm(&before), "{before} {after}");
     assert_eq!(after["details"]["by"], "loop", "{after}");

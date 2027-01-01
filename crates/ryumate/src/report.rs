@@ -12,6 +12,7 @@
 
 use crate::assembly::{Assembly, Id};
 use crate::pose::{add, cross, dot, norm, scale as times, sub};
+use crate::solve::How;
 use crate::system::System;
 use ryusketch::core::blocks::decompose;
 use ryusketch::core::diagnose::{Part, SUPPORT_TOL, diagnose as read};
@@ -125,11 +126,16 @@ fn orthonormal(vectors: &[[f64; 3]]) -> Vec<[f64; 3]> {
     out
 }
 
-/// `v` with its largest coordinate (the first of equals) positive.
-fn signed(v: [f64; 3]) -> [f64; 3] {
+/// How near two coordinates are the same size where a piece was read by
+/// its hubs: which is larger is then rounding's to say, not the motion's.
+const TIE: f64 = 1e-6;
+
+/// `v` with its largest coordinate (the first of those within `tie` of
+/// each other) positive.
+fn signed(v: [f64; 3], tie: f64) -> [f64; 3] {
     let mut k = 0;
     for i in 1..3 {
-        if v[i].abs() > v[k].abs() {
+        if v[i].abs() > v[k].abs() + tie {
             k = i;
         }
     }
@@ -138,20 +144,21 @@ fn signed(v: [f64; 3]) -> [f64; 3] {
 
 /// The canonical basis of the span of orthonormal `basis`: a direction
 /// signed, a plane as the assembly axis nearest it and the normal's cross
-/// with that, everything as the assembly's own axes.
-fn canonical(basis: &[[f64; 3]]) -> Vec<[f64; 3]> {
+/// with that, everything as the assembly's own axes. Sizes within `tie`
+/// of each other are equal, and the first is taken.
+fn canonical(basis: &[[f64; 3]], tie: f64) -> Vec<[f64; 3]> {
     match basis {
         [] => vec![],
-        [d] => vec![signed(*d)],
+        [d] => vec![signed(*d, tie)],
         [a, b] => {
-            let n = signed(cross(*a, *b));
+            let n = signed(cross(*a, *b), tie);
             let n = times(n, 1.0 / norm(n));
             let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             let in_plane = |e: [f64; 3]| sub(e, times(n, dot(e, n)));
             let mut best = in_plane(axes[0]);
             for e in &axes[1..] {
                 let p = in_plane(*e);
-                if norm(p) > norm(best) {
+                if norm(p) > norm(best) + tie {
                     best = p;
                 }
             }
@@ -164,8 +171,9 @@ fn canonical(basis: &[[f64; 3]]) -> Vec<[f64; 3]> {
 
 /// A body's freedom from its twists (each its six variables in the null
 /// space: three of translation in solver units, then three of rotation),
-/// with its origin in meters and the scale.
-fn freedom(twists: &[[f64; 6]], origin: [f64; 3], scale: f64) -> Freedom {
+/// with its origin in meters and the scale, and what [`canonical`] takes
+/// for a tie.
+fn freedom(twists: &[[f64; 6]], origin: [f64; 3], scale: f64, tie: f64) -> Freedom {
     let split = |t: &[f64; 6]| ([t[0], t[1], t[2]], [t[3], t[4], t[5]]);
     // Twists whose rotations are orthonormal, by Gram-Schmidt on the
     // rotation parts carrying the whole twist along; what has no rotation
@@ -203,7 +211,7 @@ fn freedom(twists: &[[f64; 6]], origin: [f64; 3], scale: f64) -> Freedom {
         })
         .collect();
     let omegas: Vec<[f64; 3]> = rotations.iter().map(|(w, _)| *w).collect();
-    let axes = canonical(&omegas)
+    let axes = canonical(&omegas, tie)
         .into_iter()
         .map(|a| {
             // The twist turning about `a`: a's coordinates in the
@@ -221,15 +229,22 @@ fn freedom(twists: &[[f64; 6]], origin: [f64; 3], scale: f64) -> Freedom {
         .collect();
     Freedom {
         dof: rotations.len() + translations.len(),
-        translations: canonical(&translations),
+        translations: canonical(&translations, tie),
         rotations: axes,
     }
 }
 
-/// Diagnoses `asm`, whose bodies are at their solved poses; `staged`
-/// reads components from their pieces where it can.
-pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: bool) -> Report {
-    let sys = System::new(asm);
+/// Diagnoses `asm`, whose bodies are at their solved poses, read as `how`
+/// says; and how many components were read by their hubs.
+pub(crate) fn diagnose(
+    asm: &Assembly,
+    how: How,
+    iterations: u32,
+    changed: bool,
+) -> (Report, usize) {
+    let mut sys = System::new(asm);
+    sys.hubs_past = how.hubs_past;
+    let sys = sys;
     let x = vec![0.0; sys.owner.len()];
     let mut redundant = BTreeSet::new();
     let mut conflicting = BTreeSet::new();
@@ -258,7 +273,7 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
     for comp in &sys.components {
         let ok = worst(&sys, comp, &x) <= 1.0;
         converged &= ok;
-        let blocks = staged.then(|| decompose(&sys, comp));
+        let blocks = how.staged.then(|| decompose(&sys, comp));
         let part = read(&sys, comp, &x, ok, blocks.as_ref());
         dof += part.dof;
         for (set, conflict) in &part.sets {
@@ -325,20 +340,24 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
             .find(|(_, (c, _))| c.vars.binary_search(&first).is_ok())
             .map(|(k, (_, p))| (k, p))
             .expect("every free body is in a component");
+        let at = part.vars.partition_point(|&v| v < first);
+        // Densely read pieces keep the choice they always had.
+        let tie = if part.by_hubs { TIE } else { 0.0 };
         let twists: Vec<[f64; 6]> = part
             .null
             .iter()
             .map(|v| {
                 let mut t = [0.0; 6];
-                for (j, &var) in part.vars.iter().enumerate() {
-                    if (first..first + 6).contains(&var) {
-                        t[var - first] = v[j];
+                for (j, &var) in part.vars.iter().enumerate().skip(at) {
+                    if var >= first + 6 {
+                        break;
                     }
+                    t[var - first] = v[j];
                 }
                 t
             })
             .collect();
-        let freedom = freedom(&twists, asm.bodies[&b].pose.origin, sys.scale);
+        let freedom = freedom(&twists, asm.bodies[&b].pose.origin, sys.scale, tie);
         let touches = |sets: &BTreeSet<Vec<Id>>| {
             sys.components[k]
                 .eqs
@@ -369,7 +388,8 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
         .map(|(id, m)| (*id, crate::limits::reported(&sys, &x, m)))
         .filter(|(_, v)| v.angle.is_some() || v.distance.is_some())
         .collect();
-    Report {
+    let by_hubs = parts.iter().filter(|(p, _)| p.by_hubs).count();
+    let report = Report {
         converged,
         iterations,
         changed,
@@ -380,7 +400,8 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
         redundant: redundant.into_iter().collect(),
         conflicting: conflicting.into_iter().collect(),
         values,
-    }
+    };
+    (report, by_hubs)
 }
 
 #[cfg(test)]
@@ -389,17 +410,16 @@ mod tests {
 
     #[test]
     fn bases_are_canonical() {
-        assert_eq!(canonical(&[[0.0, -1.0, 0.0]]), [[0.0, 1.0, 0.0]]);
+        assert_eq!(canonical(&[[0.0, -1.0, 0.0]], 0.0), [[0.0, 1.0, 0.0]]);
         let h = std::f64::consts::FRAC_1_SQRT_2;
         // The xy plane, given any way, is x then y.
-        let plane = canonical(&[[h, h, 0.0], [h, -h, 0.0]]);
+        let plane = canonical(&[[h, h, 0.0], [h, -h, 0.0]], 0.0);
         assert_eq!(plane, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
         assert_eq!(
-            canonical(&orthonormal(&[
-                [1.0, 2.0, 3.0],
-                [3.0, 1.0, 2.0],
-                [0.0, 1.0, 0.0]
-            ]))
+            canonical(
+                &orthonormal(&[[1.0, 2.0, 3.0], [3.0, 1.0, 2.0], [0.0, 1.0, 0.0]]),
+                0.0
+            )
             .len(),
             3
         );
@@ -407,10 +427,29 @@ mod tests {
     }
 
     #[test]
+    fn ties_go_to_the_first_whatever_rounding_says() {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        for (x, y) in [(1e-10, 0.0), (0.0, 1e-10), (0.0, 0.0)] {
+            // At 45 degrees, given either way round.
+            for s in [1.0, -1.0] {
+                let d = [s * (h + x), -s * (h + y), 0.0];
+                assert!(canonical(&[d], TIE)[0][0] > 0.0);
+            }
+            // A plane whose normal leans as much to x as to y.
+            let n = [h + x, h + y, 0.0];
+            let across = [h + y, -h - x, 0.0];
+            let plane = canonical(&[across, cross(n, across)], TIE);
+            assert!((plane[0][2] - 1.0).abs() < 1e-9, "{plane:?}");
+        }
+        // Past the tolerance the larger decides, as without one.
+        assert_eq!(canonical(&[[0.6, -0.8, 0.0]], TIE), [[-0.6, 0.8, 0.0]]);
+    }
+
+    #[test]
     fn a_turn_about_an_offset_axis_is_told_through_it() {
         // Turning about z through (1, 0, 0), seen from a body at the
         // origin: the origin moves at a × (origin - p) = (0, -1, 0).
-        let f = freedom(&[[0.0, -1.0, 0.0, 0.0, 0.0, 1.0]], [0.0; 3], 1.0);
+        let f = freedom(&[[0.0, -1.0, 0.0, 0.0, 0.0, 1.0]], [0.0; 3], 1.0, 0.0);
         assert_eq!(f.dof, 1);
         assert!(f.translations.is_empty());
         let a = f.rotations[0];

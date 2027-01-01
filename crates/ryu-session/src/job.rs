@@ -162,17 +162,20 @@ impl Inner {
     }
 }
 
-/// Where a request waits, for tests of what interrupts it: `check:<path>`
-/// at its first boundary, `write:<path>` as it begins writing. It makes the
-/// file and goes on once that is gone, or, at a boundary, once cancelled.
+/// Where a request waits, for tests of what interrupts it: `start:<path>`
+/// before the daemon has registered it, `check:<path>` at its first
+/// boundary, `write:<path>` as it begins writing; `start+check:<path>` at
+/// both. It makes the file and goes on once that is gone, or, at a
+/// boundary, once cancelled.
 pub const TEST_PAUSE_VAR: &str = "RYU_SESSION_TEST_PAUSE";
 
-fn pause(at: &str, over: impl Fn() -> bool) {
+pub(crate) fn pause(at: &str, over: impl Fn() -> bool) {
     let Ok(v) = std::env::var(TEST_PAUSE_VAR) else {
         return;
     };
-    let Some(path) = v.strip_prefix(at).and_then(|v| v.strip_prefix(':')) else {
-        return;
+    let path = match v.split_once(':') {
+        Some((points, path)) if points.split('+').any(|p| p == at) => path,
+        _ => return,
     };
     let path = std::path::Path::new(path);
     std::fs::write(path, "").expect("the test's file");

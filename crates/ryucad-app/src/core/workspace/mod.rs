@@ -58,7 +58,29 @@ pub mod view;
 pub const LOAD_WHOLE: usize = 200;
 
 /// How many of an assembly's bodies one `mesh.get` asks for.
-const MESH_BATCH: usize = 256;
+const MESH_BATCH: usize = 4;
+/// How many requests the bodies asked for at once are at most cut into:
+/// more bodies go more to a request. Each request looks a whole part or
+/// assembly over in the daemon, so a request for every 4 of 10,000
+/// occurrences would cost the square of them.
+const MESH_REQUESTS: usize = 256;
+/// The most connections a window asks for meshes on, whatever its threads:
+/// the daemon runs two threads for each and holds a file, of which macOS
+/// gives a process 256 by default, and several windows may be open. A slow
+/// body keeps about one thread busy, so past this many threads a model of
+/// nothing but slow bodies leaves some idle.
+const MESH_CONNECTIONS: usize = 32;
+
+/// How many of `n` bodies go to a request.
+fn mesh_batch(n: usize) -> usize {
+    MESH_BATCH.max(n.div_ceil(MESH_REQUESTS))
+}
+
+/// How many connections meshes are asked for on, on a machine of `threads`:
+/// as many as it has, so that slow bodies keep each busy.
+fn mesh_connections(threads: usize) -> usize {
+    threads.clamp(1, MESH_CONNECTIONS)
+}
 
 /// Which sub-state an answer goes to (design 541, "Typed handles"): one
 /// route per sub-state, holding its own `Asked`, plus a proposal (which
@@ -360,6 +382,9 @@ pub struct Workspace {
     pub errors: Vec<Error>,
     /// When the newest of them came.
     error_at: Option<Instant>,
+    /// Whether the last Cancel of meshes has been said: many requests
+    /// answer to it.
+    cancel_said: bool,
     /// The daemon is gone: the window shows its last state, greyed, and
     /// reconnects (see `tick`).
     pub lost: bool,
@@ -400,6 +425,11 @@ impl Workspace {
     /// starts loading it.
     pub fn open(root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Result<Workspace> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        Ok(Workspace::with_link(root, daemon, name, wake, link))
+    }
+
+    /// [`Workspace::open`] on a link already made.
+    fn with_link(root: &Path, daemon: &Daemon, name: &str, wake: Wake, link: Link) -> Workspace {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
         let mut ws = Workspace {
@@ -430,6 +460,7 @@ impl Workspace {
             camera_last: None,
             errors: Vec::new(),
             error_at: None,
+            cancel_said: false,
             lost: false,
             lost_why: None,
             progress: Progress::default(),
@@ -446,7 +477,7 @@ impl Workspace {
             tree_rows: Default::default(),
         };
         ws.load();
-        Ok(ws)
+        ws
     }
 
     /// Asks for everything again: on opening, and after `resync`.
@@ -786,6 +817,30 @@ impl Workspace {
         self.pending.insert(ticket, why);
     }
 
+    /// Asks for the meshes of `bodies` bodies, on one of the connections
+    /// kept for them, so that slow bodies hold back neither the window's
+    /// other requests nor each other (#2492).
+    fn send_meshes(&mut self, req: Request, why: Route, bodies: usize) {
+        let part = req.params()["part"].as_str().map(str::to_owned);
+        let token = self.progress.token();
+        let ask = Ask {
+            progress: true,
+            token: Some(token.clone()),
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let ticket = self.link.send_side(req, ask, mesh_connections(threads));
+        let label = crate::core::progress::label("mesh.get", part.as_deref());
+        self.progress
+            .started_mesh(ticket, &token, label, bodies as u64, Instant::now());
+        self.pending.insert(ticket, why);
+    }
+
+    /// How many connections meshes are being asked for on now: none a
+    /// second after the last came.
+    pub fn mesh_connections_open(&self) -> usize {
+        self.link.sides()
+    }
+
     /// [`Workspace::send`] on the link's second connection: for requests
     /// that may wait on another repository. Long, so the status line shows
     /// their progress and Cancel.
@@ -804,10 +859,22 @@ impl Workspace {
     }
 
     /// Cancels the long request the status line shows: it stops at its
-    /// next boundary and answers `cancelled`.
+    /// next boundary and answers `cancelled`. Meshing stops whole, what
+    /// isn't asked yet with it.
     pub fn cancel(&mut self) {
-        if let Some(token) = self.progress.cancel(Instant::now()) {
+        self.cancel_said = false;
+        let whole = self.progress.meshing();
+        let Some(token) = self.progress.cancel(Instant::now()) else {
+            return;
+        };
+        if !whole {
             self.link.cancel(&token);
+            return;
+        }
+        let e = Error::new(Code::Cancelled, "meshing stopped before it was done");
+        for ticket in self.link.stop_side() {
+            let answer = Err(e.clone());
+            self.handle(Event::Answer { ticket, answer });
         }
     }
 
@@ -977,10 +1044,7 @@ impl Workspace {
             self.reconnect(now);
             return;
         }
-        let again = self.model.take_mesh_retries(now);
-        if !again.is_empty() {
-            self.fetch(again);
-        }
+        self.mesh_tick(now);
         self.follow_views();
         // What others show in Measure (35.D).
         self.others_measured();
@@ -1003,6 +1067,14 @@ impl Workspace {
                 orbit_about: None,
             };
             self.send(req, Route::Quiet);
+        }
+    }
+
+    /// Asks again for the meshes that failed in passing and are due.
+    fn mesh_tick(&mut self, now: Instant) {
+        let again = self.model.take_mesh_retries(now);
+        if !again.is_empty() {
+            self.fetch(again);
         }
     }
 
@@ -1223,7 +1295,8 @@ impl Workspace {
     }
 
     /// Handles events until `done` holds or `timeout` passes; returns
-    /// whether it holds. For tests and the smoke run.
+    /// whether it holds. It gives up at once when the daemon is lost. For
+    /// tests and the smoke run.
     pub fn wait_until(
         &mut self,
         timeout: Duration,
@@ -1234,6 +1307,11 @@ impl Workspace {
             if done(self) {
                 return true;
             }
+            // Lost in this wait or before it: only `tick` reconnects, so
+            // nothing more would come (#2818).
+            if self.lost {
+                return false;
+            }
             let mut left = timeout.saturating_sub(start.elapsed());
             // A deferred doctor's report is asked when due (#849).
             if let Some(due) = self.session.doctor_due {
@@ -1242,6 +1320,11 @@ impl Workspace {
             self.cancel_again();
             let again = self.progress.cancel_due(Instant::now());
             left = again.map_or(left, |d| left.min(d));
+            // And a mesh that failed in passing, as `tick` does (#2799).
+            self.mesh_tick(Instant::now());
+            if let Some(at) = self.model.mesh_retry_at() {
+                left = left.min(at.saturating_duration_since(Instant::now()));
+            }
             match self.link.wait_event(left) {
                 Some(e) => {
                     self.handle(e);
@@ -1251,15 +1334,9 @@ impl Workspace {
                     }
                     self.flush_stale();
                 }
-                None if (self.session.doctor_due.is_some() || again.is_some())
-                    && start.elapsed() < timeout =>
-                {
-                    self.doctor_tick(Instant::now());
-                }
+                // Something came due before the time was up.
+                None if start.elapsed() < timeout => self.doctor_tick(Instant::now()),
                 None => return done(self),
-            }
-            if self.lost {
-                return done(self);
             }
         }
     }
@@ -1304,7 +1381,7 @@ impl Workspace {
         match e {
             Event::Note { .. } if self.deaf => {}
             Event::Answer { ticket, answer } => {
-                if let Some(m) = self.progress.answered(ticket) {
+                if let Some(m) = self.progress.answered(ticket, Instant::now()) {
                     let now = Instant::now();
                     let long = now.saturating_duration_since(m.started) >= DONE_TOAST_AFTER;
                     if !self.focused && long && answer.is_ok() {

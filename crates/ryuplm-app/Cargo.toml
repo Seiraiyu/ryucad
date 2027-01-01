@@ -32,6 +32,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shel
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]
+# Pictures drawn afresh (`ryu_app::testing`).
+ryu-app = { path = "../ryu-app", features = ["testing"] }
 # Stand-in programs the tests write and run (`ryu_doc::testing`).
 ryu-doc = { path = "../ryu-doc", features = ["testing"] }
 egui_kittest = { version = "0.37", features = ["eframe", "snapshot", "wgpu"] }

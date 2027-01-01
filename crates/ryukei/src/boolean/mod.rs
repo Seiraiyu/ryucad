@@ -26,6 +26,7 @@
 
 pub(crate) mod build;
 pub(crate) mod classify;
+mod corner;
 mod divide;
 pub(crate) mod flat;
 #[cfg(test)]

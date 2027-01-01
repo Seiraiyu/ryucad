@@ -7,8 +7,8 @@
 //! `--no-pattern` through to nuts with washers on a 20 × 5 pattern, 100
 //! stacks (300 instances and their mates), within 60 s, each warm (the
 //! joints listed once already). Design 1500's 1,000 unpatterned stacks
-//! within 30 s waits on #1931: a batch's instances and mates cost O(n)
-//! each, so 1,000 never finish (the owner's ruling on 50.B, 2026-12-22).
+//! place within 30 s, the top plate fixed: with the plate free the closing
+//! solve is cubic (#2729). That one runs with `RYUCAD_BARS=1` only.
 //! With `RYUCAD_BARS=1` the bars are
 //! asserted as they are, else ten times looser. Every timing names the
 //! machine. Release builds only.
@@ -139,13 +139,13 @@ fn project_with_plates() -> (tempfile::TempDir, Session) {
 }
 
 /// Both plates through for an ISO 4762 M6, `top`'s holes naming it, in
-/// a 20 × 5 pattern (#1931 keeps the unpatterned bar to 100 stacks).
-fn through_plates() -> (tempfile::TempDir, Session) {
+/// a `grid` pattern.
+fn through_plates(grid: (u32, u32)) -> (tempfile::TempDir, Session) {
     plates(
         json!({"form": "simple", "depth": "through_all",
                "fastener": {"standard": "iso4762", "size": "M6"}}),
         json!({"diameter": 6.4, "depth": "through_all"}),
-        (20, 5),
+        grid,
     )
 }
 
@@ -210,7 +210,7 @@ fn a_thousand_joints_place_as_one_write_within_their_bars() {
             "fasteners.place --all {t:.3} s, bar 1 s"
         );
 
-        let (dir, mut s) = through_plates();
+        let (dir, mut s) = through_plates((20, 5));
         write_table(dir.path());
         warm(&mut s);
         let (t, v) = once(|| {
@@ -229,7 +229,45 @@ fn a_thousand_joints_place_as_one_write_within_their_bars() {
         );
         assert!(
             t <= 60.0 * slack(),
-            "fasteners.place --no-pattern {t:.3} s, bar 60 s (100 stacks; 1,000 waits on #1931)"
+            "fasteners.place --no-pattern {t:.3} s, bar 60 s (100 stacks)"
+        );
+    });
+}
+
+/// Design 1500's 1,000 stacks, each piece its own instance and mate, the
+/// top plate fixed, within 30 s (#1931). Only with `RYUCAD_BARS`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_thousand_stacks_with_no_pattern_place_within_their_bar() {
+    if std::env::var_os("RYUCAD_BARS").is_none() {
+        eprintln!("skipped: a bar judged with RYUCAD_BARS=1");
+        return;
+    }
+    pool().install(|| {
+        let (dir, mut s) = through_plates((40, 25));
+        must(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "t", "fixed": true}),
+        );
+        write_table(dir.path());
+        warm(&mut s);
+        let (t, v) = once(|| {
+            must(
+                &mut s,
+                "fasteners.place",
+                json!({"part": "frame", "all": true, "screw": "ACME", "nut": "HN",
+                       "washer": "FW", "no_pattern": true}),
+            )
+        });
+        assert_eq!(v["placed"].as_array().unwrap().len(), 1000);
+        println!(
+            "fasteners.place --all --no-pattern (1,000 stacks, the top plate fixed): {t:.3} s ({})",
+            machine()
+        );
+        assert!(
+            t <= 30.0,
+            "fasteners.place --no-pattern {t:.3} s, bar 30 s (1,000 stacks, the top plate fixed)"
         );
     });
 }
