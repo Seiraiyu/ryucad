@@ -1343,6 +1343,10 @@ pub enum Code {
     GitattributesMissing,
     /// Git's config lacks a product's driver entries, or follows renames.
     GitDriversMissing,
+    /// A warning of `merge.status`: a merge in which one side moved the
+    /// project left files the other side added or changed in the folder it
+    /// was in, outside the project, with no conflict (#2894).
+    MergeFilesLeft,
     /// A project file not written canonically (edited by hand?).
     NonCanonical,
     /// A file in a project's folders that no file kind holds.
@@ -2932,6 +2936,7 @@ impl Code {
         Code::AnnotateConflict,
         Code::GitattributesMissing,
         Code::GitDriversMissing,
+        Code::MergeFilesLeft,
         Code::NonCanonical,
         Code::UnknownFile,
         Code::ModelOrphaned,
@@ -4872,6 +4877,7 @@ mod tests {
         for (c, s) in [
             (Code::GitattributesMissing, "gitattributes_missing"),
             (Code::GitDriversMissing, "git_drivers_missing"),
+            (Code::MergeFilesLeft, "merge_files_left"),
             (Code::NonCanonical, "non_canonical"),
             (Code::UnknownFile, "unknown_file"),
             (Code::ModelOrphaned, "model_orphaned"),

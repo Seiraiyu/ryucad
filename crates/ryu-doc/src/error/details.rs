@@ -3508,6 +3508,9 @@ details! {
         key("finding", Str, "The finding."),
         key("refs", Arr, "Its references that no longer resolve."),
     ],
+    MergeFilesLeft => [
+        key("files", Arr, "The files left, by path from the project (`../cad/parts/p/part.json`)."),
+    ],
     ReviewNotReady => [
         key("review", Str, "The review whose verdict it is."),
         key("summary", Str, "The verdict's summary."),
