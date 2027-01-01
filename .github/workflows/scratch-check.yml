@@ -1,4 +1,4 @@
-name: scratch check b
+name: scratch check
 on:
   push:
     branches: ['cox/scratch-r60b-*']
@@ -12,24 +12,25 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  clippy:
+  order:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo clippy -p ryucad --all-targets -- -D warnings
-  lib:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo test --no-fail-fast -p ryucad --lib
-  cli:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo test --no-fail-fast -p ryucad --test cli --test skills --test python
+      - run: cargo test -p ryucad-app --lib workspace
+      - name: fails with the old order
+        run: |
+          python3 - <<'P'
+          p='crates/ryucad-app/src/core/workspace/mod.rs'
+          s=open(p).read()
+          i=s.index('        // Who uses what, for the strip, after everything else')
+          j=s.index('    /// Handles events until `done` holds')
+          j=s.rindex('    }\n',i,j)
+          blk=s[i:j]; s=s[:i]+s[j:]
+          k=s.index('        if s.pdm_config {')
+          open(p,'w').write(s[:k]+blk+s[k:])
+          P
+          git diff --stat
+          if cargo test -p ryucad-app --lib who_uses_what_is_asked > /tmp/o 2>&1; then cat /tmp/o; echo "it should have failed"; exit 1; fi
+          grep -A4 "panicked\|^error" /tmp/o
