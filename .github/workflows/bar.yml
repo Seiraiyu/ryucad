@@ -1,0 +1,27 @@
+name: Scratch 2933
+on:
+  push:
+    branches: [scratch/ryueda-29-2933]
+permissions:
+  contents: read
+jobs:
+  same:
+    strategy:
+      fail-fast: false
+      matrix: {daemon: ["", "1"]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env: {T48_DAEMON: "${{ matrix.daemon }}"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - run: |
+          cargo build -p ryueda --release; cp target/release/ryueda /tmp/ryueda-new
+          git checkout -q c71fe93dc4df58fe897ce1df4f9783738f269d40 -- crates; find crates -name '*.rs' -exec touch {} +
+          cargo build -p ryueda --release; cp target/release/ryueda /tmp/ryueda-old
+          git checkout -q HEAD -- crates; sha256sum /tmp/ryueda-*
+          sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/f.log 2>&1 || tail -5 /tmp/f.log
+      - run: python3 .github/t48.py /tmp/ryueda-new /tmp/ryueda-old $PWD/target/import-corpus time beaglebone testcase1/ zuken-t4
+      - if: always()
+        run: python3 .github/t48.py /tmp/ryueda-new /tmp/ryueda-old $PWD/target/import-corpus same
