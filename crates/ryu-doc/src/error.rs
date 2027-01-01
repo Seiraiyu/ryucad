@@ -3330,11 +3330,17 @@ impl Error {
     /// Adds `key: value` to the details object. When `key` is an older
     /// spelling this code declares as an alias (`ref` of `reference`), the
     /// declared key gets the same value too, unless it is already there.
+    ///
+    /// A debug build panics here on a key `code` doesn't declare, or a
+    /// value of another kind (#2848), so a test that only makes the error
+    /// finds it; a release build checks nothing ([`details::check_key`]).
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn with(mut self, key: &str, value: impl Serialize) -> Self {
         if !self.details.is_object() {
             self.details = json!({});
         }
         let value = serde_json::to_value(value).unwrap_or(Value::Null);
+        details::check_key(self.code, key, &value);
         if let Some(of) = details::alias_of(self.code, key)
             && self.details.get(of).is_none()
         {
@@ -5124,11 +5130,11 @@ mod tests {
     fn details_accumulate() {
         let e = Error::new(Code::NotFound, "no part")
             .with("part", "a")
-            .with("n", 2);
-        assert_eq!(e.details, json!({"part": "a", "n": 2}));
+            .with("index", 2);
+        assert_eq!(e.details, json!({"part": "a", "index": 2}));
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
-            json!({"code": "not_found", "message": "no part", "details": {"part": "a", "n": 2}})
+            json!({"code": "not_found", "message": "no part", "details": {"part": "a", "index": 2}})
         );
         let bare = serde_json::to_value(Error::new(Code::Internal, "x")).unwrap();
         assert_eq!(bare, json!({"code": "internal", "message": "x"}));

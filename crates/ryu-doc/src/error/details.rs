@@ -271,7 +271,7 @@ details! {
         key("choice", Any, "The choice at fault."),
         key("conflict", Any, "The conflict the choice is for."),
         key("latest", Str, "The latest label."),
-        key("token", Str, "The token at fault."),
+        key("token", Any, "The token at fault, as given."),
         key("topic", Str, "The topic at fault."),
         key("source", Str, "The source at fault."),
         key("library", Str, "The library at fault."),
@@ -324,6 +324,41 @@ details! {
         key("net", Str, "The net at fault (`board lanes`, ryueda 24.B)."),
         key("nets", Arr, "The two neighbouring lanes' nets that need more pitch (ryueda 24.B)."),
         key("at", Arr, "The corner a band can't turn, [x, y] nm (ryueda 24.B)."),
+        key("axis", Arr, "The axis given, [x, y, z]."),
+        key("comment", Str, "The review comment at fault, by ID."),
+        key("document", Str, "The document at fault, by ID."),
+        key("effectivity", Str, "The effectivity given."),
+        key("entities", Arr, "The sketch entities at fault (a form's path), or the entity types accepted (`sketch edit`)."),
+        key("constraints", Arr, "The constraint types accepted (`sketch edit`)."),
+        key("frame", Str, "The measuring frame given."),
+        key("harness", Str, "The harness name already taken."),
+        key("import", Str, "The import mapping read."),
+        key("item", Str, "The item at fault, by ID or as given."),
+        key("joint", Str, "The screw joint at fault, by ID."),
+        key("libraries", Arr, "The part libraries accepted, beside `catalogues`."),
+        key("media_type", Str, "The media type given."),
+        key("model", Str, "The 3D model's path in its library."),
+        key("number", Str, "The part number given."),
+        key("onto", Any, "What to measure onto, as given."),
+        key("pick", Any, "The pick at fault, as given."),
+        key("places", Arr, "The made parts the assembly places, to check one at a time."),
+        key("precision", Num, "The decimals asked for."),
+        key("scheme", Str, "The numbering scheme named."),
+        key("spec", Any, "The saved measurement's spec, as written."),
+        key("storage", Str, "The storage given."),
+        key("with", Arr, "The conflicts settled together with `conflict`, by one choice."),
+        key("copy", Any, "The pattern copy at fault: its index, or its two."),
+        key("eco", Str, "The ECO at fault, as given."),
+        key("issue", Str, "The change request given."),
+        key("refold", Str, "The feature that already folds it back."),
+        key("row", Str, "The BOM row at fault, by its key."),
+        key("sheet", Str, "The workbook's sheet at fault (`bom` as XLSX)."),
+        key("sheets", Arr, "The sheets there are."),
+        key("cell", Str, "The workbook's cell at fault."),
+        key("char", Str, "The character a cell can't hold, as U+XXXX."),
+        key("length", Num, "The cell's length, in characters."),
+        key("max", Num, "The most characters a cell holds."),
+        key("unplaced", Str, "What the mate names that couldn't be placed."),
     ],
     NotFound => [
         key("near", Arr, "The names nearest the one asked for (KiCad's symbols and libraries), nearest first."),
@@ -407,6 +442,18 @@ details! {
         key("axis", Any, "The axis asked for."),
         key("known", Arr, "The names there are, for one that matched nothing: a guide's topics."),
         key("candidates", Arr, "The names it could mean, when it named several."),
+        key("bus", Str, "The bus asked for."),
+        key("channel", Str, "The signal integrity channel asked for."),
+        key("eco", Str, "The ECO searched, by ID."),
+        key("for", Str, "The pad asked for, by its board reference."),
+        key("harness", Str, "The harness, or harness type, asked for."),
+        key("joint", Str, "The screw joint asked for."),
+        key("line", Str, "The BOM line asked for, by ID."),
+        key("member", Str, "The harness type's member asked for."),
+        key("name", Str, "The import asked for, by name."),
+        key("pour", Str, "The pour asked for."),
+        key("series", Str, "The component series searched."),
+        key("root", Str, "The project searched, by its folder."),
     ],
     InvalidDocument => [
         key("entity", Str, "The entity at fault."),
@@ -418,6 +465,11 @@ details! {
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
         key("block", Str, "The block whose file is at fault (ryueda: a block laid out or drawn)."),
+        key("import", Str, "The import mapping read."),
+        key("refusals", Arr, "The rows refused: `{row, column?, place?, message}` each."),
+        key("row", Num, "The row at fault (0 for the file as a whole)."),
+        key("column", Str, "The column at fault."),
+        key("place", Str, "The row's place in a tree file."),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -435,6 +487,7 @@ details! {
         key("axis", Any, "The axis given."),
         key("connector", Str, "The connector, as text."),
         key("rev", Str, "The revision of the part it is in."),
+        key("solids", Arr, "The solids founded there, to name instead."),
     ],
     DuplicateId => [
         key("id", Str, "The ID already taken."),
@@ -464,6 +517,9 @@ details! {
         key("moved", Any, "What was moved."),
         key("layer", Str, "The layer at fault."),
         alias("file", "path"),
+        key("key", Str, "The import model's key no block declares."),
+        key("kind", Str, "The kind of that key."),
+        key("code", Str, "The code another ryu tool gave that this build doesn't know."),
     ],
     DependencyFailed => [
         key("feature", Str, "The feature that couldn't be built."),
@@ -492,6 +548,7 @@ details! {
         key("role", Str, "The role at fault (`axis`)."),
         key("reference", Str, "The reference it extends to."),
         key("kernel", Str, "What ryukei said, as text."),
+        key("length", Num, "How far the reference is along the sweep, in metres: not past the sketch's plane."),
     ],
     DependencyProjectMismatch => [
         key("project", Str, "The project ID locked or expected."),
@@ -505,6 +562,7 @@ details! {
         key("value", Any, "The value given."),
         key("missing", Any, "What is missing."),
         key("parts", Arr, "The parts still setting it, when its declaration can't be removed."),
+        key("item", Str, "The item it is on."),
     ],
     ProfileInvalid => [
         key("entities", Arr, "The sketch entities at fault."),
@@ -535,6 +593,8 @@ details! {
         key("side", Str, "The side kept."),
         key("point", Str, "The point at fault."),
         key("annotation", Str, "The annotation that would change nothing."),
+        key("seed", Str, "The pattern seed that applied nothing."),
+        key("instance", Any, "The pattern instance whose axis misses."),
     ],
     FeatureNoEffect => [
         key("part", Str, "The part."),
@@ -565,6 +625,8 @@ details! {
     ],
     ItemNotFound => [
         key("item", Str, "The item ID or part number asked for."),
+        key("cause", Str, "What the search for it as a document said."),
+        key("document_path", Str, "The document file looked for too."),
     ],
     ItemClassUnknown => [
         key("item", Str, "The item whose class it is."),
@@ -572,10 +634,15 @@ details! {
     PartNumberUnschemed => [
         key("item", Str, "The item whose number matches no scheme."),
         key("value", Str, "The number."),
+        key("document", Str, "The document whose number matches no scheme."),
+        key("eco", Str, "The ECO whose number matches no scheme."),
+        key("kind", Str, "What is numbered: `document` or `eco` (absent for an item)."),
+        key("schemes", Arr, "The names of the schemes of its kind."),
     ],
     PartNumberDuplicateElsewhere => [
         key("item", Str, "The item whose number is taken elsewhere."),
         key("value", Str, "The number."),
+        key("elsewhere", Obj, "Who has the number: `{catalogue, item, path}`."),
     ],
     ItemLinkDuplicate => [
         key("item", Str, "The item whose link it is."),
@@ -590,6 +657,8 @@ details! {
         key("searched", Arr, "The folders searched for the project."),
         key("folder", Str, "The folder that holds the project."),
         key("exe", Str, "The program that couldn't be run."),
+        key("cause", Obj, "The reader's error: its code, message and details."),
+        key("ryueda", Obj, "ryueda's error, as it gave it."),
     ],
     ItemNumberMismatch => [
         key("item", Str, "The item whose number it is."),
@@ -1452,6 +1521,7 @@ details! {
     ],
     FindingNotFound => [
         key("finding", Str, "The finding asked for."),
+        key("import", Str, "The import asked for."),
     ],
     FindingNotWaivable => [
         key("finding", Str, "The finding asked for."),
@@ -2021,6 +2091,7 @@ details! {
         key("net", Str, "The lane's net, when `board lanes` was refused (ryueda 24.B)."),
         key("part", Str, "Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B)."),
         key("band", Obj, "When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`)."),
+        key("joins", Str, "The item of its own net the fanout would join, by board reference."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -2549,6 +2620,11 @@ details! {
     ],
     DocumentBytesMissing => [
         key("document", Str, "The document at fault."),
+        key("blake3", Str, "The bytes' BLAKE3 hash."),
+        key("size", Num, "The bytes' size."),
+        key("storage", Str, "Where the record says they are stored (`service`)."),
+        key("missing", Arr, "The documents whose bytes nobody holds: `{id, number, blake3}` each."),
+        key("uploaded", Arr, "The BLAKE3 hashes uploaded all the same."),
     ],
     DocumentBytesChanged => [
         key("document", Str, "The document at fault."),
@@ -2566,6 +2642,8 @@ details! {
         key("document", Str, "The document at fault."),
         key("file", Str, "The file given."),
         key("size", Num, "The file's size, in bytes."),
+        key("blake3", Str, "The bytes' BLAKE3 hash."),
+        key("service", Obj, "The service's refusal: its code, message and details."),
     ],
     DocumentMissing => [
         key("item", Str, "The item whose record names the document."),
@@ -2580,6 +2658,7 @@ details! {
     DocumentInUse => [
         key("document", Str, "The document at fault."),
         key("items", Arr, "The items whose records name it."),
+        key("evidence_for", Arr, "The compliance declarations it is evidence for: `{item, number, regulation, aml?}` each."),
     ],
     DocumentReleased => [
         key("document", Str, "The document at fault."),
@@ -2795,6 +2874,9 @@ details! {
         key("item", Str, "The source item at fault, when one is."),
         key("files", Arr, "The source files concerned."),
         key("reason", Str, "What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint); `not_ipc2581` (an `.xml` file whose root isn't IPC-2581), `copper_count` (an IPC-2581 board of more than 32 copper layers)."),
+        key("count", Num, "The most ryueda imports of what `reason` names."),
+        key("name", Str, "The import asked for."),
+        key("value", Any, "The source's value ryueda doesn't know."),
     ],
     ImportDropped => [
         key("source", Str, "The source file, as the import names it."),
@@ -2865,6 +2947,9 @@ details! {
         key("stream", Str, "The stream inside a compound file (`Comp/Data`); empty for the file itself."),
         key("offset", Num, "Where in the stream, or the file, the fault is, in bytes."),
         key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`; an IPC-2581 file's `not_xml`, `not_ipc2581`, `too_large`, `missing`, `number`, `reference`."),
+        key("line", Num, "The line at fault, from 1."),
+        key("column", Num, "The column at fault."),
+        key("item", Str, "The source item at fault (a sheet symbol)."),
     ],
     ImportCodepageAssumed => [
         key("count", Num, "How many values held bytes outside ASCII."),
@@ -3326,6 +3411,9 @@ details! {
         key("max_depth", Num, "The most ryufield takes."),
         key("spent", Num, "The cells judged before the level that would pass the budget."),
         key("budget", Num, "The cells a field body's sampling may judge."),
+        key("names", Str, "The reused field whose expansion passes the limit."),
+        key("nodes", Num, "The nodes there would be with it expanded."),
+        key("max_nodes", Num, "The most nodes a field may hold."),
     ],
     ExportFieldUnsupported => [
         key("part", Str, "The part exported."),
@@ -3595,27 +3683,28 @@ pub fn problems(code: Code, details: &Value) -> Vec<Problem> {
             }];
         }
     };
-    let mut found = Vec::new();
-    for (k, v) in map {
-        match find(code, k) {
-            None => found.push(Problem {
-                key: k.clone(),
-                got: Kind::of(v),
-                declared: None,
-            }),
-            Some(key) => {
-                let want = kind(code, key);
-                if !want.admits(v) {
-                    found.push(Problem {
-                        key: k.clone(),
-                        got: Kind::of(v),
-                        declared: Some(want),
-                    });
-                }
+    map.iter()
+        .filter_map(|(k, v)| problem(code, k, v))
+        .collect()
+}
+
+/// How key `k` holding `v` breaks the declared `code`'s declaration.
+fn problem(code: Code, k: &str, v: &Value) -> Option<Problem> {
+    let declared = match find(code, k) {
+        None => None,
+        Some(key) => {
+            let want = kind(code, key);
+            if want.admits(v) {
+                return None;
             }
+            Some(want)
         }
-    }
-    found
+    };
+    Some(Problem {
+        key: k.to_owned(),
+        got: Kind::of(v),
+        declared,
+    })
 }
 
 /// Set to a file, the check appends what it finds there (one
@@ -3642,16 +3731,35 @@ pub fn check_raw(code: Code, details: &str) {
     check_value(code, &v);
 }
 
+/// Checks one key as [`super::Error::with`] adds it (#2848): a debug build
+/// panics where the error is made, so a test needn't bring it all the way
+/// to an answer. A release build does nothing.
+#[cfg_attr(debug_assertions, track_caller)]
+pub fn check_key(code: Code, key: &str, value: &Value) {
+    if !cfg!(debug_assertions) || keys(code).is_none() {
+        return;
+    }
+    if let Some(p) = problem(code, key, value) {
+        report(code, &[p]);
+    }
+}
+
+#[cfg_attr(debug_assertions, track_caller)]
 fn check_value(code: Code, details: &Value) {
     if !cfg!(debug_assertions) {
         return;
     }
     let found = problems(code, details);
-    if found.is_empty() {
-        return;
+    if !found.is_empty() {
+        report(code, &found);
     }
+}
+
+/// Records `found` under [`RECORD`], else panics naming each.
+#[cfg_attr(debug_assertions, track_caller)]
+fn report(code: Code, found: &[Problem]) {
     if let Some(file) = std::env::var_os(RECORD) {
-        record(std::path::Path::new(&file), code, &found);
+        record(std::path::Path::new(&file), code, found);
         return;
     }
     let list: Vec<String> = found.iter().map(ToString::to_string).collect();
@@ -3908,7 +4016,9 @@ mod tests {
         if !cfg!(debug_assertions) || std::env::var_os(RECORD).is_some() {
             return;
         }
-        let e = Error::new(Code::LabelNotFound, "x").with("colour", "red");
+        // Set whole, past `with`, which would refuse it first.
+        let mut e = Error::new(Code::LabelNotFound, "x");
+        e.details = json!({"colour": "red"});
         let panic = std::panic::catch_unwind(|| check(&e)).unwrap_err();
         let text = panic.downcast_ref::<String>().expect("a formatted panic");
         assert!(
@@ -3919,6 +4029,35 @@ mod tests {
         let raw = std::panic::catch_unwind(|| check_raw(Code::LabelNotFound, r#"{"label":1}"#));
         assert!(raw.is_err(), "a raw refusal is checked too");
     }
+
+    /// `with` checks each key as it is added (#2848), its value's kind too;
+    /// an undeclared code isn't read.
+    #[test]
+    fn with_checks_the_key_it_adds() {
+        if !cfg!(debug_assertions) || std::env::var_os(RECORD).is_some() {
+            return;
+        }
+        let add = |code: Code, key: &'static str, v: Value| {
+            std::panic::catch_unwind(move || Error::new(code, "x").with(key, v))
+                .map_err(|p| p.downcast_ref::<String>().expect("formatted").clone())
+        };
+        let text = add(Code::LabelNotFound, KEY, json!("red")).unwrap_err();
+        assert!(
+            text.contains("error `label_not_found`: `colour` (str) isn't declared"),
+            "{text}"
+        );
+        assert!(add(Code::LabelNotFound, "label", json!(1)).is_err());
+        assert!(add(Code::LabelNotFound, "label", json!("v1")).is_ok());
+        assert!(add(Code::LabelNotFound, "label", Value::Null).is_ok());
+        assert!(
+            Code::Conflict.keys().is_none(),
+            "pick another undeclared code"
+        );
+        assert!(add(Code::Conflict, KEY, json!("red")).is_ok());
+    }
+
+    /// A key no code declares.
+    const KEY: &str = "colour";
 
     #[test]
     fn the_record_switch_appends_one_line_a_problem() {

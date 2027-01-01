@@ -27,6 +27,11 @@ invalid_document exit 1 "Invalid document"
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
   block str The block whose file is at fault (ryueda: a block laid out or drawn).
+  import str The import mapping read.
+  refusals arr The rows refused: `{row, column?, place?, message}` each.
+  row num The row at fault (0 for the file as a whole).
+  column str The column at fault.
+  place str The row's place in a tree file.
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
@@ -145,6 +150,41 @@ invalid_param exit 1 "Invalid param"
   net str The net at fault (`board lanes`, ryueda 24.B).
   nets arr The two neighbouring lanes' nets that need more pitch (ryueda 24.B).
   at arr The corner a band can't turn, [x, y] nm (ryueda 24.B).
+  axis arr The axis given, [x, y, z].
+  comment str The review comment at fault, by ID.
+  document str The document at fault, by ID.
+  effectivity str The effectivity given.
+  entities arr The sketch entities at fault (a form's path), or the entity types accepted (`sketch edit`).
+  constraints arr The constraint types accepted (`sketch edit`).
+  frame str The measuring frame given.
+  harness str The harness name already taken.
+  import str The import mapping read.
+  item str The item at fault, by ID or as given.
+  joint str The screw joint at fault, by ID.
+  libraries arr The part libraries accepted, beside `catalogues`.
+  media_type str The media type given.
+  model str The 3D model's path in its library.
+  number str The part number given.
+  onto any What to measure onto, as given.
+  pick any The pick at fault, as given.
+  places arr The made parts the assembly places, to check one at a time.
+  precision num The decimals asked for.
+  scheme str The numbering scheme named.
+  spec any The saved measurement's spec, as written.
+  storage str The storage given.
+  with arr The conflicts settled together with `conflict`, by one choice.
+  copy any The pattern copy at fault: its index, or its two.
+  eco str The ECO at fault, as given.
+  issue str The change request given.
+  refold str The feature that already folds it back.
+  row str The BOM row at fault, by its key.
+  sheet str The workbook's sheet at fault (`bom` as XLSX).
+  sheets arr The sheets there are.
+  cell str The workbook's cell at fault.
+  char str The character a cell can't hold, as U+XXXX.
+  length num The cell's length, in characters.
+  max num The most characters a cell holds.
+  unplaced str What the mate names that couldn't be placed.
 
 duplicate_id exit 1 "Duplicate ID"
   id str The ID already taken.
@@ -244,6 +284,18 @@ not_found exit 1 "Not found"
   axis any The axis asked for.
   known arr The names there are, for one that matched nothing: a guide's topics.
   candidates arr The names it could mean, when it named several.
+  bus str The bus asked for.
+  channel str The signal integrity channel asked for.
+  eco str The ECO searched, by ID.
+  for str The pad asked for, by its board reference.
+  harness str The harness, or harness type, asked for.
+  joint str The screw joint asked for.
+  line str The BOM line asked for, by ID.
+  member str The harness type's member asked for.
+  name str The import asked for, by name.
+  pour str The pour asked for.
+  series str The component series searched.
+  root str The project searched, by its folder.
 
 rebuild_failed exit 1 "Rebuild failed"
   feature str The feature that failed.
@@ -268,6 +320,9 @@ internal exit 4 "Internal error"
   moved any What was moved.
   layer str The layer at fault.
   file str An older spelling of `path`, carried beside it.
+  key str The import model's key no block declares.
+  kind str The kind of that key.
+  code str The code another ryu tool gave that this build doesn't know.
 
 app_failed exit 4 "The app didn't open its window"
   path str The app that was started.
@@ -289,6 +344,7 @@ invalid_extent exit 1 "Invalid extent"
   role str The role at fault (`axis`).
   reference str The reference it extends to.
   kernel str What ryukei said, as text.
+  length num How far the reference is along the sweep, in metres: not past the sketch's plane.
 
 reference_wrong_kind exit 1 "Reference wrong kind"
   feature str The feature whose reference it is.
@@ -306,6 +362,7 @@ reference_wrong_kind exit 1 "Reference wrong kind"
   axis any The axis given.
   connector str The connector, as text.
   rev str The revision of the part it is in.
+  solids arr The solids founded there, to name instead.
 
 dependency_failed exit 1 "Dependency failed"
   feature str The feature that couldn't be built.
@@ -323,6 +380,7 @@ property_invalid exit 1 "Property invalid"
   value any The value given.
   missing any What is missing.
   parts arr The parts still setting it, when its declaration can't be removed.
+  item str The item it is on.
 
 operation_no_effect exit 1 "Operation no effect"
   part str The part of the feature that would change nothing.
@@ -333,6 +391,8 @@ operation_no_effect exit 1 "Operation no effect"
   side str The side kept.
   point str The point at fault.
   annotation str The annotation that would change nothing.
+  seed str The pattern seed that applied nothing.
+  instance any The pattern instance whose axis misses.
 
 feature_no_effect exit 1 "Feature no effect"
   part str The part.
@@ -460,6 +520,9 @@ import_unsupported exit 1 "Import unsupported"
   item str The source item at fault, when one is.
   files arr The source files concerned.
   reason str What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint); `not_ipc2581` (an `.xml` file whose root isn't IPC-2581), `copper_count` (an IPC-2581 board of more than 32 copper layers).
+  count num The most ryueda imports of what `reason` names.
+  name str The import asked for.
+  value any The source's value ryueda doesn't know.
 
 import_dropped exit 1 "Import dropped"
   source str The source file, as the import names it.
@@ -538,6 +601,9 @@ import_unreadable exit 1 "Import unreadable"
   stream str The stream inside a compound file (`Comp/Data`); empty for the file itself.
   offset num Where in the stream, or the file, the fault is, in bytes.
   reason str What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`; an IPC-2581 file's `not_xml`, `not_ipc2581`, `too_large`, `missing`, `number`, `reference`.
+  line num The line at fault, from 1.
+  column num The column at fault.
+  item str The source item at fault (a sheet symbol).
 
 import_codepage_assumed exit 1 "Import codepage assumed"
   count num How many values held bytes outside ASCII.
@@ -1591,6 +1657,7 @@ waiver_exceeded exit 1 "Waiver exceeded"
 
 finding_not_found exit 1 "Finding not found"
   finding str The finding asked for.
+  import str The import asked for.
 
 finding_not_waivable exit 1 "Finding not waivable"
   finding str The finding asked for.
@@ -1884,6 +1951,7 @@ route_blocked exit 1 "Route blocked"
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
   band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
+  joins str The item of its own net the fanout would join, by board reference.
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
@@ -2123,6 +2191,8 @@ drc_failed exit 1 "DRC failed"
 
 item_not_found exit 1 "Item not found"
   item str The item ID or part number asked for.
+  cause str What the search for it as a document said.
+  document_path str The document file looked for too.
 
 item_class_unknown exit 1 "Item class unknown"
   item str The item whose class it is.
@@ -2130,10 +2200,15 @@ item_class_unknown exit 1 "Item class unknown"
 part_number_unschemed exit 1 "Part number unschemed"
   item str The item whose number matches no scheme.
   value str The number.
+  document str The document whose number matches no scheme.
+  eco str The ECO whose number matches no scheme.
+  kind str What is numbered: `document` or `eco` (absent for an item).
+  schemes arr The names of the schemes of its kind.
 
 part_number_duplicate_elsewhere exit 1 "Part number duplicate elsewhere"
   item str The item whose number is taken elsewhere.
   value str The number.
+  elsewhere obj Who has the number: `{catalogue, item, path}`.
 
 item_link_duplicate exit 1 "Item link duplicate"
   item str The item whose link it is.
@@ -2148,6 +2223,8 @@ item_link_unresolved exit 1 "Item link unresolved"
   searched arr The folders searched for the project.
   folder str The folder that holds the project.
   exe str The program that couldn't be run.
+  cause obj The reader's error: its code, message and details.
+  ryueda obj ryueda's error, as it gave it.
 
 item_number_mismatch exit 1 "Item number mismatch"
   item str The item whose number it is.
@@ -2350,6 +2427,11 @@ document_not_found exit 1 "Document not found"
 
 document_bytes_missing exit 1 "Document bytes missing"
   document str The document at fault.
+  blake3 str The bytes' BLAKE3 hash.
+  size num The bytes' size.
+  storage str Where the record says they are stored (`service`).
+  missing arr The documents whose bytes nobody holds: `{id, number, blake3}` each.
+  uploaded arr The BLAKE3 hashes uploaded all the same.
 
 document_bytes_changed exit 1 "Document bytes changed"
   document str The document at fault.
@@ -2367,6 +2449,8 @@ document_too_large exit 1 "Document too large"
   document str The document at fault.
   file str The file given.
   size num The file's size, in bytes.
+  blake3 str The bytes' BLAKE3 hash.
+  service obj The service's refusal: its code, message and details.
 
 document_missing exit 1 "Document missing"
   item str The item whose record names the document.
@@ -2381,6 +2465,7 @@ document_unresolved exit 1 "Document unresolved"
 document_in_use exit 1 "Document in use"
   document str The document at fault.
   items arr The items whose records name it.
+  evidence_for arr The compliance declarations it is evidence for: `{item, number, regulation, aml?}` each.
 
 document_released exit 1 "Document released"
   document str The document at fault.
@@ -2979,6 +3064,9 @@ field_too_large exit 1 "Field too large"
   max_depth num The most ryufield takes.
   spent num The cells judged before the level that would pass the budget.
   budget num The cells a field body's sampling may judge.
+  names str The reused field whose expansion passes the limit.
+  nodes num The nodes there would be with it expanded.
+  max_nodes num The most nodes a field may hold.
 
 export_field_unsupported exit 1 "Export field unsupported"
   part str The part exported.

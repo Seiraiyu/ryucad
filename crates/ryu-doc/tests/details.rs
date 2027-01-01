@@ -69,3 +69,187 @@ fn the_undeclared_list_only_shrinks() {
         listed.len()
     );
 }
+
+/// Where the bracket opening at `open` closes, strings, characters and
+/// comments skipped.
+fn close(s: &[u8], open: usize) -> usize {
+    let (mut i, mut depth) = (open, 0usize);
+    while i < s.len() {
+        match s[i] {
+            b'"' => {
+                // `r"…"` and `r#"…"#` end at a quote with as many hashes.
+                let hashes = s[..i].iter().rev().take_while(|c| **c == b'#').count();
+                let raw = i > hashes && s[i - hashes - 1] == b'r';
+                i += 1;
+                while i < s.len() {
+                    if !raw && s[i] == b'\\' {
+                        i += 1;
+                    } else if s[i] == b'"'
+                        && (!raw || s[i + 1..].iter().take(hashes).all(|c| *c == b'#'))
+                    {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'/' if s.get(i + 1) == Some(&b'/') => {
+                while i < s.len() && s[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                // A character, not a lifetime: `'x'`, `'\n'`, `'é'`.
+                let rest = &s[i + 1..];
+                let end = if rest.first() == Some(&b'\\') {
+                    rest.iter().skip(2).position(|c| *c == b'\'').map(|n| n + 2)
+                } else {
+                    let n = std::str::from_utf8(&rest[..rest.len().min(4)])
+                        .or_else(|e| std::str::from_utf8(&rest[..e.valid_up_to()]))
+                        .ok()
+                        .and_then(|t| t.chars().next())
+                        .map_or(1, char::len_utf8);
+                    (rest.get(n) == Some(&b'\'')).then_some(n)
+                };
+                i += end.map_or(0, |n| n + 1);
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    panic!("a bracket never closes");
+}
+
+/// Past white space and line comments.
+fn skip(s: &[u8], mut i: usize) -> usize {
+    loop {
+        while s.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        if !s[i..].starts_with(b"//") {
+            return i;
+        }
+        while i < s.len() && s[i] != b'\n' {
+            i += 1;
+        }
+    }
+}
+
+/// Each `Error::new(Code::…, …)` in `text` with the literal keys its own
+/// chain of `.with("…", …)` adds: the line, the codes its first argument
+/// names and the keys.
+fn sent(text: &str) -> Vec<(usize, Vec<String>, Vec<String>)> {
+    const NEW: &str = "Error::new(";
+    let s = text.as_bytes();
+    let word = |t: &str| -> String {
+        t.chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices(NEW) {
+        let open = at + NEW.len() - 1;
+        let first = text[open + 1..].split(',').next().unwrap_or_default();
+        let codes: Vec<String> = first.split("Code::").skip(1).map(word).collect();
+        if codes.is_empty() {
+            continue;
+        }
+        let mut keys = Vec::new();
+        let mut i = skip(s, close(s, open) + 1);
+        while s[i..].starts_with(b".with(") {
+            let open = i + ".with".len();
+            let k = skip(s, open + 1);
+            if s[k] == b'"' {
+                keys.push(word(&text[k + 1..]));
+            }
+            i = skip(s, close(s, open) + 1);
+        }
+        out.push((text[..at].matches('\n').count() + 1, codes, keys));
+    }
+    out
+}
+
+#[test]
+fn the_scan_reads_a_chain() {
+    let text = r##"
+        // one
+        Error::new(Code::NotFound, format!("a ) {x:?} \" ("))
+            // why
+            .with("part", f(')', "b)", 'é'))
+            .with(
+                "near",
+                r#"a " ) "#,
+            )
+            .with(key, 1)
+            .with("step", x::<'static>()),
+        ryu_doc::Error::new(if a { Code::Io } else { Code::Usage }, "m").with("path", p);
+        Error::new(code, "m").with("unread", 1);
+    "##;
+    let codes = |c: &[&str]| c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        sent(text),
+        [
+            (3, codes(&["NotFound"]), codes(&["part", "near", "step"])),
+            (12, codes(&["Io", "Usage"]), codes(&["path"])),
+        ]
+    );
+}
+
+/// Every key an error is made with in the sources is one its code declares
+/// (#2848): a test may never raise that error, and a debug build panics on
+/// it. This reads `Error::new(Code::…).with("…", …)` chains; a code or key
+/// held in a variable, or a key added later, is checked by `Error::with`
+/// as a test makes the error.
+#[test]
+fn every_key_the_sources_send_is_declared() {
+    use ryu_doc::error::Code;
+    let of: std::collections::HashMap<String, Code> =
+        Code::ALL.iter().map(|c| (format!("{c:?}"), *c)).collect();
+    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(&crates)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("src"))
+        .filter(|p| p.is_dir())
+        .collect();
+    let (mut read, mut bad) = (0, Vec::new());
+    while let Some(folder) = folders.pop() {
+        for e in std::fs::read_dir(&folder).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|x| x != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (line, codes, keys) in sent(&text) {
+                read += keys.len();
+                for c in codes.iter().filter_map(|c| of.get(c)) {
+                    for k in &keys {
+                        if c.keys().is_some() && details::find(*c, k).is_none() {
+                            let file = path.strip_prefix(&crates).unwrap().display();
+                            bad.push(format!("{} `{k}` at {file}:{line}", details::name(*c)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    bad.sort();
+    assert!(
+        bad.is_empty(),
+        "declare each in crates/ryu-doc/src/error/details.rs, or fix the call:\n{}",
+        bad.join("\n")
+    );
+    assert!(
+        read > 2000,
+        "only {read} keys read: the scan has gone blind"
+    );
+}
