@@ -4,6 +4,7 @@
 //! the comment a person is writing. No egui here: the tile and the
 //! canvases draw what this holds.
 
+use ryu_app::panel::table::Counted;
 use serde_json::{Value, json};
 
 /// A comment's type.
@@ -320,7 +321,7 @@ fn boxed(a: [i64; 2], b: [i64; 2]) -> [[i64; 2]; 2] {
 /// What the window holds of comments.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Comments {
-    pub list: Vec<Comment>,
+    pub list: Counted<Vec<Comment>>,
     pub open: u64,
     pub filter: Filter,
     /// The comment chosen in the tile: its pins are ringed.

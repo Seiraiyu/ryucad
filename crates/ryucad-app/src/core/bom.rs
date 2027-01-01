@@ -68,11 +68,29 @@ pub struct ItemEdit {
     pub part: String,
     pub was: Option<u64>,
     pub text: String,
+    /// The assembly whose BOM it was typed in: another's hasn't its line.
+    pub root: Option<String>,
 }
 
 impl ItemEdit {
     fn same_line(&self, other: &ItemEdit) -> bool {
         (&self.parent, &self.part) == (&other.parent, &other.part)
+    }
+
+    /// Whether something else than its number is typed.
+    pub fn dirty(&self) -> bool {
+        self.text.trim() != self.was.map(|n| n.to_string()).unwrap_or_default()
+    }
+
+    /// Its number is `now` since someone changed it.
+    fn overtaken(&self, now: Option<u64>) -> String {
+        let now = now.map_or("none".to_owned(), |n| n.to_string());
+        format!(
+            "Someone changed {}'s item numbers while you edited: {} is now {now} (you typed {})",
+            self.parent,
+            self.part,
+            self.text.trim()
+        )
     }
 }
 
@@ -113,11 +131,13 @@ pub struct BomTab {
     pub root: Option<String>,
     /// The CSV's columns, as the answer names them.
     pub columns: Vec<String>,
+    /// The assembly itself, first in the indented BOM: its level is 0 and
+    /// its occurrences are everything it places.
+    pub top: Option<Line>,
     /// The indented BOM's lines, then (when `flat`) the flat BOM's.
     pub tree: Vec<Line>,
     pub flat_lines: Vec<Line>,
-    /// Findings about the BOM, for people (`warning bom_item_missing: …`).
-    pub findings: Vec<String>,
+    pub findings: Vec<Finding>,
     /// The roots there are to choose from, when the window shows several
     /// parts and the project has no one root assembly.
     pub roots: Vec<String>,
@@ -129,6 +149,8 @@ pub struct BomTab {
     /// The item number being typed, and whether its `bom.renumber` is on
     /// its way.
     pub editing: Option<ItemEdit>,
+    /// The others typed before it and not set.
+    pub typed: Vec<ItemEdit>,
     pub saving: bool,
     /// A renumbering that conflicted, until the BOM is read again; then
     /// what changed, for people.
@@ -244,14 +266,20 @@ fn children<'a>(diff: &'a Value, part: &str, rev: &str) -> Option<&'a Value> {
         .map(|t| &t["children"])
 }
 
-/// A finding as people read it.
-pub fn finding(f: &Value) -> String {
-    format!(
-        "{} {}: {}",
-        text(&f["severity"]),
-        text(&f["code"]),
-        text(&f["message"])
-    )
+/// A finding about the BOM: the part it is about, and what it says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub part: String,
+    pub error: bool,
+    pub message: String,
+}
+
+fn finding(f: &Value) -> Finding {
+    Finding {
+        part: line_part(f),
+        error: f["severity"] == "error",
+        message: text(&f["message"]),
+    }
 }
 
 impl BomTab {
@@ -277,12 +305,16 @@ impl BomTab {
             .collect();
         if let Some(t) = v.get("tree") {
             self.tree = self.lines(t);
+            self.top = Some(self.top(t));
         }
         if let Some(f) = v.get("flat") {
             self.flat_lines = self.flat(f);
         }
         self.mark();
         v.get("tree")?;
+        if self.conflict.is_none() && !self.saving {
+            self.moved();
+        }
         if let Some(c) = self.conflict.take() {
             let line = self
                 .tree
@@ -294,36 +326,106 @@ impl BomTab {
             }
             self.saving = false;
             self.again = None;
-            // What is typed stays, to set over it on purpose.
-            if self.editing.as_ref().is_some_and(|e| e.same_line(&c)) {
-                match line {
-                    Some(_) => self.editing.as_mut().expect("there").was = now,
-                    None => self.editing = None,
-                }
+            if line.is_none() && c.root != self.root {
+                self.edit_error = Some(format!(
+                    "{}'s item number in {} wasn't set: another assembly was shown first",
+                    c.part, c.parent
+                ));
+                return None;
             }
-            let now = now.map_or("none".to_owned(), |n| n.to_string());
-            self.changed = Some(format!(
-                "Someone changed {}'s item numbers while you edited: {} is now {now} (you typed {})",
-                c.parent,
-                c.part,
-                c.text.trim()
-            ));
+            // What is typed stays, to set over it on purpose.
+            if line.is_none() {
+                self.drop_edit(&c);
+            } else if let Some(e) = self.edit_of(&c) {
+                e.was = now;
+            }
+            self.changed = Some(c.overtaken(now));
         }
         None
+    }
+
+    /// What is typed over a number that is another now is typed over that
+    /// one, and says so; what is typed over no line is gone, but not
+    /// while another assembly is shown.
+    fn moved(&mut self) {
+        let mut edits: Vec<ItemEdit> = std::mem::take(&mut self.typed);
+        edits.extend(self.editing.take());
+        for mut e in edits {
+            let line = (self.tree.iter())
+                .find(|l| l.part == e.part && BomTab::editable(l) == Some(e.parent.as_str()));
+            let Some(now) = line.map(|l| l.item) else {
+                if e.root != self.root && e.dirty() {
+                    self.typed.push(e);
+                }
+                continue;
+            };
+            if now != e.was && e.dirty() && item_number(&e.text).ok() != now {
+                self.changed = Some(e.overtaken(now));
+            }
+            e.was = now;
+            self.typed.extend(self.editing.replace(e));
+        }
+    }
+
+    /// What is typed for the line `of` is of.
+    fn edit_of(&mut self, of: &ItemEdit) -> Option<&mut ItemEdit> {
+        (self.editing.iter_mut().chain(self.typed.iter_mut())).find(|e| e.same_line(of))
+    }
+
+    fn drop_edit(&mut self, of: &ItemEdit) {
+        self.typed.retain(|e| !e.same_line(of));
+        if self.editing.as_ref().is_some_and(|e| e.same_line(of)) {
+            self.editing = None;
+        }
+    }
+
+    /// What is typed for `line`, if anything is.
+    pub fn typed_for(&self, line: &Line) -> Option<&ItemEdit> {
+        let parent = BomTab::editable(line)?;
+        (self.editing.iter().chain(&self.typed)).find(|e| e.part == line.part && e.parent == parent)
+    }
+
+    /// `text` is typed for `line`: its number itself puts it back.
+    pub fn type_item(&mut self, line: &Line, text: String) {
+        self.edit(line);
+        if let Some(e) = &mut self.editing {
+            e.text = text;
+            if !e.dirty() {
+                self.editing = None;
+            }
+        }
+    }
+
+    /// `line`'s number is put back.
+    pub fn put_back(&mut self, line: &Line) {
+        self.edit(line);
+        self.editing = None;
     }
 
     /// `sent` is set: its number isn't being typed any more, unless
     /// something else was typed since.
     pub fn set(&mut self, sent: &ItemEdit) {
-        let Some(e) = self.editing.as_mut().filter(|e| e.same_line(sent)) else {
+        // The lines say so before the BOM is read again.
+        let n = item_number(&sent.text).ok();
+        let at = self.columns.iter().position(|c| c == "item");
+        for l in &mut self.tree {
+            if l.part == sent.part && BomTab::editable(l) == Some(sent.parent.as_str()) {
+                l.item = n;
+                if let Some(c) = at.and_then(|i| l.cells.get_mut(i)) {
+                    *c = sent.text.trim().to_owned();
+                }
+            }
+        }
+        self.rev += 1;
+        let Some(e) = self.edit_of(sent) else {
             return;
         };
         // Opened again since and not typed in: it was sent before that.
         let untyped = item_number(&e.text).ok() == e.was;
         if untyped || e.text.trim() == sent.text.trim() {
-            self.editing = None;
+            self.drop_edit(sent);
         } else {
-            e.was = item_number(&sent.text).ok();
+            e.was = n;
         }
     }
 
@@ -337,19 +439,28 @@ impl BomTab {
         }
     }
 
-    /// Starts typing a line's item number.
+    /// Starts typing a line's item number, or goes on with what was typed
+    /// for it; what is typed for another line is kept.
     pub fn edit(&mut self, line: &Line) {
         let Some(parent) = BomTab::editable(line) else {
             return;
         };
         self.edit_error = None;
         self.changed = None;
-        self.editing = Some(ItemEdit {
+        if self.is_editing(line) {
+            return;
+        }
+        let new = ItemEdit {
             parent: parent.to_owned(),
             part: line.part.clone(),
             was: line.item,
             text: line.item.map(|n| n.to_string()).unwrap_or_default(),
-        });
+            root: self.root.clone(),
+        };
+        let at = self.typed.iter().position(|e| e.same_line(&new));
+        let next = at.map_or(new, |i| self.typed.remove(i));
+        let last = self.editing.replace(next);
+        self.typed.extend(last.filter(ItemEdit::dirty));
     }
 
     /// Whether `line`'s item number is the one being typed.
@@ -374,6 +485,7 @@ impl BomTab {
             .flatten()
             .filter_map(|r| r.as_str().map(str::to_owned))
             .collect();
+        self.top = None;
         self.tree.clear();
         self.flat_lines.clear();
         self.root = None;
@@ -398,6 +510,27 @@ impl BomTab {
         let at = vec![name.clone()];
         self.walk(root, &at, "", 1, &mut out);
         out
+    }
+
+    /// The line of the assembly itself.
+    fn top(&self, root: &Value) -> Line {
+        Line {
+            depth: 0,
+            part: line_part(root),
+            rev: rev_text(&root["rev"]),
+            parent: None,
+            item: None,
+            cells: (self.columns.iter())
+                .map(|c| cell(root, c, "0", ""))
+                .collect(),
+            problem: problem(root),
+            bought: false,
+            occurrences: (self.tree.iter())
+                .filter(|l| l.depth == 1)
+                .flat_map(|l| l.occurrences.iter().cloned())
+                .collect(),
+            mark: None,
+        }
     }
 
     fn walk(&self, parent: &Value, at: &[String], level: &str, depth: usize, out: &mut Vec<Line>) {
@@ -502,12 +635,12 @@ impl BomTab {
         self.mark();
     }
 
-    /// The compare's counts, for people: `1 added, 0 removed, 2 changed`.
+    /// The compare's counts, for people: `1 new, 2 changed, 0 removed`.
     pub fn summary(&self) -> Option<String> {
         let s = &self.diff.as_ref()?["summary"];
         Some(format!(
-            "{} added, {} removed, {} changed",
-            s["added"], s["removed"], s["changed"]
+            "{} new, {} changed, {} removed",
+            s["added"], s["changed"], s["removed"]
         ))
     }
 
@@ -793,7 +926,11 @@ pub(crate) mod tests {
         assert_eq!(t.tree[3].problem.as_deref(), Some("no part gone"));
         assert_eq!(
             t.findings,
-            ["warning bom_item_missing: kit gives tube no item number"]
+            [Finding {
+                part: String::new(),
+                error: false,
+                message: "kit gives tube no item number".into()
+            }]
         );
         assert!(t.reads("asm") && t.reads("tube") && !t.reads("bolt"));
     }
@@ -839,6 +976,97 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn numbers_typed_in_several_lines_are_all_kept_until_set() {
+        let mut t = tab();
+        let (p, kit) = (t.tree[0].clone(), t.tree[1].clone());
+        t.type_item(&p, "5".into());
+        t.type_item(&kit, "6".into());
+        assert_eq!(t.typed_for(&p).unwrap().text, "5");
+        assert_eq!(t.typed_for(&kit).unwrap().text, "6");
+        // Its own number typed again is nothing typed.
+        t.type_item(&kit, "2".into());
+        assert_eq!(t.typed_for(&kit), None);
+        // Set, the line says so at once; what is typed since stays.
+        let sent = t.typed_for(&p).unwrap().clone();
+        t.type_item(&kit, "7".into());
+        t.set(&sent);
+        assert_eq!((t.tree[0].item, &*t.tree[0].cells[1]), (Some(5), "5"));
+        assert_eq!(t.typed_for(&p), None);
+        assert_eq!(t.typed_for(&kit).unwrap().text, "7");
+        t.put_back(&kit);
+        assert_eq!((t.typed_for(&kit), &t.editing), (None, &None));
+    }
+
+    /// An agent sets a number while another is typed over it: what is
+    /// typed stays, over the new one, and the tab says so.
+    #[test]
+    fn a_number_changed_under_what_is_typed_is_said() {
+        let mut t = tab();
+        let (p, kit) = (t.tree[0].clone(), t.tree[1].clone());
+        t.type_item(&p, "5".into());
+        t.type_item(&kit, "6".into());
+        t.take(&answer());
+        assert_eq!(t.changed, None);
+        let mut v = answer();
+        v["tree"]["children"][0]["item"] = json!(3);
+        t.take(&v);
+        let said = t.changed.clone().expect("said");
+        assert!(said.contains("p is now 3 (you typed 5)"), "{said}");
+        let e = t.typed_for(&t.tree[0].clone()).unwrap().clone();
+        assert_eq!((e.was, &*e.text), (Some(3), "5"));
+        assert_eq!(t.typed_for(&kit).unwrap().text, "6");
+        // Its line gone, so is what was typed for it.
+        v["tree"]["children"] = json!([]);
+        t.take(&v);
+        assert!(t.editing.is_none() && t.typed.is_empty());
+    }
+
+    /// Another assembly shown for a while takes nothing typed away: its
+    /// BOM hasn't the line, which isn't the line gone.
+    #[test]
+    fn what_is_typed_waits_while_another_assembly_is_shown() {
+        let mut t = tab();
+        let (p, kit) = (t.tree[0].clone(), t.tree[1].clone());
+        t.type_item(&p, "5".into());
+        t.type_item(&kit, "6".into());
+        let mut other = answer();
+        other["root"] = json!("other");
+        other["tree"]["part"] = json!("other");
+        other["tree"]["children"] = json!([]);
+        t.take(&other);
+        assert_eq!(t.changed, None);
+        // Read again meanwhile, and shown again.
+        t.take(&other);
+        t.take(&answer());
+        assert_eq!(t.typed_for(&p).map(|e| &*e.text), Some("5"));
+        assert_eq!(t.typed_for(&kit).map(|e| &*e.text), Some("6"));
+        // One refused meanwhile isn't set, and says that, not that
+        // someone changed it.
+        t.conflict = t.typed_for(&p).cloned();
+        t.saving = true;
+        t.take(&other);
+        assert_eq!((t.saving, &t.changed), (false, &None));
+        let said = t.edit_error.clone().expect("said");
+        assert!(said.contains("another assembly"), "{said}");
+        t.take(&answer());
+        assert_eq!(t.typed_for(&p).map(|e| &*e.text), Some("5"));
+        // Its line gone from its own assembly, so is what was typed.
+        let mut v = answer();
+        v["tree"]["children"] = json!([]);
+        t.take(&v);
+        assert!(t.editing.is_none() && t.typed.is_empty());
+    }
+
+    #[test]
+    fn the_assembly_itself_is_first_and_places_everything() {
+        let t = tab();
+        let top = t.top.as_ref().unwrap();
+        assert_eq!((&*top.part, &*top.cells[0], top.depth), ("asm", "0", 0));
+        assert_eq!(top.occurrences, ["asm/p1", "asm/p2", "asm/k"]);
+        assert_eq!(BomTab::editable(top), None);
+    }
+
+    #[test]
     fn a_conflict_says_what_changed_once_read_again() {
         let mut t = tab();
         t.conflict = Some(ItemEdit {
@@ -846,6 +1074,7 @@ pub(crate) mod tests {
             part: "p".into(),
             was: Some(1),
             text: "5".into(),
+            root: t.root.clone(),
         });
         let mut v = answer();
         v["tree"]["children"][0]["item"] = json!(3);
@@ -941,10 +1170,7 @@ pub(crate) mod tests {
         );
         let washer = t.tree.last().unwrap();
         assert_eq!((washer.depth, &washer.cells[1]), (1, &"4".to_owned()));
-        assert_eq!(
-            t.summary().as_deref(),
-            Some("0 added, 1 removed, 2 changed")
-        );
+        assert_eq!(t.summary().as_deref(), Some("0 new, 2 changed, 1 removed"));
         // Read again, the marks stay; the compare ended, they go.
         t.take(&answer());
         assert_eq!(t.tree.len(), 5);

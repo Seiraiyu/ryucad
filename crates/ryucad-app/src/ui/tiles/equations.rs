@@ -145,7 +145,11 @@ fn table(
     let whole: BTreeMap<usize, String> = (typed.keys())
         .map(|k| (*k, e.rows[shown[*k]].place.whole()))
         .collect();
-    let icons = |k: usize, _: usize| (!saving && whole.contains_key(&k)).then_some(Icon::CHECK);
+    let acts = |k: usize, _: usize| {
+        (!saving && whole.contains_key(&k))
+            .then_some(Icon::CHECK)
+            .into()
+    };
     let tip = match note {
         "" => "Writes only this row".to_owned(),
         n => format!("Writes only this row\n{n}"),
@@ -170,7 +174,7 @@ fn table(
         .marks(1)
         .typed(&|k| typed.get(&k).cloned().unwrap_or_default())
         .actions(if edit { &actions } else { &[] })
-        .icons(&icons)
+        .acts(&acts)
         .fields(&mut fields)
         .show(ui, kept);
     let words: Vec<(Tone, String)> = (typed.iter())

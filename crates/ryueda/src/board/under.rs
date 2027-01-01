@@ -389,6 +389,30 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
     out
 }
 
+/// The courtyards within `reach` of `at`, but the part `own`'s, on the outer
+/// layers of `span` (ryueda 16.K): what a fanout's via keeps from under,
+/// whether `under_parts` would find it there or its net is the part's too.
+pub(crate) fn courts_beside(
+    s: &BoardShapes,
+    own: &str,
+    span: &[usize],
+    at: Point,
+    reach: i64,
+) -> Vec<Body> {
+    (s.courtyards.iter())
+        .filter(|c| c.occurrence != own && span.contains(&if c.bottom { s.n() - 1 } else { 0 }))
+        .filter(|c| {
+            c.shape.bounds().is_some_and(|b| {
+                b.min.x <= at.x + reach
+                    && at.x - reach <= b.max.x
+                    && b.min.y <= at.y + reach
+                    && at.y - reach <= b.max.y
+            })
+        })
+        .map(|c| Body::of_shape(&c.shape, &BodyOptions::default()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

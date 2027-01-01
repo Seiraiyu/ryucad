@@ -186,6 +186,16 @@ pub fn reading(field_mdeg: i64, part_mdeg: i64, bottom: bool) -> i64 {
     t.rem_euclid(360_000)
 }
 
+/// The turn a part's text is drawn with, in its footprint's frame: its own,
+/// and half a turn more where its layer keeps it upright (#2415).
+fn drawn_turn(layer: &str, own_mdeg: i64, mirrored: bool, place: &Place) -> i64 {
+    let bottom = place.mirror;
+    let read = reading(own_mdeg, i64::from(place.rot.get()), bottom);
+    // A text drawn backwards is read from the other side.
+    let read = if mirrored { -read } else { read };
+    own_mdeg + text::upright(layer, read)
+}
+
 /// A room as drawn (ryueda 16.E).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomInfo {
@@ -251,6 +261,17 @@ impl CopperGraphicInfo {
         match &self.of {
             GraphicOf::Part { occurrence, .. } => Some(occurrence),
             GraphicOf::Drawing(_) => None,
+        }
+    }
+
+    /// What the rules know it by, as DRC's `subject_of` does (#2707): its
+    /// part's reference, whose rooms are its own, or its drawing's.
+    pub fn owner(&self) -> &str {
+        match &self.of {
+            GraphicOf::Part { .. } => {
+                (self.reference.split_once('#')).map_or(&*self.reference, |(part, _)| part)
+            }
+            GraphicOf::Drawing(_) => &self.reference,
         }
     }
 }
@@ -762,6 +783,18 @@ impl BoardShapes {
 }
 
 impl PadInfo {
+    /// What a rule's query knows it as (#2707's review): a through pad is
+    /// one with copper on inner layers or on both sides, as the query's
+    /// words say, whatever its drill is. The fill and DRC both ask here,
+    /// so a plated board hole's ring is one to each.
+    pub fn kind(&self) -> crate::query::Kind {
+        if self.inner || (self.top && self.bottom) {
+            crate::query::Kind::ThPad
+        } else {
+            crate::query::Kind::SmdPad
+        }
+    }
+
     /// Whether the pad has copper on layer `l` of `n` (after unused
     /// copper was left out).
     pub fn on(&self, l: usize, _n: usize) -> bool {
@@ -1104,7 +1137,7 @@ fn one(
     preset: &preset::Preset,
     n: usize,
     fields: &super::file::PartFields,
-    open: Option<&super::rules::Rules>,
+    open: Option<&Openings>,
 ) -> One {
     let mut out = One::default();
     let edges = super::cut::edge_graphics(f);
@@ -1207,6 +1240,7 @@ fn one(
         } else {
             crate::query::Kind::SmdPad
         };
+        let rooms = open.and_then(|r| r.rooms(&placed, super::room::pad_sides(bottom)));
         for (i, side) in ["top", "bottom"].into_iter().enumerate() {
             // `i` is the footprint's side; the mask's index the board's.
             let on_board = if flipped { 1 - i } else { i };
@@ -1223,6 +1257,7 @@ fn one(
                 });
                 s.part = o.refdes.as_deref();
                 s.footprint = o.footprint_ref.as_deref();
+                in_rooms(&mut s, rooms.as_ref());
                 s
             });
             let ruled = open.zip(subject.as_ref());
@@ -1332,6 +1367,7 @@ fn one(
                 hidden,
                 mirrored,
                 justify: _,
+                outline: _,
             } => {
                 if *hidden {
                     continue;
@@ -1341,7 +1377,7 @@ fn one(
                 match text::centred(
                     &text::substitute(t, &refdes, &value),
                     *at,
-                    *rotation_mdeg,
+                    drawn_turn(&g.layer, *rotation_mdeg, mirrored.unwrap_or(false), &place),
                     *size_nm,
                     *thickness_nm,
                     mirrored.unwrap_or(false),
@@ -1400,7 +1436,12 @@ fn one(
         if let Ok(s) = text::centred(
             string,
             fl.at,
-            fl.rotation_mdeg,
+            drawn_turn(
+                &fl.layer,
+                fl.rotation_mdeg,
+                fl.mirrored.unwrap_or(false),
+                &place,
+            ),
             fl.size_nm,
             fl.thickness_nm,
             fl.mirrored.unwrap_or(false),
@@ -1532,7 +1573,7 @@ pub(crate) fn part(
 }
 
 /// A shape moved by `d`: exact, as a placement adds its offset last.
-fn moved_shape(s: &Shape, d: Point) -> Shape {
+pub(crate) fn moved_shape(s: &Shape, d: Point) -> Shape {
     s.placed(&Place::at(d), Polarity::Positive)
 }
 
@@ -1579,8 +1620,18 @@ impl DesignatorInfo {
     }
 }
 
-/// [`part`] and its designator as drawn, if it shows one on silk (ryueda
-/// 26.B, #1813: the legaliser judges a candidate's own designator).
+/// [`part`] as drawn, its designator with it.
+pub(crate) struct PartDrawn {
+    pub pads: Vec<PadInfo>,
+    pub courtyard: Option<CourtyardInfo>,
+    /// Its designator, if it shows one on silk (ryueda 26.B, #1813: the
+    /// legaliser judges a candidate's own designator).
+    pub designator: Option<DesignatorInfo>,
+    /// The rest of its silk on the designator's layer (#2753).
+    pub silk: Vec<Shape>,
+}
+
+/// [`part`] and its designator as drawn, with the silk it is held to.
 pub(crate) fn part_drawn(
     board: &str,
     o: &Occ,
@@ -1589,13 +1640,20 @@ pub(crate) fn part_drawn(
     preset: &preset::Preset,
     n: usize,
     fields: &super::file::PartFields,
-) -> (Vec<PadInfo>, Option<CourtyardInfo>, Option<DesignatorInfo>) {
+) -> PartDrawn {
     let one = one(board, o, f, place, preset, n, fields, None);
-    (
-        one.pads,
-        one.courtyards.into_iter().next(),
-        one.designators.into_iter().next(),
-    )
+    let designator = one.designators.into_iter().next();
+    let silk = designator.iter().flat_map(|d| {
+        (one.layers.iter())
+            .filter(|(layer, _, s)| *layer == d.layer && **s != d.shape)
+            .map(|(.., s)| Shape::clone(s))
+    });
+    PartDrawn {
+        silk: silk.collect(),
+        pads: one.pads,
+        courtyard: one.courtyards.into_iter().next(),
+        designator,
+    }
 }
 
 /// A footprint alone (ryueda 7.F), as a two-layer board draws it placed
@@ -1780,7 +1838,7 @@ fn placement_hash(
     o: &Occ,
     file: &[u8; 32],
     fp: &[u8; 32],
-    open: Option<&super::rules::Rules>,
+    open: Option<&Openings>,
 ) -> [u8; 32] {
     // ryueda 16.B: its pads' openings resolve on their nets' classes and
     // pairs, so those are in its hash: a net moved to another class never
@@ -1812,9 +1870,20 @@ fn placement_hash(
 
 /// The openings fields of a rules file, as text (ryueda 16.B): what a
 /// piece's openings were built from; empty without any.
-fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
+fn openings_json(b: &BoardFiles) -> String {
+    let f = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     let Some(f) = f.filter(|f| super::rules::has_openings(f)) else {
         return String::new();
+    };
+    // Where a rule asks for rooms, what each room is (#2216): a room's
+    // edit builds every piece again.
+    let rooms = if super::rules::openings_ask_rooms(f) {
+        rooms_of(b)
+            .values()
+            .map(|r| format!("{:?}", (&r.id, &r.shape, &r.sides)))
+            .collect()
+    } else {
+        String::new()
     };
     let pick = |s: &super::rules::RuleSet| {
         let styles: Option<Vec<_>> = s
@@ -1837,18 +1906,74 @@ fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
             .collect::<BTreeMap<_, _>>(),
     })
     .to_string()
+        + &rooms
+}
+
+/// The rules a board's openings are built through, and its rooms where a
+/// scoped one asks for them (#2216).
+struct Openings {
+    rules: super::rules::Rules,
+    /// `None` where no rule asks: an item's rooms are then not known.
+    rooms: Option<super::room::Areas>,
+}
+
+impl std::ops::Deref for Openings {
+    type Target = super::rules::Rules;
+    fn deref(&self) -> &super::rules::Rules {
+        &self.rules
+    }
+}
+
+impl Openings {
+    /// The rooms copper lies in, as a check of the board says it does.
+    fn rooms(&self, shape: &Shape, sides: [bool; 2]) -> Option<super::room::Rooms> {
+        Some(self.rooms.as_ref()?.of_item(shape, sides))
+    }
+}
+
+/// Puts an item's rooms, where they were asked for, in its subject.
+fn in_rooms<'a>(s: &mut crate::query::Subject<'a>, rooms: Option<&'a super::room::Rooms>) {
+    if let Some(r) = rooms {
+        s.regions = Some(&r.inside);
+        s.regions_touching = Some(&r.touching);
+    }
 }
 
 /// The rules a board's openings are built through (ryueda 16.B): only
 /// when its rules file says anything of openings, so other boards build
 /// exactly as before.
 fn opening_rules(
-    f: Option<&super::rules::RulesFile>,
+    b: &BoardFiles,
     preset: &std::sync::Arc<preset::Preset>,
     netlist: &crate::netlist::Netlist,
-) -> Option<super::rules::Rules> {
+) -> Option<Openings> {
+    let f = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     f.filter(|f| super::rules::has_openings(f))
-        .map(|f| super::rules::Rules::new(preset.clone(), Some(f), netlist))
+        .map(|f| Openings {
+            rules: super::rules::Rules::new(preset.clone(), Some(f), netlist),
+            rooms: super::rules::openings_ask_rooms(f)
+                .then(|| super::room::Areas::of(rooms_of(b).into_values().collect())),
+        })
+}
+
+/// A board's readable, fault-free rooms, by ID.
+fn rooms_of(b: &BoardFiles) -> BTreeMap<&crate::id::Id, RoomInfo> {
+    (b.rooms.iter())
+        .filter(|(_, l)| fine(&l.faults))
+        .filter_map(|(id, l)| Some((id, room_info(b, id, l.item.as_ref().ok()?)?)))
+        .collect()
+}
+
+fn room_info(b: &BoardFiles, id: &crate::id::Id, room: &super::room::Room) -> Option<RoomInfo> {
+    let c = super::outline::contour(&room.contour).ok()?;
+    Some(RoomInfo {
+        reference: format!("{}:room/{id}", b.id),
+        id: id.to_string(),
+        shape: Shape::regions(Polarity::Positive, [Region::solid(super::outline::ccw(c))]),
+        sides: room.sides.clone(),
+        strict: room.strict,
+        parts: room.parts.clone(),
+    })
 }
 
 /// What a placed occurrence adds.
@@ -1859,7 +1984,7 @@ fn placement_piece(
     fields: &super::file::PartFields,
     preset: &preset::Preset,
     n: usize,
-    open: Option<&super::rules::Rules>,
+    open: Option<&Openings>,
 ) -> One {
     match (&o.footprint, &o.footprint_error) {
         (Some(f), _) => one(board, o, f, place, preset, n, fields, open),
@@ -1892,7 +2017,7 @@ fn file_entry(
     k: &Obj,
     file: &[u8; 32],
     prev: Option<&Pieces>,
-    open: Option<&super::rules::Rules>,
+    open: Option<&Openings>,
 ) -> Option<([u8; 32], std::sync::Arc<ObjShapes>)> {
     let hash = |kind: &[u8], f: &[Fault]| hash_of(&[kind, base, file, faults_of(f).as_bytes()]);
     let kept = |h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
@@ -1941,9 +2066,13 @@ fn file_entry(
             let (from, to) = via.span(n)?;
             // ryueda 16.B: its tenting, by the rules (tented without any).
             // ryueda 16.F: a style it matches with a mask sets it first.
+            let at = Point::new(via.at[0], via.at[1]);
+            let shape = disc(at, via.diameter_nm);
+            let rooms = open.and_then(|r| r.rooms(&shape, super::room::via_sides(from, to, n)));
             let mask = open.map_or(super::rules::ViaMask::Tented, |r| {
                 let mut s = r.subject_net(Some(&via.net));
                 s.kind = Some(crate::query::Kind::Via);
+                in_rooms(&mut s, rooms.as_ref());
                 r.via_styles_of(&s)
                     .and_then(|(styles, _)| {
                         styles
@@ -1965,8 +2094,6 @@ fn file_entry(
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
             }
-            let at = Point::new(via.at[0], via.at[1]);
-            let shape = disc(at, via.diameter_nm);
             let diameters: Vec<i64> = (from..=to).map(|l| via.diameter_on(l, n)).collect();
             // ryueda 16.F: no copper where a back-drill strips the barrel.
             let drilled = via.backdrilled(n);
@@ -2035,10 +2162,15 @@ fn file_entry(
             };
             // A plated hole's ring is a pad of no part (#1383), opened by
             // the rules a hole matches (#1922), else by the preset.
+            let rooms = open.and_then(|r| {
+                let ring = disc(Point::new(hole.at[0], hole.at[1]), hole.pad_nm?);
+                r.rooms(&ring, super::room::pad_sides(true))
+            });
             let mask = open
                 .and_then(|r| {
                     let info = hole_info(board, hid, hole, n);
-                    let s = r.subject_hole(&info, hole.net.as_deref());
+                    let mut s = r.subject_hole(&info, hole.net.as_deref());
+                    in_rooms(&mut s, rooms.as_ref());
                     if r.mask_none_of(&s) {
                         return Some(None);
                     }
@@ -2116,7 +2248,7 @@ fn file_entry(
             let (Ok(room), true) = (&r.item, fine(&r.faults)) else {
                 return None;
             };
-            let c = super::outline::contour(&room.contour).ok()?;
+            let info = room_info(b, rid, room)?;
             let h = hash(b"room", &r.faults);
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
@@ -2124,17 +2256,7 @@ fn file_entry(
             made(
                 h,
                 ObjShapes {
-                    rooms: vec![RoomInfo {
-                        reference: format!("{board}:room/{rid}"),
-                        id: rid.to_string(),
-                        shape: Shape::regions(
-                            Polarity::Positive,
-                            [Region::solid(super::outline::ccw(c))],
-                        ),
-                        sides: room.sides.clone(),
-                        strict: room.strict,
-                        parts: room.parts.clone(),
-                    }],
+                    rooms: vec![info],
                     ..ObjShapes::default()
                 },
             )
@@ -2191,14 +2313,13 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     let (file, preset, n) = base_of(p, b)?;
     let board = b.id.to_string();
     let json = |v: &dyn erased::Json| v.json();
-    let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     let base = hash_of(&[
         b"base",
         json(file).as_bytes(),
         json(&*preset).as_bytes(),
         n.to_string().as_bytes(),
         board.as_bytes(),
-        openings_json(file_rules).as_bytes(),
+        openings_json(b).as_bytes(),
     ]);
     let prev = prev.filter(|p| p.base == base);
     if let Some(pr) = prev.filter(|x| x.design.as_ref().is_some_and(|d| d.holds(p))) {
@@ -2206,7 +2327,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     }
     let _st = crate::profile::stage("pieces.all");
     let (nl, occs) = occ::occurrences(p, &file.design)?;
-    let open = opening_rules(file_rules, &preset, &nl);
+    let open = opening_rules(b, &preset, &nl);
     let net_names = std::sync::Arc::new(crate::netref::Index::of(&nl).names());
     let mut key = String::new();
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
@@ -2329,7 +2450,7 @@ fn carried(
     out.files = b.hashes.clone();
     let changed = pr.files.changed(&b.hashes);
     let mut occs = None;
-    let mut open: Option<Option<super::rules::Rules>> = None;
+    let mut open: Option<Option<Openings>> = None;
     for rel in changed {
         let Some(k) = obj_of(&rel) else { continue };
         let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
@@ -2339,10 +2460,10 @@ fn carried(
         if matches!(k, Obj::Placement(_) | Obj::Via(_) | Obj::Hole(_)) && open.is_none() {
             let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
             open = Some(match file_rules.filter(|f| super::rules::has_openings(f)) {
-                Some(f) => {
+                Some(_) => {
                     let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
                     let (netlist, _) = occ::occurrences(p, design)?;
-                    opening_rules(Some(f), &std::sync::Arc::new(preset.clone()), &netlist)
+                    opening_rules(b, &std::sync::Arc::new(preset.clone()), &netlist)
                 }
                 None => None,
             });
@@ -3213,8 +3334,16 @@ pub fn assemble_edit_with(
     // none of it comes near is kept whole. The copper flash takes off or
     // gives back is added below, once flashed.
     let mut reached: Option<Vec<super::pour::Reached>> = Some(Vec::new());
+    // A room's edit may move what any pour keeps from (#2216).
+    let by_rooms = (b.rules.as_ref())
+        .and_then(|l| l.item.as_ref().ok())
+        .is_some_and(super::rules::fill_asks_rooms);
     for st in &steps {
         if let (Step::Drop(x) | Step::Add(x), Some(r)) = (st, reached.as_mut()) {
+            if by_rooms && !x.rooms.is_empty() {
+                reached = None;
+                continue;
+            }
             match reached_of(x, n) {
                 Some(more) => r.extend(more),
                 None => reached = None,
@@ -3468,8 +3597,20 @@ fn finish(
     let st = crate::profile::stage("assemble.flash");
     flash(&mut out, b, n, reuse.as_ref());
     drop(st);
-    if let Some(rules) = rules {
+    if let Some(mut rules) = rules {
         let stage = crate::profile::stage("assemble.pours");
+        // The rooms a fill's rules ask for (#2216), before any pour is.
+        if super::rules::fill_asks_rooms(&rules.file) {
+            let _s = crate::profile::stage("pour.rooms");
+            let outline = super::pour::flat(&out.outline);
+            let areas: Vec<_> = (pours.iter())
+                .filter_map(|(id, x)| {
+                    let l = x.layer.index(n)?;
+                    Some((id.clone(), l, super::pour::boundary(x, &outline)))
+                })
+                .collect();
+            rules.rooms = Arc::new(super::room::before_fill(&out, &areas));
+        }
         // Where the edit reached, read once flash has run; `None` (no
         // edit, or copper of no box) fills every pour.
         let reached = reached.and_then(|f| f(&out));
@@ -3666,6 +3807,7 @@ pub(crate) mod tests {
         let (_, occs) = occ::occurrences(&p, &design).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let board = super::super::file::Board {
+            outlined_texts: false,
             mcad: None,
             name: "B".into(),
             design: design.clone(),
@@ -3811,6 +3953,7 @@ pub(crate) mod tests {
         let design = crate::netlist::one_design(p, None).unwrap();
         let net = a_net(p);
         let board = super::super::file::Board {
+            outlined_texts: false,
             mcad: None,
             name: "B".into(),
             design,
@@ -4956,6 +5099,50 @@ pub(crate) mod tests {
         assert_eq!(drawn("top", r#","mirrored":false"#).1, top);
     }
 
+    /// #2415: a part's text on its fab layer reads the same with the part
+    /// turned over, on either side; its designator on silk turns with it.
+    #[test]
+    fn a_parts_fab_text_is_drawn_upright() {
+        let (_d, p0, id) = placed();
+        let design = crate::netlist::one_design(&p0, None).unwrap();
+        let (_, occs) = occ::occurrences(&p0, &design).unwrap();
+        let fab = |o: &&Occ| {
+            let v = (o.footprint?.fields.value.as_ref())?;
+            (v.layer == "fab.top" && o.value.is_some()).then_some(())
+        };
+        let o = occs.iter().find(|o| fab(o).is_some()).unwrap();
+        let path = format!(
+            "boards/b/placements/{}.json",
+            super::super::file::placement_name(&o.reference)
+        );
+        let built = |side: &str, rot: i64, hidden: bool| {
+            let text = format!(
+                r#"{{"at":[5000000,10000000],"fields":{{"reference":{{"at":[0,0]}},"value":{{"at":[0,0],"hidden":{hidden}}}}},"format":1,"kind":"ryueda.placement","rotation_mdeg":{rot},"side":"{side}"}}"#
+            );
+            let (_d, p, _) = placed_with(&[(path.clone(), text)]);
+            build(&p, &p.boards[&id]).unwrap()
+        };
+        let value = |side: &str, rot: i64| -> Vec<_> {
+            let of = |hidden| built(side, rot, hidden).layers[&format!("fab.{side}")].clone();
+            let without = of(true);
+            let mut only = of(false);
+            only.retain(|x| !without.contains(x));
+            assert_eq!(only.len(), 1, "the value alone");
+            only
+        };
+        let silk = |side: &str, rot: i64| {
+            let s = built(side, rot, true);
+            let d = s.designators.iter().find(|d| d.occurrence == o.reference);
+            d.unwrap().shape.clone()
+        };
+        for side in ["top", "bottom"] {
+            assert_eq!(value(side, 0), value(side, 180_000), "{side}");
+            assert_eq!(value(side, 90_000), value(side, 270_000), "{side}");
+            assert_ne!(value(side, 0), value(side, 90_000), "{side}");
+            assert_ne!(silk(side, 0), silk(side, 180_000), "{side}");
+        }
+    }
+
     /// ryueda 26.B: the legaliser draws a part once at the origin and
     /// moves it to each candidate. Moved, its pads, openings, courtyard
     /// and designator are the part drawn there, bit for bit, at quarter
@@ -4982,14 +5169,20 @@ pub(crate) mod tests {
                 mirror,
                 scale: None,
             };
-            let (pads0, court0, des0) =
-                part_drawn("b", o, f, place(Point::ORIGIN), preset::DEFAULT, 2, &fields);
-            let (pads, court, des) = part_drawn("b", o, f, place(d), preset::DEFAULT, 2, &fields);
-            assert!(!pads.is_empty() && des.is_some(), "rot {rot}");
-            let moved: Vec<PadInfo> = pads0.iter().map(|x| x.moved(d)).collect();
-            assert_eq!(moved, pads, "pads, rot {rot} mirror {mirror}");
-            assert_eq!(court0.map(|c| c.moved(d)), court, "courtyard, rot {rot}");
-            assert_eq!(des0.map(|x| x.moved(d)), des, "designator, rot {rot}");
+            let was = part_drawn("b", o, f, place(Point::ORIGIN), preset::DEFAULT, 2, &fields);
+            let now = part_drawn("b", o, f, place(d), preset::DEFAULT, 2, &fields);
+            assert!(
+                !now.pads.is_empty() && now.designator.is_some(),
+                "rot {rot}"
+            );
+            let moved: Vec<PadInfo> = was.pads.iter().map(|x| x.moved(d)).collect();
+            assert_eq!(moved, now.pads, "pads, rot {rot} mirror {mirror}");
+            let court = was.courtyard.map(|c| c.moved(d));
+            assert_eq!(court, now.courtyard, "courtyard, rot {rot}");
+            let designator = was.designator.map(|x| x.moved(d));
+            assert_eq!(designator, now.designator, "designator, rot {rot}");
+            let silk: Vec<Shape> = was.silk.iter().map(|x| moved_shape(x, d)).collect();
+            assert_eq!(silk, now.silk, "silk, rot {rot}");
         }
     }
 
@@ -5107,6 +5300,7 @@ pub(crate) mod tests {
 
     fn square_board(mm: i64) -> Board {
         Board {
+            outlined_texts: false,
             mcad: None,
             name: "B".into(),
             design: crate::id::Id::parse("d", "design").unwrap(),

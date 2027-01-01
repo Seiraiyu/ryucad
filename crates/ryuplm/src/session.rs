@@ -421,7 +421,8 @@ impl Session {
         }
         let changes = self.fresh.check::<crate::Plm>(false)?;
         if !changes.is_empty() {
-            self.catalogue = load(&self.root, self.fresh.stamps())?;
+            let loaded = load(&self.root, self.fresh.stamps());
+            self.catalogue = self.fresh.loaded(loaded, &changes)?;
             self.generation += 1;
             self.judged = None;
             self.last_write = None;
@@ -525,7 +526,12 @@ impl Session {
             }
             None if changes.is_empty() => Ok(()),
             _ => {
-                self.catalogue = load(&self.root, self.fresh.stamps())?;
+                let loaded = load(&self.root, self.fresh.stamps());
+                if loaded.is_err() {
+                    // The next check tells them.
+                    self.outside.clear();
+                }
+                self.catalogue = self.fresh.loaded(loaded, &changes)?;
                 self.generation += 1;
                 self.judged = None;
                 self.last_write = None;
@@ -581,6 +587,23 @@ impl Session {
 
     pub fn reload(&mut self) -> Result<()> {
         self.refresh_changes().map(drop)
+    }
+
+    /// Reads the catalogue again from the files as they are, every one
+    /// checked, though none changed: a write taken back left the session
+    /// holding what it would have made. Gives what changed, what the
+    /// writes' own checks found included.
+    pub(crate) fn reread(&mut self) -> Result<Vec<(String, &'static str)>> {
+        let mut told = self.take_outside();
+        let changes = self.fresh.check_all::<crate::Plm>()?;
+        let loaded = load(&self.root, self.fresh.stamps());
+        self.catalogue = self.fresh.loaded(loaded, &changes)?;
+        self.generation += 1;
+        self.judged = None;
+        self.last_write = None;
+        told.retain(|(p, _)| changes.iter().all(|(q, _)| p != q));
+        told.extend(changes);
+        Ok(told)
     }
 
     pub fn snapshot(&self) -> Files {
@@ -1151,6 +1174,42 @@ mod tests {
         assert_eq!(w["watching"], true, "{w}");
         assert_eq!(w["full_checks"], 1, "{w}");
         assert_eq!(w["narrowed_checks"], 2, "{w}");
+    }
+
+    /// #2661: while the manifest is cut short every check is refused, not
+    /// the first alone, and what changed is told once it reads again.
+    #[test]
+    fn a_manifest_cut_short_is_refused_until_it_reads() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let mut s = Session::open(&root).unwrap();
+        let manifest = root.join(MANIFEST);
+        let whole = std::fs::read_to_string(&manifest).unwrap();
+        let attributes = root.join(".gitattributes");
+        std::fs::write(&manifest, &whole[..whole.len() / 2]).unwrap();
+        std::fs::write(&attributes, "# written outside\n").unwrap();
+        for _ in 0..3 {
+            let e = s.refresh_changes().unwrap_err();
+            assert_eq!(e.code, Code::InvalidJson, "{e}");
+        }
+        std::fs::write(&manifest, whole).unwrap();
+        let changed = s.refresh_changes().unwrap();
+        assert!(
+            changed.contains(&(".gitattributes".to_owned(), "modified")),
+            "{changed:?}"
+        );
+        assert!(s.refresh_changes().unwrap().is_empty());
+
+        // So for what a write's own check couldn't load.
+        let whole = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, &whole[..whole.len() / 2]).unwrap();
+        let wrote = [".gitattributes".to_owned()];
+        s.wrote(&wrote, None).unwrap_err();
+        assert!(s.take_outside().is_empty());
+        for _ in 0..2 {
+            s.refresh_changes().unwrap_err();
+        }
+        std::fs::write(&manifest, whole).unwrap();
+        s.refresh_changes().unwrap();
     }
 
     #[test]

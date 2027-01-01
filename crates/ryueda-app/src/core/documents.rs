@@ -15,6 +15,7 @@
 
 use ryu_app::canvas::inside;
 pub use ryu_app::canvas::{Camera, P};
+use ryu_app::panel::table::Counted;
 use ryu_app::sheet::{Item, bounds_of, point, range};
 use ryu_doc::error::Error;
 use serde_json::{Value, json};
@@ -332,10 +333,11 @@ pub struct DimensionForm {
     was: (String, &'static str, String, String, String),
 }
 
-/// Sheet nanometres as the form's millimetres.
+/// Sheet nanometres as the form's millimetres, all of them: an edit to the
+/// dimension's text writes its tolerance too.
 fn nm_text(v: &Value) -> String {
-    v.as_i64()
-        .map(|n| mm(n as f64 / 1e6).trim_end_matches("mm").to_owned())
+    let text = v.as_i64().map(crate::core::rules::mm);
+    text.map(|t| t.trim_end_matches("mm").to_owned())
         .unwrap_or_default()
 }
 
@@ -387,6 +389,13 @@ impl DimensionForm {
             self.lower.clone(),
             self.precision.clone(),
         ) != self.was
+    }
+
+    /// As the file has it.
+    pub fn written(&self) -> DimensionForm {
+        let mut f = self.clone();
+        f.revert();
+        f
     }
 
     pub fn revert(&mut self) {
@@ -468,6 +477,11 @@ impl FieldsForm {
 
     pub fn dirty(&self) -> bool {
         self.rows != self.was
+    }
+
+    /// Whether row `k` isn't as the file has it.
+    pub fn changed(&self, k: usize) -> bool {
+        self.rows.get(k) != self.was.get(k)
     }
 
     /// The op that writes every field (the map is replaced whole), rows
@@ -582,7 +596,7 @@ pub struct Documents {
     /// The sheet asked for, by key.
     pub want_sheet: Option<String>,
     pub sheet: Option<Sheet>,
-    pub findings: Vec<Finding>,
+    pub findings: Counted<Vec<Finding>>,
     /// The lint's score of each sheet, by its key.
     pub scores: BTreeMap<String, i64>,
     pub camera: Option<Camera>,
@@ -871,6 +885,19 @@ pub(crate) mod tests {
         assert!(!f.editable && f.hint().unwrap().contains("doesn't know"));
         f.text = "X".into();
         assert!(f.op().is_err());
+    }
+
+    /// A tolerance is written with an edit to the text, so the form has all
+    /// of it: 0.0127 mm was written as 0.013 (#2809).
+    #[test]
+    fn an_edit_to_a_dimensions_text_rounds_no_tolerance() {
+        let file = json!({"annotations": {"d1": {"type": "linear",
+            "tolerance": {"deviation": [12_700, -1]}}}});
+        let mut f = DimensionForm::from_file(&file, "d1").unwrap();
+        f.text = "<> TYP".into();
+        let op = f.op().unwrap();
+        let want = json!({"deviation": ["0.0127mm", "-0.000001mm"]});
+        assert_eq!(op[0]["fields"]["tolerance"], want);
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! A window's connection to a project's daemon: one connection for
 //! requests, one aside for requests that may wait on the network, and
-//! one for notifications, all as the same human participant. Requests
-//! run on threads of their own, so the window never waits on the daemon;
+//! one for notifications, all as the same human participant, and a
+//! pool of more while there are many requests to work on at once.
+//! Requests run on threads of their own, so the window never waits on the daemon;
 //! answers and notifications arrive as one stream of events. Generic over
 //! the product's [`Client`]. Moved from ryucad-app by ryueda 3.C.
 
+use crate::pool::Pool;
 use ryu_doc::error::{Code, Error, Result};
 use ryu_session::client::{Call, Connection, Daemon, Subscription, find_program};
 use ryu_session::job::Ask;
@@ -157,6 +159,8 @@ pub struct Link<A: Client> {
     /// a connection and thread of their own, so the window's other
     /// requests never wait behind them.
     aside: Sender<(u64, Req<A>, Ask)>,
+    /// None on a detached link, whose requests all land in `jobs`.
+    pool: Option<Pool<A>>,
     events: Receiver<Event>,
     next: u64,
     writes: Writes,
@@ -212,12 +216,14 @@ where
             writes.clone(),
         );
         let (aside_jobs, aside_todo) = mpsc::channel();
+        let pool = Pool::new(root, &participant, tx.clone(), Arc::clone(&wake));
         spawn_requests(aside, aside_todo, tx, wake, writes.clone());
         Ok(Link {
             participant,
             session: subscribed["session"].clone(),
             jobs,
             aside: aside_jobs,
+            pool: Some(pool),
             events,
             next: 1,
             writes,
@@ -246,12 +252,21 @@ where
             session: json!({"participants": []}),
             jobs,
             aside,
+            pool: None,
             events,
             next: 1,
             writes: Writes::default(),
             sub: Subscription::detached(),
         };
         (link, todo, aside_todo)
+    }
+
+    /// Has a [`Link::detached`] link hear what the returned sender sends,
+    /// so a wait on it waits: it is lost once the sender is dropped.
+    pub fn hears(&mut self) -> mpsc::Sender<Event> {
+        let (say, events) = mpsc::channel();
+        self.events = events;
+        say
     }
 
     /// Queues a request; its answer arrives as [`Event::Answer`] with the
@@ -276,6 +291,38 @@ where
         let ticket = self.ticket(&req);
         let _ = self.aside.send((ticket, req, ask));
         ticket
+    }
+
+    /// [`Link::send_job`] on one of up to `most` connections of the pool's,
+    /// so that many such requests are worked on at once. Their answers
+    /// come in the order they are done.
+    pub fn send_side(&mut self, req: Req<A>, ask: Ask, most: usize) -> u64 {
+        let Some(pool) = &self.pool else {
+            return self.send_job(req, ask);
+        };
+        let ticket = self.next;
+        self.next += 1;
+        pool.send(ticket, req, ask, most);
+        ticket
+    }
+
+    /// Stops what [`Link::send_side`] sent: cancels what the daemon is
+    /// working on, whose answers come as they do, and drops the rest,
+    /// whose tickets it gives: nothing answers those.
+    pub fn stop_side(&mut self) -> Vec<u64> {
+        let Some(pool) = &self.pool else {
+            return Vec::new();
+        };
+        let (dropped, running) = pool.clear();
+        for token in running {
+            self.cancel(&token);
+        }
+        dropped
+    }
+
+    /// How many of the pool's connections are open.
+    pub fn sides(&self) -> usize {
+        self.pool.as_ref().map_or(0, Pool::open)
     }
 
     fn ticket(&mut self, req: &Req<A>) -> u64 {
@@ -328,6 +375,16 @@ where
             Ok(e) => Some(e),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => Some(Event::Lost),
+        }
+    }
+}
+
+impl<A: Client> Drop for Link<A> {
+    /// What the pool's connections wait for is cancelled, so they close
+    /// now and not once it is done.
+    fn drop(&mut self) {
+        for token in self.pool.iter().flat_map(|p| p.clear().1) {
+            let _ = self.sub.send(&A::cancel(token));
         }
     }
 }

@@ -19,13 +19,17 @@ pub mod keys;
 pub mod layout;
 pub mod link;
 pub mod links;
+pub mod number;
 pub mod palette;
 pub mod panel;
 pub mod people;
+mod pool;
 mod quit;
 pub mod sheet;
 pub mod shell;
 pub mod status;
 pub mod style;
 pub mod tabs;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod toast;

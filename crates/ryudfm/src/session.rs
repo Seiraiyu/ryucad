@@ -155,7 +155,8 @@ impl Session {
         // from outside its folder.
         let changes = self.fresh.check::<crate::Dfm>(false)?;
         if !changes.is_empty() {
-            self.project = load(&self.root, self.fresh.stamps())?;
+            let loaded = load(&self.root, self.fresh.stamps());
+            self.project = self.fresh.loaded(loaded, &changes)?;
         }
         Ok(changes)
     }
@@ -163,6 +164,16 @@ impl Session {
     /// Takes in what this session just wrote.
     pub fn reload(&mut self) -> Result<()> {
         self.refresh_changes().map(drop)
+    }
+
+    /// Reads the project again from the files as they are, every one
+    /// checked, though none changed: a write taken back left the session
+    /// holding what it would have made.
+    pub(crate) fn reread(&mut self) -> Result<()> {
+        let changes = self.fresh.check_all::<crate::Dfm>()?;
+        let loaded = load(&self.root, self.fresh.stamps());
+        self.project = self.fresh.loaded(loaded, &changes)?;
+        Ok(())
     }
 
     /// Every file the project's state depends on, as last read.
@@ -252,8 +263,9 @@ pub fn read(input: &crate::input::Input, id: &str, step: &str) -> Result<Board> 
 /// noted for a daemon's watch, as writes are (`ryu_doc::source`), so the
 /// next narrowed check takes it whatever events say (#263, #1221).
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
+    crate::source::keep_found(path)?;
     std::fs::remove_file(path).map_err(|e| Error::io(path, &e))?;
-    crate::source::note_written(path);
+    crate::source::note_removed(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
@@ -372,6 +384,30 @@ mod tests {
         assert_eq!(w["watching"], true, "{w}");
         assert_eq!(w["full_checks"], 1, "{w}");
         assert_eq!(w["narrowed_checks"], 2, "{w}");
+    }
+
+    /// #2661: while the manifest is cut short every check is refused, not
+    /// the first alone, and what changed is told once it reads again.
+    #[test]
+    fn a_manifest_cut_short_is_refused_until_it_reads() {
+        let (_d, root, _marks) = bare();
+        let mut s = Session::open(&root).unwrap();
+        let manifest = root.join(MANIFEST);
+        let whole = std::fs::read_to_string(&manifest).unwrap();
+        let attributes = root.join(".gitattributes");
+        std::fs::write(&manifest, &whole[..whole.len() / 2]).unwrap();
+        std::fs::write(&attributes, "# written outside\n").unwrap();
+        for _ in 0..3 {
+            let e = s.refresh_changes().unwrap_err();
+            assert_eq!(e.code, Code::InvalidJson, "{e}");
+        }
+        std::fs::write(&manifest, whole).unwrap();
+        let changed = s.refresh_changes().unwrap();
+        assert!(
+            changed.contains(&(".gitattributes".to_owned(), "modified")),
+            "{changed:?}"
+        );
+        assert!(s.refresh_changes().unwrap().is_empty());
     }
 
     #[test]

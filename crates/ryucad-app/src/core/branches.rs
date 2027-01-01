@@ -55,6 +55,9 @@ pub struct Checkout {
 /// What the tab knows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Branches {
+    /// Bumped whenever a list or a preview is read again: the tables'
+    /// lines are kept by it.
+    pub rev: u64,
     /// `worktree.list`'s answer, once read.
     pub list: Option<Value>,
     /// Why the list couldn't be read (outside a repository, say).
@@ -367,7 +370,7 @@ pub fn summary(p: &Preview) -> String {
         Err(e) => return format!("can't preview: {}", e.message),
     };
     if v["clean"] == true {
-        return "merges cleanly".to_owned();
+        return "clean".to_owned();
     }
     let conflicts = v["conflicts"].as_array().map_or(&[][..], Vec::as_slice);
     let broke = conflicts
@@ -572,7 +575,7 @@ mod tests {
             key: String::new(),
             answer,
         };
-        assert_eq!(summary(&p(Ok(json!({"clean": true})))), "merges cleanly");
+        assert_eq!(summary(&p(Ok(json!({"clean": true})))), "clean");
         let v = json!({"clean": false, "conflicts": [
             {"kind": "value"}, {"kind": "merge_broke"}, {"kind": "order"}]});
         assert_eq!(summary(&p(Ok(v))), "2 conflicts, 1 broken feature");

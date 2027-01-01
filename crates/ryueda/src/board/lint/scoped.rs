@@ -324,7 +324,7 @@ pub(crate) fn asks_of<'e>(rules: impl Iterator<Item = &'e Effective>) -> (bool, 
 
 /// A board's lint preferences, its project's and its organisation's put
 /// together.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lints {
     /// By [`Layer`], in its order.
     layers: [Prefs; 3],
@@ -1191,7 +1191,7 @@ mod tests {
         );
     }
 
-    /// All 27 rules against every term: a scope is taken exactly where the
+    /// All 28 rules against every term: a scope is taken exactly where the
     /// rule's subject answers it, and refused, at the scope, with the terms
     /// that would do, everywhere else. Never ignored.
     #[test]

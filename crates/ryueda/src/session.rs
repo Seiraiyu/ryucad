@@ -70,10 +70,16 @@ pub struct Session {
     /// What a long request's lock-free fetches got
     /// ([`crate::libdeps::prepare`]), taken by its answer.
     pub(crate) fetched: Option<crate::libdeps::Prefetched>,
+    /// The commits that changed the project, and `history.log`'s work made
+    /// before its lock ([`crate::git::ahead`]).
+    pub(crate) histories: crate::git::Histories,
     /// The last [`BOARDS`] boards' kept states (ryueda 7.E), most recently
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// How many times a kept state was built, carried or swapped: with its
+    /// key, which check a board's is ([`Session::board_check_state`]).
+    checks_made: u64,
     /// Whether every board check answered is held to a fresh one
     /// ([`CHECK_KEPT`]).
     pub(crate) check_kept: bool,
@@ -373,7 +379,9 @@ impl Session {
             pins,
             pins_key,
             fetched: None,
+            histories: Default::default(),
             lives: Vec::new(),
+            checks_made: 0,
             check_kept: std::env::var_os(CHECK_KEPT).is_some_and(|v| v == "1"),
             held_to_fresh: None,
             differed: Vec::new(),
@@ -417,6 +425,16 @@ impl Session {
             self.hold_to_fresh(board, &c)?;
         }
         Ok(c)
+    }
+
+    /// Which check `board`'s last was: two alike are the same check, so
+    /// what was worked out from it stands. Not the check's own pointer: an
+    /// edit takes its shapes from it in place, which a pointer held here,
+    /// weak or not, would stop.
+    pub(crate) fn board_check_state(&self, board: &crate::id::Id) -> Option<(String, u64)> {
+        (self.lives.iter())
+            .find(|(id, _, _)| id == board)
+            .map(|(_, key, _)| (key.clone(), self.checks_made))
     }
 
     /// Panics where `board`'s kept check isn't what a fresh one says
@@ -476,6 +494,7 @@ impl Session {
             let mut hit = self.lives.remove(i);
             let mut kept = None;
             if hit.1 != key {
+                self.checks_made += 1;
                 if let Some(j) = self
                     .befores
                     .iter()
@@ -507,6 +526,7 @@ impl Session {
         let b = &p.boards[board];
         let _s = crate::profile::stage("live_build");
         let live = crate::board::live::Live::build(p, b)?;
+        self.checks_made += 1;
         let c = live.check().clone();
         self.lives.insert(0, (board.clone(), key, live));
         self.lives.truncate(BOARDS);
@@ -586,13 +606,12 @@ impl Session {
         board: &crate::id::Id,
     ) -> Result<Vec<crate::board::scene::Owner>> {
         let shapes = self.board_shapes(board)?;
-        let mut from = match self.flattened.iter().position(|(b, _)| b == board) {
+        let mut kept = match self.flattened.iter().position(|(b, _)| b == board) {
             Some(i) => self.flattened.remove(i).1,
             None => Default::default(),
         };
-        let mut used = crate::board::scene::Flattened::default();
-        let owners = crate::board::scene::owners_with(&shapes, &mut from, &mut used);
-        self.flattened.insert(0, (board.clone(), used));
+        let owners = crate::board::scene::owners(&shapes, &mut kept);
+        self.flattened.insert(0, (board.clone(), kept));
         self.flattened.truncate(BOARDS);
         Ok(owners)
     }
@@ -1254,7 +1273,9 @@ impl Session {
             self.phase("refresh.reads", std::time::Duration::ZERO);
         }
         if !changes.is_empty() {
-            self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
+            let loaded = load(&self.root, self.fresh.stamps(), &*self.pins);
+            let project = self.fresh.loaded(loaded, &changes)?;
+            self.set_project(project);
             self.pins_key = pins_key(&self.root, &self.project.manifest);
         } else {
             let key = pins_key(&self.root, &self.project.manifest);
@@ -1270,6 +1291,18 @@ impl Session {
     /// pins may have changed (a fetch into the dependency cache).
     pub(crate) fn reload_pins(&mut self) -> Result<()> {
         self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
+        self.pins_key = pins_key(&self.root, &self.project.manifest);
+        Ok(())
+    }
+
+    /// Reads the project again from the files as they are, every one
+    /// checked, though none changed: a write that stopped left the session
+    /// holding what it would have made.
+    pub(crate) fn reread(&mut self) -> Result<()> {
+        let changes = self.fresh.check_all::<crate::Eda>()?;
+        let loaded = load(&self.root, self.fresh.stamps(), &*self.pins);
+        let project = self.fresh.loaded(loaded, &changes)?;
+        self.set_project(project);
         self.pins_key = pins_key(&self.root, &self.project.manifest);
         Ok(())
     }
@@ -1302,7 +1335,9 @@ impl Session {
                 self.set_project(project);
             }
         } else {
-            self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
+            let loaded = load(&self.root, self.fresh.stamps(), &*self.pins);
+            let project = self.fresh.loaded(loaded, &changes)?;
+            self.set_project(project);
         }
         self.pins_key = pins_key(&self.root, &self.project.manifest);
         Ok(())
@@ -1667,6 +1702,37 @@ mod tests {
         assert_eq!(ids(&mut s), before);
     }
 
+    /// #2661: while the manifest is cut short every check is refused, not
+    /// the first alone, and what changed is told once it reads again. So
+    /// for what a write's own check couldn't load.
+    #[test]
+    fn a_manifest_cut_short_is_refused_until_it_reads() {
+        let (dir, _) = crate::netlist::tests::project(&[]);
+        let root = dir.path().join("board");
+        let mut s = Session::open(&root).unwrap();
+        let (manifest, attributes) = (root.join(MANIFEST), root.join(".gitattributes"));
+        let whole = std::fs::read_to_string(&manifest).unwrap();
+        for by_write in [false, true] {
+            std::fs::write(&manifest, &whole[..whole.len() / 2]).unwrap();
+            std::fs::write(&attributes, format!("# outside {by_write}\n")).unwrap();
+            if by_write {
+                let e = s.adopt_kept(&[".gitattributes".to_owned()]).unwrap_err();
+                assert_eq!(e.code, Code::InvalidJson, "{e}");
+            }
+            for _ in 0..3 {
+                let e = s.refresh_changes().unwrap_err();
+                assert_eq!(e.code, Code::InvalidJson, "{e}");
+            }
+            std::fs::write(&manifest, &whole).unwrap();
+            let changed = s.refresh_changes().unwrap();
+            assert!(
+                changed.iter().any(|(p, _)| p == ".gitattributes"),
+                "{changed:?}"
+            );
+            assert!(s.refresh_changes().unwrap().is_empty());
+        }
+    }
+
     /// A watched session (ryueda 7.E) sees what changed on disk from its
     /// file events, and takes in its own writes, as a session checking
     /// every file does.
@@ -1756,10 +1822,20 @@ mod tests {
         s.refresh_changes().unwrap();
         let moved = s.board_scene_owners(&b).unwrap();
         assert_ne!(a, moved);
-        assert!(
-            s.flattened_len(&b) <= kept + 2,
-            "the old via's shape was pruned"
-        );
+        // What is kept is what a scene from nothing keeps, and the scene
+        // is that scene, over and over.
+        let mut dx = 1_000_000;
+        for _ in 0..4 {
+            let mut new = Session::open(s.root()).unwrap();
+            assert_eq!(
+                new.board_scene_owners(&b).unwrap(),
+                s.board_scene_owners(&b).unwrap()
+            );
+            assert_eq!(s.flattened_len(&b), new.flattened_len(&b), "pruned");
+            dx = -dx;
+            fx::move_via(dir.path(), dx);
+            s.refresh_changes().unwrap();
+        }
     }
 
     #[test]

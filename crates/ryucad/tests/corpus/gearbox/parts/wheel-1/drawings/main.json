@@ -27,7 +27,7 @@
     "v1": {
       "at": [
         "58.898 mm",
-        "150.342 mm"
+        "150.4 mm"
       ],
       "orient": "front",
       "sheet": "s1",
@@ -35,7 +35,7 @@
     },
     "v2": {
       "from": "v1",
-      "offset": "70.029 mm",
+      "offset": "70 mm",
       "sheet": "s1",
       "side": "top",
       "type": "projected"

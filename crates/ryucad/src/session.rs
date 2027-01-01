@@ -22,6 +22,7 @@
 use crate::activity::Files;
 use crate::assembly::{Model, Pins, Rebuild, Store};
 use crate::doc::assembly::Rev;
+use crate::doc::files::{Feature, PartFile};
 use crate::doc::id::Id;
 use crate::doc::project::{Part, Project};
 use crate::error::{Error, Result};
@@ -89,6 +90,8 @@ pub struct Session {
     /// it came from. Names are only added, so a reference whose name has
     /// gone can still say what it named.
     known: BTreeMap<(Id, Id), BTreeMap<ryukei::name::Name, Known>>,
+    /// How many names `known` holds, counted as they are learnt.
+    names: u64,
     /// What the session keeps only to answer faster (see [`Caches`]).
     caches: Caches,
     /// A revision's session: its files never change, and it never reads
@@ -105,6 +108,9 @@ pub struct Session {
     /// The project's cycles of assemblies, by the epoch and the pins they
     /// were found from.
     cycles: Option<(u64, String, Arc<crate::assembly::Cycles>)>,
+    /// The assembly a batch adds instances and mates to, as its last add
+    /// left it (#1931).
+    growing: Option<crate::growing::Growing>,
     /// Other worktrees' project files as last read, by their project
     /// folders: what a compare, diff or merge preview with a worktree
     /// reads, checked as this session's own files are.
@@ -119,11 +125,9 @@ pub struct Session {
     /// The work units each direct edit may spend: the user's
     /// `edit.budget`, read when the session opens and before each request.
     edit_budget: u64,
-    /// What the budget last counted the session holding besides parts'
-    /// rebuilds, by what it was counted from (the epoch, the names learnt,
-    /// the models and verdicts kept, the files kept open): counted again
-    /// only when one of them moves.
-    fixed_key: Option<[u64; 7]>,
+    /// The bytes of the project's files, outside `imports/` and in it, and
+    /// the epoch they were counted at: counted again once the files move.
+    file_bytes: Option<(u64, (u64, u64))>,
     /// Where this session's writes go (see [`Sink`]).
     sink: Sink,
 }
@@ -236,14 +240,16 @@ impl Session {
             synced: None,
             foreign_pins: BTreeMap::new(),
             known: BTreeMap::new(),
+            names: 0,
             caches: Caches::default(),
             frozen: false,
             revisions: Vec::new(),
             epoch: 0,
             labels: None,
             cycles: None,
+            growing: None,
             worktrees: BTreeMap::new(),
-            fixed_key: None,
+            file_bytes: None,
             job: Job::default(),
             heal_budget: heal_budget(),
             edit_budget: edit_budget(),
@@ -279,6 +285,23 @@ impl Session {
         self
     }
 
+    /// A budget of `max` bytes for a session that has none (no daemon's),
+    /// until [`Session::hold_everything`]; whether it was given one. Passing
+    /// it says nothing: nobody set it.
+    pub(crate) fn hold_within(&mut self, max: u64) -> bool {
+        if self.store.budget.on() {
+            return false;
+        }
+        self.store.budget.max = max;
+        self.store.budget.too_small = true;
+        true
+    }
+
+    /// Takes [`Session::hold_within`]'s budget away.
+    pub(crate) fn hold_everything(&mut self) {
+        self.store.budget = Default::default();
+    }
+
     /// Lets go of what the budget doesn't cover, once a request has
     /// answered: past it, the revisions' sessions let go of their parts'
     /// rebuilds first, then this one of its parts', least recently used
@@ -308,39 +331,41 @@ impl Session {
         if !self.store.budget.on() {
             return;
         }
-        let key = [
-            self.epoch,
-            self.known.len() as u64,
-            self.known.values().map(|n| n.len() as u64).sum(),
-            self.store.models.len() as u64,
-            self.caches.verdicts(),
-            crate::import::opened_bytes(),
-            self.store.results.len() as u64,
-        ];
-        if self.fixed_key == Some(key) {
-            return;
-        }
-        let (file_bytes, import_bytes) =
-            self.fresh
-                .stamps()
-                .snapshot()
-                .iter()
-                .fold((0, 0), |(f, i), (p, b)| {
-                    if p.starts_with("imports/") {
-                        (f, i + b.len() as u64)
-                    } else {
-                        (f + b.len() as u64, i)
-                    }
-                });
+        // Asked before each part a request rebuilds: nothing here walks the
+        // parts or the files, but for the files once they change (#2824).
+        let (file_bytes, import_bytes) = match self.file_bytes {
+            Some((epoch, bytes)) if epoch == self.epoch => bytes,
+            _ => {
+                let bytes = self
+                    .fresh
+                    .stamps()
+                    .snapshot()
+                    .iter()
+                    .fold((0, 0), |(f, i), (p, b)| {
+                        if p.starts_with("imports/") {
+                            (f, i + b.len() as u64)
+                        } else {
+                            (f + b.len() as u64, i)
+                        }
+                    });
+                self.file_bytes = Some((self.epoch, bytes));
+                bytes
+            }
+        };
+        debug_assert_eq!(
+            self.names,
+            self.known.values().map(|n| n.len() as u64).sum::<u64>(),
+            "counted as they were learnt"
+        );
         self.store.budget.fixed = crate::budget::Fixed {
             file_bytes,
             import_bytes,
-            names: key[2],
+            names: self.names,
             occurrences: self.store.assembly_occurrences(&self.project),
-            opened_bytes: key[5],
-            verdicts: key[4],
+            opened_bytes: crate::import::opened_bytes(),
+            verdicts: self.caches.verdicts(),
+            file_looks: self.caches.file_styles().looks(),
         };
-        self.fixed_key = Some(key);
     }
 
     /// The budget's state for `daemon status`: its bound, what it holds,
@@ -419,14 +444,16 @@ impl Session {
             synced: None,
             foreign_pins: from.foreign_pins.clone(),
             known: from.known.clone(),
+            names: from.names,
             caches: from.caches.for_revision(from.store.disk.clone()),
             frozen: true,
             revisions: Vec::new(),
             epoch: 0,
             labels: None,
             cycles: None,
+            growing: None,
             worktrees: BTreeMap::new(),
-            fixed_key: None,
+            file_bytes: None,
             job: from.job.clone(),
             heal_budget: from.heal_budget,
             edit_budget: from.edit_budget,
@@ -838,6 +865,119 @@ impl Session {
         }
     }
 
+    /// What it keeps of assembly `part` while a batch adds to it and
+    /// nothing else (#1931): `None` once anything else was written.
+    pub(crate) fn growing(&mut self, part: &Id) -> Option<&mut crate::growing::Growing> {
+        let epoch = self.epoch;
+        self.growing
+            .as_mut()
+            .filter(|g| g.epoch == epoch && g.part == *part)
+    }
+
+    /// Notes that the last write added a feature to assembly `part`, if
+    /// this session defers its solves: the next add may be cheaper.
+    pub(crate) fn grew(&mut self, part: &Id) {
+        #[cfg(test)]
+        if crate::growing::testing::OFF.get() {
+            return;
+        }
+        if self.defers_solves() {
+            self.growing = Some(crate::growing::Growing::new(part.clone(), self.epoch));
+        }
+    }
+
+    /// Writes instance or mate `f` as feature `id`, listed last, of the
+    /// assembly this session is growing, and takes both files in without
+    /// reading the assembly again (#1931): just what `save::save` leaves.
+    /// `false`, with nothing written, when it isn't growing `part` or `f`
+    /// changes more of it than its own entry (`Project::grow`).
+    pub(crate) fn grow(&mut self, part: &Id, id: &Id, f: &Feature) -> Result<bool> {
+        if self.growing(part).is_none() || !self.defers_solves() {
+            return Ok(false);
+        }
+        let Some(mut g) = self.growing.take() else {
+            return Ok(false);
+        };
+        let mut pieces = match g.pieces.take() {
+            Some(p) => p,
+            None => match self.project.pieces(&self.files(), part) {
+                Some(p) => p,
+                None => return Ok(false),
+            },
+        };
+        let p = self.project.part(part)?;
+        let Ok(file) = &p.file else {
+            return Ok(false);
+        };
+        // The item numbers `save::save` would leave: the same, but for a
+        // part the assembly places for the first time.
+        let mut items = file.items.clone();
+        let mut same = true;
+        if let Feature::Instance(i) = f {
+            let key = crate::doc::files::item_key(&i.part, &i.rev);
+            if !items.contains_key(&key) {
+                let before = ryupdm::items::placed(p);
+                let mut after = before.clone();
+                if !after.contains(&key) {
+                    after.push(key);
+                }
+                items = ryupdm::items::assigned(&items, &before, &after, true);
+                same = false;
+            }
+        }
+        let kept = g.list.take().filter(|_| same);
+        let list = match kept.and_then(|l| crate::growing::listed_after(&l, id)) {
+            Some(l) => l,
+            None => {
+                let mut list = PartFile {
+                    kind: file.kind,
+                    features: file.features.clone(),
+                    items: items.clone(),
+                };
+                list.features.push(id.clone());
+                crate::doc::canonical::to_string(&list.to_json())
+            }
+        };
+        let list_bytes = list.clone().into_bytes();
+        let bytes = crate::doc::canonical::to_string(&f.to_json()).into_bytes();
+        let one = (id, &bytes[..]);
+        if !(self.project).grow(part, &mut pieces, one, &list_bytes, items) {
+            return Ok(false);
+        }
+        let root = self.root().to_path_buf();
+        for (path, bytes) in [
+            (crate::doc::project::feature_path(&root, part, id), bytes),
+            (crate::doc::project::part_path(&root, part), list_bytes),
+        ] {
+            let rel = self.rel(&path);
+            let bytes = Bytes::from(bytes);
+            self.fresh.lay(&rel, Arc::clone(&bytes));
+            if let Sink::Capture { writes, .. } = &mut self.sink {
+                writes.insert(rel, Some(bytes));
+            }
+        }
+        self.after_change();
+        // The files read whole again say the same.
+        debug_assert!(
+            (self.project.pieces(&self.files(), part)).is_some_and(|p| p == pieces)
+                && self.project.parts[part]
+                    .file
+                    .as_ref()
+                    .is_ok_and(|f| { crate::doc::canonical::to_string(&f.to_json()) == list }),
+            "{part} grown by {id} isn't what its files hold"
+        );
+        g.epoch = self.epoch;
+        g.pieces = Some(pieces);
+        g.list = Some(list);
+        if let Feature::Instance(i) = f {
+            g.placeable.insert((i.part.clone(), i.rev.clone()));
+        }
+        self.growing = Some(g);
+        #[cfg(test)]
+        crate::growing::testing::GREW.set(crate::growing::testing::GREW.get() + 1);
+        Ok(true)
+    }
+
     /// The features noted to be judged for having no effect, taken.
     pub(crate) fn take_no_effect(&mut self) -> Vec<crate::mate::Judge> {
         match &mut self.sink {
@@ -964,11 +1104,13 @@ impl Session {
             live.get(id)
                 .is_some_and(|p| key.split('+').next() == Some(p.revision.as_str()))
         };
-        self.store.models.retain(|id, (key, _)| current(id, key));
+        self.store.models.retain(current);
         self.store
             .summaries
             .retain(|id, (key, ..)| current(id, key));
         self.store.budget.retain(|id| live.contains_key(id));
+        let styles = self.caches.file_styles_mut();
+        styles.retain(|id| live.contains_key(id));
         self.caches.changed(Moved::Files);
     }
 
@@ -1891,9 +2033,11 @@ impl Session {
         for (_, r) in &self.revisions {
             for (key, names) in &r.known {
                 let known = self.known.entry(key.clone()).or_default();
+                let had = known.len();
                 for (name, was) in names {
                     known.entry(*name).or_insert_with(|| was.clone());
                 }
+                self.names += (known.len() - had) as u64;
             }
         }
     }
@@ -1905,9 +2049,13 @@ impl Session {
         for (key, learnt) in names {
             match self.known.entry(key) {
                 Entry::Vacant(v) => {
-                    v.insert(learnt.into_iter().collect());
+                    self.names += v.insert(learnt.into_iter().collect()).len() as u64;
                 }
-                Entry::Occupied(mut o) => o.get_mut().extend(learnt),
+                Entry::Occupied(mut o) => {
+                    let had = o.get().len();
+                    o.get_mut().extend(learnt);
+                    self.names += (o.get().len() - had) as u64;
+                }
             }
         }
     }
@@ -2426,7 +2574,7 @@ mod tests {
         assert!(s.project().parts.contains_key(&id("p")));
     }
 
-    use crate::doc::files::{Feature, Manifest, PartFile, Placement, Primitive, PrimitiveType};
+    use crate::doc::files::{Manifest, Placement, Primitive, PrimitiveType};
     use crate::doc::project::{MANIFEST, feature_path, part_path, write_json};
     use crate::error::Code;
     use crate::rebuild::rebuild_part;

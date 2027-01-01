@@ -82,6 +82,7 @@ impl Live {
             truncated: c.truncated.clone(),
             notes: c.notes.clone(),
             uncapped: c.uncapped.clone(),
+            sums: c.sums.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
@@ -300,7 +301,7 @@ impl Live {
                 moved: Some(Default::default()),
                 ..drc::Dirty::default()
             };
-            let c = drc::check_edit(
+            let mut c = drc::check_edit(
                 p,
                 b,
                 s.clone(),
@@ -312,6 +313,7 @@ impl Live {
                 Some((old.preset.clone(), old.rules.clone(), old.read.clone())),
                 None,
             )?;
+            c.sums = old.sums.clone().carried(&dirty.refs);
             let moved = c.findings != old.findings;
             self.check = Some(Arc::new(c));
             self.spans = match next_spans {
@@ -324,6 +326,7 @@ impl Live {
         }
         let board = b.id.to_string();
         let old_shapes = self.check().shapes.clone();
+        let sums = self.check().sums.clone();
         // The copper is edited in place when nothing else holds it, else
         // a copy of it (ryueda 21.C: a dry run edits the kept state, and a
         // caller may still hold its check; never a rebuild for that).
@@ -402,15 +405,18 @@ impl Live {
                 let prev = (!most).then_some((raw, &mut dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
-                self.check = Some(Arc::new(drc::check_edit(
-                    p,
-                    b,
-                    s,
-                    Arc::new(conn),
-                    prev,
-                    Some(held),
-                    given,
-                )?));
+                let mut c = drc::check_edit(p, b, s, Arc::new(conn), prev, Some(held), given)?;
+                // A part's or a room's edit moves what a scope says of what
+                // it didn't write (a part's side and rooms): all is priced
+                // again then.
+                let scopes = (dirty.objs.iter()).any(|o| {
+                    use super::shapes::Obj;
+                    matches!(o, Obj::Placement(_) | Obj::Room(_))
+                });
+                if !most && !scopes {
+                    c.sums = sums.carried(&dirty.refs);
+                }
+                self.check = Some(Arc::new(c));
                 // Assembled whole: counted again by the next edit, if any.
                 self.spans = next_spans.unwrap_or_default();
                 self.pieces = pieces;
@@ -724,6 +730,52 @@ pub(crate) mod tests {
             ));
         }
         placed_with(&files)
+    }
+
+    /// A write prices only the lint findings it made or moved (ryueda 16.K,
+    /// #2367); a part's edit, or other preferences, price them all again.
+    #[test]
+    fn a_write_prices_only_what_moved() {
+        use crate::board::lint::{Lints, Prefs, Sums, summed};
+        // Right angles, far from each other.
+        let bent = |x: i64| [[x, 0], [x + 900_000, 0], [x + 900_000, 900_000]];
+        let many: Vec<(String, [[i64; 2]; 3])> = (0..12)
+            .map(|k| (format!("t{k}"), bent(3_000_000 * k)))
+            .collect();
+        let of = |v: &[(String, [[i64; 2]; 3])]| {
+            let files: Vec<(String, String)> = (v.iter())
+                .map(|(id, points)| {
+                    // Each its own net: a net's findings are judged whole.
+                    let v = serde_json::json!({"format": 1, "kind": "ryueda.track",
+                        "layer": "bottom", "net": format!("n{id}"), "points": points,
+                        "width_nm": 200_000});
+                    (format!("boards/b/tracks/{id}.json"), v.to_string())
+                })
+                .collect();
+            placed_with(&files)
+        };
+        let (_d, p, id) = of(&many);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let lints = Lints::default();
+        summed();
+        let first = Sums::of(live.check(), &lints);
+        let all = summed();
+        assert!(all >= 12, "{all}");
+        Sums::of(live.check(), &lints);
+        assert_eq!(summed(), 0, "the same check, the same sums");
+        // One track moved.
+        let mut moved = many.clone();
+        moved[5].1 = bent(3_000_000 * 5 + 400_000);
+        let (_d2, p2, _) = of(&moved);
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        let then = Sums::of(live.check(), &lints);
+        let some = summed();
+        assert!((1..=4).contains(&some), "{some} of {all}");
+        assert!(then.score == first.score && !then.findings().is_empty());
+        // Other prices: every one.
+        let other: Prefs = serde_json::from_value(serde_json::json!({"normalise_per": 7})).unwrap();
+        Sums::of(live.check(), &other.into());
+        assert!(summed() >= 12);
     }
 
     /// #2183: a track between two others decides whether they are
@@ -1546,6 +1598,210 @@ pub(crate) mod tests {
             // And back again: a pour that comes cuts what it covers.
             assert_eq!(live.update(&p, &p.boards[&id]).unwrap(), Update::Edited);
             as_rebuilt(&live, &p, &id, &format!("{what}, and back"));
+        }
+    }
+
+    /// #2216: a pour is filled by the rooms its neighbours, its own vias
+    /// and itself are in, so DRC finds nothing of its gaps; and a room
+    /// moved over the others refills it as a rebuild does.
+    #[test]
+    fn a_fill_follows_the_rooms_its_rules_name() {
+        use crate::board::file::CopperLayer::Bottom;
+        use ryu_copper::measure::{self, Body, BodyOptions};
+        use serde_json::json;
+        const MM: i64 = 1_000_000;
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        let via = |vid: &str, net: &str, x: i64| {
+            let v = json!({"format": 1, "kind": "ryueda.via", "net": net,
+                "at": [x * MM, 34 * MM], "drill_nm": 300_000, "diameter_nm": 600_000});
+            (format!("boards/b/vias/{vid}.json"), v.to_string())
+        };
+        // A room over one half of the pour, or over all of it.
+        let room = |x0: i64, x1: i64| {
+            let to = |x: i64, y: i64| json!({"type": "line", "to": [x * MM, y * MM]});
+            let edges = [to(x1, 26), to(x1, 42), to(x0, 42), to(x0, 26)];
+            let v = json!({"format": 1, "kind": "ryueda.room", "parts": {"part": "none"},
+                "contour": {"start": [x0 * MM, 26 * MM], "edges": edges}});
+            ("boards/b/rooms/r.json".to_owned(), v.to_string())
+        };
+        let rules = |scope: &serde_json::Value, set: &serde_json::Value| {
+            let v = json!({"format": 3, "kind": "ryueda.board-rules", "scoped":
+                {"p": {"priority": 1, "scope": scope, "set": set}}});
+            ("boards/b/rules.json".to_owned(), v.to_string())
+        };
+        let mut poured = rect_pour(&nets[0], Bottom, [28 * MM, 28 * MM], [42 * MM, 40 * MM], 0);
+        poured.islands = crate::board::pour::Islands::Keep;
+        let base = [
+            pour_file("p1", &poured),
+            via("v1", &nets[1], 30),
+            via("v2", &nets[1], 40),
+            via("own1", &nets[0], 33),
+            via("own2", &nets[0], 37),
+        ];
+        // From each via's copper to the fill, where they don't touch.
+        let gaps = |live: &Live| -> Vec<i64> {
+            let s = &live.check().shapes;
+            let fill = s.pours[0].polygons.body();
+            (["v1", "v2", "own1", "own2"].iter())
+                .map(|v| {
+                    let v = s.vias.iter().find(|x| x.id.as_str() == *v).unwrap();
+                    let v = Body::of_shape(&v.shape, &BodyOptions::default());
+                    measure::distance(&v, &fill).unwrap().nm
+                })
+                .collect()
+        };
+        let quiet = |live: &Live, what: &str| {
+            use crate::error::Code::{DrcClearance, DrcHoleClearance, RuleScopeUnreliable};
+            let bad: Vec<_> = (live.check().findings.iter())
+                .filter(|f| [DrcClearance, DrcHoleClearance, RuleScopeUnreliable].contains(&f.code))
+                .collect();
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+        };
+        let inside = json!({"region": "r"});
+        let touching = json!({"touching": "r"});
+        let gap = json!({"clearance_nm": 1_500_000});
+        // A setting, and the vias (of the room's half, first) it holds off.
+        for (scope, set, off) in [
+            (&inside, &gap, 0),
+            (
+                &touching,
+                &json!({"clearance_by": {"pour/via": 1_500_000}}),
+                0,
+            ),
+            (&inside, &json!({"hole_clearance_nm": 1_650_000}), 0),
+            (
+                &inside,
+                &json!({"connect": {"style": "none", "gap_nm": 1_500_000}}),
+                2,
+            ),
+        ] {
+            let with = |r: (String, String)| {
+                let scope = json!({"all": [{"kind": if set.get("hole_clearance_nm").is_some() {
+                    "hole"
+                } else {
+                    "via"
+                }}, scope]});
+                placed_with(&[&base[..], &[r, rules(&scope, set)]].concat())
+            };
+            let (_d, left, _) = with(room(26, 35));
+            let (_d2, right, _) = with(room(35, 44));
+            let mut live = Live::build(&left, &left.boards[&id]).unwrap();
+            for (p, i) in [(None, 0), (Some(&right), 1), (Some(&left), 0)] {
+                let what = format!("{set} by {scope}, the room over {i}");
+                if let Some(p) = p {
+                    live.update(p, &p.boards[&id]).unwrap();
+                    as_rebuilt(&live, p, &id, &what);
+                }
+                let g = gaps(&live);
+                let (held, not) = (g[off + i], g[off + 1 - i]);
+                assert!((1_500_000..1_505_000).contains(&held), "{what}: {g:?}");
+                assert!(not < 1_000_000, "{what}: {g:?}");
+                quiet(&live, &what);
+            }
+        }
+        // The pour's own rooms, by the outline it is filled in: inside one,
+        // it holds everything off; half inside, nothing.
+        let scope = json!({"all": [{"kind": "pour"}, inside]});
+        for (x1, held) in [(44, true), (35, false)] {
+            let files = [&base[..], &[room(26, x1), rules(&scope, &gap)]].concat();
+            let (_d, p, _) = placed_with(&files);
+            let live = Live::build(&p, &p.boards[&id]).unwrap();
+            let g = gaps(&live);
+            assert!(g[..2].iter().all(|g| (*g >= 1_500_000) == held), "{g:?}");
+            quiet(&live, "the pour's own");
+        }
+    }
+
+    /// #2216: openings follow the rooms their rules name, and move with a
+    /// room as a rebuild does.
+    #[test]
+    fn openings_follow_the_rooms_their_rules_name() {
+        use crate::board::rules::ViaMask;
+        use serde_json::json;
+        const MM: i64 = 1_000_000;
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        let first = Live::build(&p0, &p0.boards[&id]).unwrap();
+        let pads = first.check().shapes.pads.clone();
+        let far = |x: &&crate::board::shapes::PadInfo| {
+            let d = (x.at.x - pads[0].at.x).abs() + (x.at.y - pads[0].at.y).abs();
+            d > 6 * MM && x.occurrence != pads[0].occurrence
+        };
+        let ends = [&pads[0], pads.iter().find(far).unwrap()];
+        // A room round one pad and the via beside it, 2 mm each way.
+        let room = |i: usize| {
+            let (x, y, g) = (ends[i].at.x, ends[i].at.y, 2 * MM);
+            let to = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
+            let edges = [
+                to(x + g, y - g),
+                to(x + g, y + g),
+                to(x - g, y + g),
+                to(x - g, y - g),
+            ];
+            let v = json!({"format": 1, "kind": "ryueda.room", "parts": {"part": "none"},
+                "contour": {"start": [x - g, y - g], "edges": edges}});
+            ("boards/b/rooms/r.json".to_owned(), v.to_string())
+        };
+        let via = |i: usize| {
+            let at = [ends[i].at.x, ends[i].at.y + 3 * MM / 2];
+            let v = json!({"format": 1, "kind": "ryueda.via", "net": nets[0],
+                "at": at, "drill_nm": 300_000, "diameter_nm": 600_000});
+            (format!("boards/b/vias/v{i}.json"), v.to_string())
+        };
+        let hole = |i: usize| {
+            let at = [ends[i].at.x, ends[i].at.y - 3 * MM / 2];
+            let v = json!({"format": 1, "kind": "ryueda.hole", "at": at,
+                "drill_nm": 300_000, "pad_nm": 600_000, "plated": true});
+            (format!("boards/b/holes/h{i}.json"), v.to_string())
+        };
+        let rules = json!({"format": 3, "kind": "ryueda.board-rules", "scoped": {
+            "in": {"priority": 1, "scope": {"region": "r"}, "set": {
+                "mask": {"expansion_nm": 123_000}, "paste": {"margin_nm": -77_000},
+                "via_mask": "untented"}},
+        }});
+        let with = |i: usize| {
+            let rules = ("boards/b/rules.json".to_owned(), rules.to_string());
+            placed_with(&[via(0), via(1), hole(0), hole(1), room(i), rules])
+        };
+        let (_d, one, _) = with(0);
+        let (_d2, other, _) = with(1);
+        let mut live = Live::build(&one, &one.boards[&id]).unwrap();
+        for (p, i) in [(None, 0), (Some(&other), 1), (Some(&one), 0)] {
+            let what = format!("the room round {i}");
+            if let Some(p) = p {
+                live.update(p, &p.boards[&id]).unwrap();
+                as_rebuilt(&live, p, &id, &what);
+            }
+            let s = &live.check().shapes;
+            for k in [0, 1] {
+                let by = |x: &Option<crate::board::opening::Change>, nm: i64| {
+                    x.as_ref()
+                        .is_some_and(|c| c.change_nm == nm && c.source == "rule:in")
+                };
+                let pad = (s.pads.iter())
+                    .find(|x| x.reference == ends[k].reference)
+                    .unwrap();
+                let side = usize::from(!pad.top);
+                assert_eq!(by(&pad.openings.mask[side], 123_000), k == i, "{what}");
+                if pad.openings.paste[side].is_some() {
+                    assert_eq!(by(&pad.openings.paste[side], -77_000), k == i, "{what}");
+                }
+                let ring = (s.pads.iter())
+                    .find(|x| x.reference == format!("b:hole/h{k}"))
+                    .unwrap();
+                assert_eq!(by(&ring.openings.mask[0], 123_000), k == i, "{what}");
+                let via = (s.vias.iter())
+                    .find(|v| v.id.as_str() == format!("v{k}"))
+                    .unwrap();
+                assert_eq!(via.mask == ViaMask::Untented, k == i, "{what}");
+                let opened = s.layers["mask.top"]
+                    .iter()
+                    .any(|(o, _)| *o == format!("b:via/v{k}"));
+                assert_eq!(opened, k == i, "{what}");
+            }
+            let warned = crate::error::Code::RuleScopeUnreliable;
+            assert!(live.check().findings.iter().all(|f| f.code != warned));
         }
     }
 

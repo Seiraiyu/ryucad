@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use ryukei_testkit::Lcg;
 use ryumate::{
     Assembly, BodyState, Connector, Kind, Limits, Mate, MateState, Motion, On, Pattern, Pose,
-    Report, solve, solve_whole,
+    Report, solve, solve_starting_anew, solve_whole,
 };
 
 /// What both ways of solving must agree on: everything but the step
@@ -67,6 +67,58 @@ proptest! {
         prop_assert!(again.report.converged);
         prop_assert!(!again.report.changed);
         prop_assert_eq!(&again.poses, &s.poses);
+    }
+
+    /// A body held at one point, another of its points exactly half a turn
+    /// from where a second mate wants it, and a few more bodies hanging on
+    /// it: the first start leads nowhere and another holds (#2748). Through
+    /// the origin, along an axis and in binary fractions: elsewhere rounding
+    /// alone can tip the plain solve off, and the test would show nothing.
+    #[test]
+    fn mates_half_a_turn_apart_are_held(
+        seed in any::<u64>(),
+        hung in 0u32..4,
+        reach in (1i32..64, any::<bool>()).prop_map(|(r, back)| if back { -r } else { r }),
+        axis in 0usize..3,
+    ) {
+        let mut g = Lcg::new(seed);
+        let out = |by: i32| {
+            let mut p = [0.0; 3];
+            p[axis] = f64::from(by) / 64.0;
+            moved(p)
+        };
+        let mut asm = Assembly::default();
+        asm.bodies.insert(1, fixed(Pose::IDENTITY));
+        asm.bodies.insert(2, free(Pose::IDENTITY));
+        for (id, a, b) in [(1, out(0), out(0)), (2, out(-reach), out(reach))] {
+            asm.mates.insert(id, Mate { kind: Kind::Ball, a: on(1, a), b: on(2, b), limits: Limits::NONE });
+        }
+        for k in 3..3 + hung {
+            let mut at = || moved([(); 3].map(|()| g.next_f64(-64.0, 64.0).floor() / 64.0));
+            let (fa, fb) = (at(), at());
+            asm.bodies.insert(k, free(fa.then_after(&fb.inverse())));
+            asm.mates.insert(k, Mate { kind: Kind::Revolute { angle: None }, a: on(2, fa), b: on(k, fb), limits: Limits::NONE });
+        }
+        let plain = solve(&asm).unwrap();
+        // Nothing hangs on the body: the plain solve always stops short.
+        // With more on it, rounding may tip it off.
+        prop_assert!(hung > 0 || !plain.report.converged);
+        let s = solve_starting_anew(&asm).unwrap();
+        prop_assert!(s.report.converged, "{:?}", s.report);
+        prop_assert_eq!(s.anew, !plain.report.converged);
+    }
+
+    /// Whatever solves is solved to the same bits, stops and all: another
+    /// start is only for what doesn't.
+    #[test]
+    fn what_solves_keeps_its_bits(seed in any::<u64>()) {
+        let asm = troubled(seed);
+        let (plain, s) = (solve(&asm).unwrap(), solve_starting_anew(&asm).unwrap());
+        if plain.report.converged {
+            prop_assert_eq!(&s, &plain);
+        } else {
+            prop_assert!(s.report.converged || !s.anew || asm.mates.values().all(|m| m.limits.is_none()));
+        }
     }
 
     #[test]
@@ -164,4 +216,14 @@ proptest! {
         let s = solve(&asm).unwrap();
         prop_assert!(s.report.converged, "{:?}", s.report);
     }
+}
+
+/// Its first round fails and a later one, pinned at a stop, holds: started
+/// anew in the first, it came out at other poses.
+#[test]
+fn a_mechanism_that_holds_once_pinned_keeps_its_bits() {
+    let asm = troubled(3929);
+    let plain = solve(&asm).unwrap();
+    assert!(plain.report.converged);
+    assert_eq!(solve_starting_anew(&asm).unwrap(), plain);
 }

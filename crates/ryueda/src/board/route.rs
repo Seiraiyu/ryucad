@@ -419,12 +419,13 @@ pub fn track_add(
             .and_then(Value::as_str)
             .ok_or_else(|| invalid(format!("track {i} needs a net"), "net"))?;
         let net = net_of(&nets, &file.design, net)?;
-        let layer = layer_of(
-            field(a, "layer"),
-            super::stackup::copper_count(&p.presets, file),
-        )?;
+        let copper = super::stackup::copper_count(&p.presets, file);
+        let layer = layer_of(field(a, "layer"), copper)?;
         let width = match field(a, "width") {
-            None => rules.track_width_default(Some(net.as_str())).value,
+            None => {
+                let l = layer.index(copper).unwrap_or(0);
+                rules.track_width_on(Some(net.as_str()), l).value
+            }
             Some(v) => positive(v, unit, "width")?,
         };
         // A path with arcs is a contour object (ryueda 8.A).

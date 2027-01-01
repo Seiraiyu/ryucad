@@ -25,7 +25,7 @@ use super::fit::fit_pcurve;
 use super::implicit::Implicit;
 use super::inface::{Place, point_in_face_near};
 use super::ss::SurfaceHit;
-use crate::geom::intersect2::{Meet2, crossings_in};
+use crate::geom::intersect2::{Meet2, crossings_in, one_carrier};
 use crate::geom::{
     Box3, Circle, Circle2, Curve, Curve2, Ellipse2, Frame, Frame2, Line2, NurbsCurve2, Point2,
     Point3, Surface, Vector2,
@@ -1636,6 +1636,9 @@ fn signed_after_halving(f: &crate::geom::bernstein2::Bernstein2, depth: u32) -> 
 /// parameter to the pcurve's, and the edge's interval.
 type Edge2 = (EdgeId, Curve2, [f64; 2], [f64; 2]);
 
+/// A pcurve and the map from its edge's parameter to its own.
+type Mapped = (Curve2, [f64; 2]);
+
 /// Faces on one surface: each face's boundary cut where it crosses the
 /// other's, in the first face's parameter plane, and the pieces inside or
 /// along the other face kept as rims.
@@ -1674,6 +1677,10 @@ fn coincident_by(
     let common = super::coincide::common(surfaces[0], surfaces[1]);
     let plane = &common;
     let mut chains: [Vec<Edge2>; 2] = [Vec::new(), Vec::new()];
+    // Each edge's line or conic there, where it has one: its own pcurve,
+    // or the exact one of an edge whose own is a fitted spline (an edge
+    // held to resolution: a wider one's spline may lie closer to it).
+    let mut closed: [Vec<Option<Mapped>>; 2] = [Vec::new(), Vec::new()];
     for (k, &(body, face)) in faces.iter().enumerate() {
         for e in edges((body, face)) {
             let edge = &body.edges[e];
@@ -1712,6 +1719,13 @@ fn coincident_by(
                     },
                 }
             };
+            closed[k].push(match c2 {
+                Curve2::Nurbs2(_) if edge.tolerance.get() <= LINEAR_RESOLUTION => {
+                    exact().filter(|(c, _)| !matches!(c, Curve2::Nurbs2(_)))
+                }
+                Curve2::Nurbs2(_) => None,
+                _ => Some((c2.clone(), map)),
+            });
             chains[k].push((e, c2, map, edge.interval));
         }
     }
@@ -1720,9 +1734,9 @@ fn coincident_by(
     let mut rims = Vec::new();
     for k in 0..2 {
         let other = 1 - k;
-        for (e, c2, map, interval) in &chains[k] {
+        for (i, (e, c2, map, interval)) in chains[k].iter().enumerate() {
             let mut cuts: Vec<(f64, f64)> = Vec::new();
-            for (d, d2, dmap, dint) in &chains[other] {
+            for (j, (d, d2, dmap, dint)) in chains[other].iter().enumerate() {
                 // An edge both faces use meets itself all along: its only
                 // cuts are its own ends, which bound its pieces anyway. Its
                 // two fins' pcurves, fitted apart (healing's along a
@@ -1730,9 +1744,26 @@ fn coincident_by(
                 if one_body && d == e {
                     continue;
                 }
-                let range_a = interval.map(|t| map[0] + map[1] * t);
-                let range_b = dint.map(|t| dmap[0] + dmap[1] * t);
                 let tol = LINEAR_RESOLUTION;
+                let on = |map: &[f64; 2], r: &[f64; 2]| r.map(|t| map[0] + map[1] * t);
+                // Edges along one line or conic, one of them carrying a
+                // fitted spline: met as what they are, in closed form. The
+                // spline wanders across the other's circle within the
+                // tolerance, and the subdivision placed each crossing of
+                // the two (#2478: 56 s for a stub's rim in its bore, 2e-15
+                // rad apart, where both are one circle).
+                let (mut c2, mut map, mut d2, mut dmap) = (c2, map, d2, dmap);
+                if (matches!(c2, Curve2::Nurbs2(_)) || matches!(d2, Curve2::Nurbs2(_)))
+                    && let (Some((x, mx)), Some((y, my))) = (&closed[k][i], &closed[other][j])
+                    && shifts(x, on(mx, interval), y, on(my, dint), [pu, pv])
+                        .into_iter()
+                        .filter_map(|s| shifted(y, s))
+                        .any(|y| one_carrier((x, on(mx, interval)), (&y, on(my, dint)), tol))
+                {
+                    (c2, map, d2, dmap) = (x, mx, y, my);
+                }
+                let range_a = on(map, interval);
+                let range_b = on(dmap, dint);
                 for shift in shifts(c2, range_a, d2, range_b, [pu, pv]) {
                     let moved = shifted(d2, shift).ok_or(Failure::Uncertain)?;
                     let found = crossings_in((c2, range_a), (&moved, range_b), tol, m)
@@ -2587,6 +2618,88 @@ mod tests {
                 whole: true
             }
         );
+    }
+
+    /// A stub tangent to its block's bottom leaves its rim on the wall
+    /// with a fitted spline for a pcurve, though the rim is a circle.
+    /// Two such walls flush, one tilted by what a mate's solve leaves
+    /// (2e-15 rad), carry a spline and an exact circle of one circle:
+    /// each rim is met whole, as when nothing is tilted, not cut
+    /// wherever the spline wanders across the circle (#2478: 56 s).
+    /// A nanoradian moves the circle a quarter of a nanometre past the
+    /// wall's bottom edge it is tangent to, which may cut it there too.
+    #[test]
+    fn a_rim_fitted_as_a_spline_meets_its_circle_whole() {
+        use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+        let at = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z) * 1e-3);
+        let stub = Frame::new(
+            Point3::new(-0.248, 0.24, -0.129),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let block = primitive::block(OpKey(1), 0.058, 0.534, 0.044, &at(-299.0, -267.0, -149.0))
+            .unwrap()
+            .0;
+        let stub = primitive::cylinder(OpKey(2), 0.02, 0.058, &Rigid::from_frame(&stub))
+            .unwrap()
+            .0;
+        let posed = |place: Rigid| {
+            let tool = |body, place| Tool {
+                key: ToolKey(1),
+                body,
+                place,
+            };
+            boolean(
+                OpKey(3),
+                BooleanOp::Unite,
+                &block,
+                &[tool(&stub, Rigid::IDENTITY)],
+            )
+            .unwrap()
+            .0
+            .transformed(&place)
+            .unwrap()
+        };
+        let wall = |b: &Body| {
+            b.faces()
+                .find(|&f| {
+                    b.face_loops(f).flat_map(|l| b.loop_fins(l)).any(|fin| {
+                        let own = b.fins[fin].pcurve.unwrap().curve;
+                        matches!(b.curves2[own], Curve2::Nurbs2(_))
+                            && matches!(b.curves[b.edges[b.fins[fin].edge].curve], Curve::Circle(_))
+                    })
+                })
+                .expect("the stub's rim has a fitted pcurve on the wall")
+        };
+        let a = posed(Rigid::IDENTITY);
+        for (tilt, most) in [(0.0, 1), (2e-15, 1), (-2e-15, 1), (-1e-9, 3)] {
+            let turned = Frame::new(
+                Point3::ORIGIN,
+                Vector3::new(0.0, tilt, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let b = posed(Rigid::from_frame(&turned));
+            let FaceMeet::Coincident { rims, .. } =
+                face_face((&a, wall(&a)), (&b, wall(&b))).unwrap()
+            else {
+                panic!("the walls are one plane");
+            };
+            for (k, body) in [&a, &b].into_iter().enumerate() {
+                let round = rims
+                    .iter()
+                    .filter(|r| {
+                        r.of == k
+                            && matches!(body.curves[body.edges[r.edge].curve], Curve::Circle(_))
+                    })
+                    .count();
+                assert!(
+                    (1..=most).contains(&round),
+                    "tilt {tilt:e}, wall {k}: {round} pieces"
+                );
+            }
+        }
     }
 
     #[test]

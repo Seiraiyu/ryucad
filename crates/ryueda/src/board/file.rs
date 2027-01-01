@@ -25,15 +25,17 @@ pub const NEWEST: u64 = 2;
 pub const PLACEMENT_NEWEST: u64 = 3;
 /// The newest drawing format read: 2 when a text says whether it reads
 /// mirrored (ryueda 26.B, #1814), 3 when it aligns its lines (`justify`,
-/// ryueda 27.C, #2191), else 1.
-pub const DRAWING_NEWEST: u64 = 3;
+/// ryueda 27.C, #2191), 4 when it holds its own outline (`outline`,
+/// #2331), else 1.
+pub const DRAWING_NEWEST: u64 = 4;
 /// The newest board format read: 4 when its stackup holds loss data
 /// (`roughness_nm`, `er_at_hz`, ryueda 12.D), 3 when an envelope set its
 /// shape (`mcad`, ryueda 9.C), else as `NEWEST` says; 5 when its envelope
 /// carried a thickness (`mcad.thickness_nm`, ryueda 20.A); 6 when its
 /// stackup holds roles, nets, forms, spans, a finish, colours or a
-/// thickness tolerance (ryueda 19.D).
-pub const BOARD_NEWEST: u64 = 6;
+/// thickness tolerance (ryueda 19.D); 7 while a text of it holds its own
+/// outline (`outlined_texts`, #2331).
+pub const BOARD_NEWEST: u64 = 7;
 /// The newest hole and keepout format read: 2 when an envelope wrote the
 /// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
 pub const NEWEST_ITEM: u64 = 2;
@@ -422,6 +424,36 @@ pub struct Board {
     /// The envelope that set its outline and cutouts (ryueda 9.C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcad: Option<Mcad>,
+    /// Whether a drawing of it holds its own outline (#2331). It says
+    /// nothing the drawings don't: a ryueda that can't read one leaves it out
+    /// of DRC and a package without a word, but refuses a board of a newer
+    /// format. `write::commit` keeps it true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outlined_texts: bool,
+}
+
+/// A `board.json`'s bytes read, or `None` where they can't be.
+pub(crate) fn read_board(bytes: &[u8]) -> Option<Board> {
+    crate::doc::read(bytes, BOARD_FILE, BOARD_KIND, BOARD_NEWEST).ok()
+}
+
+/// A board as its file holds it, at the format it needs.
+pub(crate) fn board_text(b: &Board) -> String {
+    let v = serde_json::to_value(b).expect("file types serialize");
+    crate::doc::to_string(&v, BOARD_KIND, crate::conn::format_of(BOARD_KIND, &v))
+}
+
+/// A drawing's bytes read, or `None` where they can't be.
+pub(crate) fn read_drawing(bytes: &[u8]) -> Option<crate::footprint::Graphic> {
+    crate::doc::read(bytes, DRAWINGS, DRAWING_KIND, DRAWING_NEWEST).ok()
+}
+
+/// Whether a drawing's bytes hold a text's own outline (#2331). Only those
+/// with the word are read: a board has thousands.
+pub(crate) fn holds_outline(bytes: &[u8]) -> bool {
+    let word = b"\"outline\"";
+    bytes.windows(word.len()).any(|w| w == word)
+        && read_drawing(bytes).is_some_and(|g| g.shape.has_outline())
 }
 
 /// One closed contour: from `start`, each edge to its `to`; closed when
@@ -973,7 +1005,7 @@ mod tests {
             crate::conn::format_of(KEEPOUT_KIND, &json!({"keeps": []})),
             1
         );
-        assert_eq!(crate::merge::newest(BOARD_KIND), Some(6));
+        assert_eq!(crate::merge::newest(BOARD_KIND), Some(7));
         assert_eq!(crate::merge::newest(HOLE_KIND), Some(HOLE_NEWEST));
         assert_eq!(crate::merge::newest(KEEPOUT_KIND), Some(2));
     }
@@ -1067,6 +1099,19 @@ mod tests {
         assert_eq!(value(&d, DRAWING_KIND), j);
         let text = doc::to_string(&d, DRAWING_KIND, 3);
         let e = doc::read::<crate::footprint::Graphic>(text.as_bytes(), "d.json", DRAWING_KIND, 2)
+            .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::FormatTooNew);
+        // Its own outline (#2331): format 4, which a reader of 3 calls too
+        // new.
+        j["outline"] = json!({"text": j["text"], "size_nm": [1, 1], "thickness_nm": 1,
+            "justify": "left", "polygons": [[[[0, 0], [9, 0], [0, 9]]]]});
+        j["format"] = json!(4);
+        let d: crate::footprint::Graphic =
+            doc::from_value(j.clone(), "d.json", DRAWING_KIND, DRAWING_NEWEST).unwrap();
+        assert_eq!(value(&d, DRAWING_KIND), j);
+        assert!(d.shape.outline().is_some());
+        let text = doc::to_string(&d, DRAWING_KIND, 4);
+        let e = doc::read::<crate::footprint::Graphic>(text.as_bytes(), "d.json", DRAWING_KIND, 3)
             .unwrap_err();
         assert_eq!(e.code, crate::error::Code::FormatTooNew);
     }
@@ -1221,7 +1266,12 @@ mod tests {
             crate::conn::format_of(BOARD_KIND, &json!({"name": "b", "mcad": plain})),
             3
         );
-        assert_eq!(BOARD_NEWEST, 6);
+        // An outlined text among its drawings is 7, and only while it is there.
+        assert_eq!(
+            crate::conn::format_of(BOARD_KIND, &json!({"name": "b", "outlined_texts": true})),
+            7
+        );
+        assert_eq!(BOARD_NEWEST, 7);
     }
 
     #[test]

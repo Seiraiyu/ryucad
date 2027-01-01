@@ -14,11 +14,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod headers;
 pub mod http;
 #[cfg(feature = "cad")]
 pub mod lock;
 pub mod parts;
 pub mod read;
+pub mod secret;
 
 /// Where the cache keeps what a fetch found at the remote's `HEAD`.
 pub const HEAD_REF: &str = "refs/ryucad/head";
@@ -46,11 +48,27 @@ pub struct Fetched {
     pub before: BTreeMap<String, String>,
 }
 
-/// The URL as the cache keys it: without a trailing `/` or `.git`, and
+/// `url` as Git reads it: a Windows path in its verbatim form,
+/// `\\?\C:\cad\lib` (what `std::fs::canonicalize` gives there), is
+/// `C:\cad\lib`, which Git otherwise takes for a host and a path (#2625).
+/// Any other is as it was.
+pub fn plain(url: &str) -> &str {
+    match url.strip_prefix(r"\\?\") {
+        Some(rest)
+            if matches!(rest.as_bytes(), [drive, b':', b'\\', ..]
+                if drive.is_ascii_alphabetic()) =>
+        {
+            rest
+        }
+        _ => url,
+    }
+}
+
+/// The URL as the cache keys it: [`plain`], without a trailing `/` or `.git`, and
 /// with an `http(s)://` URL's scheme and host in lower case, so the
 /// spellings of one repository share its folder.
 pub fn normalize(url: &str) -> String {
-    let mut u = url.trim().trim_end_matches('/').to_owned();
+    let mut u = plain(url.trim()).trim_end_matches('/').to_owned();
     if let Some(s) = u.strip_suffix(".git") {
         u = s.to_owned();
     }
@@ -265,28 +283,7 @@ fn fetch_into(
     branches: &BTreeSet<String>,
     stall: Duration,
 ) -> Result<gix::Repository> {
-    let failed = |e: &dyn std::fmt::Display| {
-        let reason = e.to_string();
-        // Credential helpers never prompt (#382): say how to sign in.
-        let lower = reason.to_lowercase();
-        let hint = if ["credential", "authenticat", "401", "403"]
-            .iter()
-            .any(|w| lower.contains(w))
-        {
-            format!(
-                "; sign in once with `git ls-remote {url}` in a terminal, and Git's \
-                 credential helper keeps it"
-            )
-        } else {
-            String::new()
-        };
-        Error::new(
-            Code::DependencyFetchFailed,
-            format!("fetching {url} failed: {e}{hint}"),
-        )
-        .with("url", url)
-        .with("reason", e.to_string())
-    };
+    let failed = |e: &(dyn std::error::Error + 'static)| failure(url, e);
     let mut specs = vec![
         format!("+HEAD:{HEAD_REF}"),
         "+refs/tags/ryupdm/*:refs/tags/ryupdm/*".to_owned(),
@@ -309,7 +306,7 @@ fn fetch_into(
         config.commit().map_err(|e| failed(&e))?;
     }
     let remote = repo
-        .remote_at(url)
+        .remote_at(plain(url))
         .map_err(|e| failed(&e))?
         .with_refspecs(
             specs.iter().map(String::as_str),
@@ -321,7 +318,7 @@ fn fetch_into(
     if url.starts_with("https://") || url.starts_with("http://") {
         let parsed = gix::Url::try_from(url).map_err(|e| failed(&e))?;
         let transport = gix::protocol::transport::client::blocking_io::http::connect_http(
-            http::Ureq::stalling_after(stall),
+            http::Ureq::stalling_after(stall).with_headers(headers::of(&repo, url)),
             parsed,
             gix::protocol::transport::Protocol::V2,
             false,
@@ -336,6 +333,76 @@ fn fetch_into(
     let path = repo.path().to_owned();
     drop(repo);
     gix::open(path).map_err(git_error)
+}
+
+/// `dependency_fetch_failed` for `url` and what stopped the fetch: the
+/// error's own words first, then each cause under it (#2186), and never a
+/// credential ([`secret::reason`]).
+fn failure(url: &str, e: &(dyn std::error::Error + 'static)) -> Error {
+    let causes = causes(e);
+    let first = causes[0].to_lowercase();
+    // Credential helpers never prompt (#382): say how to sign in. A bare
+    // number counts only in the error's own words: a cause holds ports
+    // and system error numbers.
+    let sign_in = ["credential", "authenticat", "401", "403"]
+        .iter()
+        .any(|w| first.contains(w))
+        || causes[1..].iter().any(|c| {
+            let c = c.to_lowercase();
+            ["credential", "authenticat", "http 403", "http status 401"]
+                .iter()
+                .any(|w| c.contains(w))
+        });
+    let reason = secret::reason(&causes.join(": "), url);
+    let shown = ryu_doc::address::guarded(url).0;
+    let hint = if sign_in {
+        format!(
+            "; sign in once with `git ls-remote {shown}` in a terminal, and Git's \
+             credential helper keeps it"
+        )
+    } else {
+        String::new()
+    };
+    Error::new(
+        Code::DependencyFetchFailed,
+        format!("fetching {shown} failed: {reason}{hint}"),
+    )
+    .with("url", shown)
+    .with("reason", reason)
+}
+
+/// `e`'s text on one line, without the request to a credential helper
+/// that gix ends one with (`Could not obtain identity for context: …`):
+/// it names the user, which may be a token.
+fn own_words(e: &dyn std::error::Error) -> String {
+    let text = e.to_string();
+    let own = text.split(" for context:").next().unwrap_or_default();
+    own.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `e` in its own words, then those of each error under it, leaving out
+/// what an earlier one already says. gix keeps its causes beside the
+/// error it displays, so its own are asked for.
+fn causes(e: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    let mut out = vec![own_words(e)];
+    let mut add = |e: &dyn std::error::Error| {
+        let text = own_words(e);
+        if !text.is_empty() && !out.iter().any(|had| had.contains(&text)) {
+            out.push(text);
+        }
+    };
+    if let Some(g) = e.downcast_ref::<gix::Error>() {
+        for e in g.iter_errors() {
+            add(e);
+        }
+    } else {
+        let mut next = e.source();
+        while let Some(e) = next {
+            add(e);
+            next = e.source();
+        }
+    }
+    out
 }
 
 /// Negotiates and receives a pack over `connection`, whatever carries it.
@@ -353,6 +420,8 @@ fn receive<T: gix::protocol::transport::client::blocking_io::Transport>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use crate::history::tests::git;
 
@@ -397,6 +466,40 @@ pub(crate) mod tests {
             folder("https://github.com/acme/y")
         );
         assert_eq!(folder("file:///srv/x").len(), 36);
+    }
+
+    #[test]
+    fn a_verbatim_windows_path_is_its_plain_one() {
+        assert_eq!(plain(r"\\?\C:\cad\lib"), r"C:\cad\lib");
+        assert_eq!(normalize(r"\\?\C:\cad\lib"), normalize(r"C:\cad\lib"));
+        assert_eq!(folder(r"\\?\C:\cad\lib"), folder(r"C:\cad\lib"));
+        // No drive's path, and nothing else, is read otherwise.
+        for u in [
+            r"\\?\UNC\server\share\lib",
+            r"\\?\C:",
+            r"\\server\share\lib",
+            r"C:\cad\lib",
+            "/srv/git/lib",
+            "https://example.com/lib",
+        ] {
+            assert_eq!(plain(u), u);
+        }
+    }
+
+    /// #2625: what `canonicalize` gives on Windows is fetched.
+    #[cfg(windows)]
+    #[test]
+    fn a_fetch_reads_a_verbatim_windows_path() {
+        let up = tempfile::tempdir().unwrap();
+        upstream(up.path(), "lib", "main");
+        let path = up.path().canonicalize().unwrap();
+        let u = path.to_str().unwrap();
+        assert!(u.starts_with(r"\\?\"), "{u}");
+        let cached = tempfile::tempdir().unwrap();
+        let cache = Cache::new(cached.path());
+        let f = cache.fetch(u, &["lib"]).unwrap();
+        assert_eq!(f.head, git(up.path(), &["rev-parse", "HEAD"]).trim());
+        assert!(cache.open(plain(u)).unwrap().is_some());
     }
 
     #[test]
@@ -500,6 +603,266 @@ pub(crate) mod tests {
         assert_eq!(e.code, Code::DependencyFetchFailed, "{e:?}");
         assert_eq!(e.code.exit_code(), 4);
         assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Every secret the tests below hide in what a fetch is given starts
+    /// with `s3cret`.
+    fn no_secret(e: &Error) {
+        let all = format!("{} {} {e:?} {e}", e.message, e.details);
+        assert!(!all.contains("s3cret"), "{all}");
+    }
+
+    /// Fetches `url` into a fresh cache, which fails.
+    fn refused(url: &str) -> Error {
+        let cached = tempfile::tempdir().unwrap();
+        let cache = Cache::new(cached.path());
+        let e = cache.fetch(url, &[""]).unwrap_err();
+        assert_eq!(e.code, Code::DependencyFetchFailed, "{e:?}");
+        let reason = e.details["reason"].as_str().unwrap();
+        assert!(e.message.contains(reason), "{e:?}");
+        no_secret(&e);
+        e
+    }
+
+    fn reason(e: &Error) -> &str {
+        e.details["reason"].as_str().unwrap()
+    }
+
+    /// A failed fetch says what is under Git's own words (#2186).
+    #[test]
+    fn a_failed_fetch_gives_the_cause_under_gits_words() {
+        let (base, _) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let e = refused(&format!("{base}/lib.git"));
+        assert!(
+            reason(&e).starts_with("Transport handshake failed: "),
+            "{e:?}"
+        );
+        assert!(
+            reason(&e).ends_with("the server answered HTTP 503"),
+            "{e:?}"
+        );
+        assert!(!e.message.contains("git ls-remote"), "{e:?}");
+        // Nobody listens: the system's words, whatever they are here.
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let e = refused(&format!("http://127.0.0.1:{port}/lib.git"));
+        assert!(reason(&e).contains("handshake failed: "), "{e:?}");
+        assert!(reason(&e).contains("io: "), "{e:?}");
+        // No right to it: how to sign in.
+        let (base, _) = http::tests::answering(&["HTTP/1.1 403 Forbidden"]);
+        let e = refused(&format!("{base}/lib.git"));
+        assert!(e.message.contains("git ls-remote"), "{e:?}");
+    }
+
+    /// A credential in the URL reaches neither message nor details, sent
+    /// or not.
+    #[test]
+    fn a_failed_fetch_hides_a_credential_in_its_url() {
+        let (base, _) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let host = base.strip_prefix("http://").unwrap();
+        for who in [
+            "s3cret-user@",
+            "s3cret-user:s3cret-pass@",
+            "s3cret-user:s3cret/s3cret-pass@",
+        ] {
+            let e = refused(&format!("http://{who}{host}/lib.git"));
+            assert_eq!(e.details["url"], format!("http://***@{host}/lib.git"));
+        }
+        let e = refused(&format!("{base}/lib.git?token=s3cret-query"));
+        assert_eq!(e.details["url"], format!("{base}/lib.git?***"));
+        let e = refused(&format!("{base}/lib.git"));
+        assert_eq!(e.details["url"], format!("{base}/lib.git"));
+    }
+
+    /// A 401 has gix ask Git's credential helpers for the URL's user, and
+    /// where they have no login its error names that user, a token's place.
+    #[test]
+    fn a_refused_login_hides_the_user_it_was_for() {
+        let (base, seen) = http::tests::answering(&[
+            "HTTP/1.1 401 Unauthorized",
+            "WWW-Authenticate: Basic realm=\"x\"",
+        ]);
+        let host = base.strip_prefix("http://").unwrap();
+        for who in ["s3cret-user@", "s3cret'user@", "s3cret%27user@"] {
+            let e = refused(&format!("http://{who}{host}/lib.git"));
+            assert_eq!(e.details["url"], format!("http://***@{host}/lib.git"));
+            assert!(e.message.contains("git ls-remote"), "{e:?}");
+            assert!(!e.message.contains('\n'), "{e:?}");
+        }
+        assert!(seen.lock().unwrap().len() >= 3, "each was sent");
+    }
+
+    /// A credential in a header, as gix sends one a helper gave: the server
+    /// gets it, and the error doesn't. (Over `http://` gix never sends one,
+    /// so the client is asked as gix would ask it.)
+    #[test]
+    fn a_failed_fetch_hides_a_credential_in_a_header() {
+        use gix::protocol::transport::client::blocking_io::http::Http;
+        use std::io::Read;
+        let (base, seen) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let base = format!("{base}/lib.git");
+        // The second is one no request can carry.
+        for header in [
+            "Authorization: Basic s3cret-pass",
+            "Authorization: Basic s3cret-pass\u{1}",
+        ] {
+            let mut client = http::Ureq::default();
+            let mut got = client
+                .get(&format!("{base}/info/refs"), &base, [header])
+                .unwrap();
+            let e = got.headers.read(&mut [0; 8]).unwrap_err();
+            let e = failure(&base, &e);
+            no_secret(&e);
+            assert!(!reason(&e).is_empty(), "{e:?}");
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(
+            seen[0].contains("s3cret-pass"),
+            "the header was sent: {seen:?}"
+        );
+    }
+
+    /// A credential in where a server redirects to: the host is told,
+    /// nothing else of it.
+    #[test]
+    fn a_failed_fetch_hides_a_credential_in_a_redirect() {
+        let (there, seen) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let host = there.strip_prefix("http://").unwrap();
+        let to = format!(
+            "http://s3cret-user:s3cret-pass@{host}/s3cret-path/lib.git/info/refs?service=git-upload-pack&t=s3cret-query"
+        );
+        let (base, _) = http::tests::answering(&["HTTP/1.1 302 Found", &format!("Location: {to}")]);
+        refused(&format!("{base}/lib.git"));
+        let seen = seen.lock().unwrap().join("\n");
+        assert!(
+            seen.contains("s3cret-path"),
+            "the redirect was followed: {seen}"
+        );
+        // One that can't be read: ureq's error quotes it.
+        let (base, _) = http::tests::answering(&["HTTP/1.1 302 Found", "Location: s3cret-path-é"]);
+        refused(&format!("{base}/lib.git"));
+    }
+
+    /// Fetches `url` into a fresh repository whose configuration ends with
+    /// `config`.
+    fn fetched_with(config: &str, url: &str) -> Result<()> {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        gix::init_bare(folder.path()).unwrap();
+        let file = folder.path().join("config");
+        let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        file.write_all(config.as_bytes()).unwrap();
+        let repo = gix::open(folder.path()).unwrap();
+        fetch_into(repo, url, &BTreeSet::new(), Duration::from_secs(60)).map(drop)
+    }
+
+    /// A served repository, its server's URL and the requests it gets.
+    fn served() -> (tempfile::TempDir, String, Arc<Mutex<Vec<String>>>) {
+        let folder = tempfile::tempdir().unwrap();
+        let up = folder.path().join("lib");
+        std::fs::create_dir(&up).unwrap();
+        upstream(&up, "", "main");
+        let (base, seen) = http::tests::serve_seen(folder.path());
+        (folder, base, seen)
+    }
+
+    /// `http.extraHeader`, plain and for a URL, goes with every request of
+    /// a fetch to the repository's server, after a move on it too (#2689).
+    #[test]
+    fn a_fetch_sends_the_headers_git_is_set_to() {
+        let (_folder, base, seen) = served();
+        let config = format!(
+            "[http]\n\textraHeader = X-Plain: one\n\
+             [http \"{base}/\"]\n\textraHeader = \"Authorization: Basic s3cret\"\n\
+             [http \"https://other.invalid/\"]\n\textraHeader = X-Other: no\n"
+        );
+        for path in ["/lib/.git", "/moved/lib/.git"] {
+            seen.lock().unwrap().clear();
+            fetched_with(&config, &format!("{base}{path}")).unwrap();
+            let seen = seen.lock().unwrap();
+            assert!(seen.iter().any(|h| h.starts_with("POST ")), "{seen:?}");
+            for h in seen.iter() {
+                assert!(h.contains("x-plain: one\n"), "{h}");
+                assert!(h.contains("authorization: Basic s3cret\n"), "{h}");
+                assert!(!h.contains("x-other"), "{h}");
+            }
+        }
+        // An empty value takes them back.
+        seen.lock().unwrap().clear();
+        let config = "[http]\n\textraHeader = X-Plain: one\n\textraHeader =\n";
+        fetched_with(config, &format!("{base}/lib/.git")).unwrap();
+        assert!(!seen.lock().unwrap().join("").contains("x-plain"));
+    }
+
+    /// The other server a redirect leads to gets none of them, in the
+    /// request redirected or those after it.
+    #[test]
+    fn a_redirect_to_another_server_takes_no_header_with_it() {
+        let (_folder, there, seen) = served();
+        let to = format!("Location: {there}/lib/.git/info/refs?service=git-upload-pack");
+        let (base, first) = http::tests::answering(&["HTTP/1.1 302 Found", &to]);
+        let config = "[http]\n\textraHeader = X-Token: s3cret\n\
+                      \textraHeader = \"Authorization: Basic s3cret\"\n";
+        fetched_with(config, &format!("{base}/lib/.git")).unwrap();
+        let first = first.lock().unwrap().join("").to_lowercase();
+        assert!(first.contains("x-token: s3cret"), "{first}");
+        assert!(first.contains("authorization: basic s3cret"), "{first}");
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|h| h.starts_with("POST ")), "{seen:?}");
+        assert!(!seen.join("").contains("s3cret"), "{seen:?}");
+    }
+
+    /// A redirect that climbs, from a server that takes a path as it
+    /// stands, is followed with a header set as without.
+    #[test]
+    fn a_redirect_with_dots_in_it_is_followed_with_a_header_set() {
+        let (_folder, base, seen) = served();
+        for config in ["", "[http]\n\textraHeader = X-Token: one\n"] {
+            fetched_with(config, &format!("{base}/up/lib/.git")).unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        let sent = seen.iter().filter(|h| h.contains("x-token: one"));
+        assert!(
+            sent.clone().any(|h| h.starts_with("POST /lib/")),
+            "{seen:?}"
+        );
+        assert!(!seen.join("").contains(".."), "{seen:?}");
+    }
+
+    /// No refusal says what a header held, sent or not.
+    #[test]
+    fn a_failed_fetch_hides_the_headers_git_is_set_to() {
+        let config = "[http]\n\textraHeader = \"Authorization: Basic s3cret\"\n";
+        let unsendable = "[http]\n\textraHeader = \"X-Token: s3cret\\b\"\n";
+        let badly_named = "[http]\n\textraHeader = \"s3cret name: s3cret\"\n";
+        let refusals: [&[&str]; 4] = [
+            &["HTTP/1.1 503 Unavailable"],
+            &[
+                "HTTP/1.1 401 Unauthorized",
+                "WWW-Authenticate: Basic realm=\"x\"",
+            ],
+            &["HTTP/1.1 302 Found", "Location: /round"],
+            &[
+                "HTTP/1.1 302 Found",
+                "Location: ssh://s3cret@h.invalid/s3cret",
+            ],
+        ];
+        for refusal in refusals {
+            let (base, seen) = http::tests::answering(refusal);
+            let u = format!("{base}/lib.git");
+            let e = fetched_with(config, &u).unwrap_err();
+            assert_eq!(e.code, Code::DependencyFetchFailed);
+            no_secret(&e);
+            let sent = seen.lock().unwrap().len();
+            assert!(sent > 0 && seen.lock().unwrap()[0].contains("s3cret"));
+            for config in [unsendable, badly_named] {
+                no_secret(&fetched_with(config, &u).unwrap_err());
+            }
+            assert_eq!(seen.lock().unwrap().len(), sent, "neither can be sent");
+        }
     }
 
     #[test]

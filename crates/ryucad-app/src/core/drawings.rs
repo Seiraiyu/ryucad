@@ -126,7 +126,7 @@ impl Note {
 }
 
 /// One finding of the drawing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Finding {
     pub code: String,
     pub severity: String,
@@ -134,6 +134,14 @@ pub struct Finding {
     pub sheet: Option<String>,
     pub view: Option<String>,
     pub annotation: Option<String>,
+}
+
+impl Finding {
+    /// The annotation or view it is about.
+    pub fn pick(&self) -> Option<Pick> {
+        let view = || self.view.clone().map(Pick::View);
+        self.annotation.clone().map(Pick::Annotation).or_else(view)
+    }
 }
 
 /// The chosen sheet, as `drawing.get --items` built it.
@@ -562,6 +570,8 @@ pub struct Tile {
     pub camera: Option<Camera>,
     /// What was last clicked.
     pub selected: Option<Pick>,
+    /// The finding last pressed, written in full under their table.
+    pub finding: Option<Finding>,
     /// The chosen dimension's form.
     pub form: Option<DimensionForm>,
     /// A write on its way.
@@ -624,8 +634,19 @@ impl Tile {
         if same {
             return Some((w.ops, w.form));
         }
-        self.note =
-            Some("Someone changed the drawing while you edited it, so nothing was written".into());
+        // Another drawing was chosen meanwhile: nothing says that anyone
+        // changed the first one, only that it isn't the one shown.
+        let left =
+            (self.sheet.as_ref()).is_some_and(|s| s.part != w.part || s.drawing != w.drawing);
+        self.note = Some(match left {
+            true => format!(
+                "Your change to {} wasn't saved: another drawing was opened first. Make it again there",
+                w.drawing
+            ),
+            false => {
+                "Someone changed the drawing while you edited it, so nothing was written".into()
+            }
+        });
         None
     }
 

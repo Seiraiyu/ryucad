@@ -85,3 +85,4 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
 
 - The window takes `ryu-app`'s band, tabs and buttons: see ryucad-app.md's section of the same name. The band shows `App::open_name` (the catalogue's folder), which the title begins with.
 - The People strip has a panel of its own under the band. No button here is a group's main one yet.
+- **Strips** (ryucad 59.F): the navigator, Item and ECO are in sections, each a `panel::strip` from edge to edge with its count. Item's and ECO's first strip is the number and name, with the state at its right. The lists' own rows and tables are as they were.

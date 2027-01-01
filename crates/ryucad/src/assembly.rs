@@ -911,7 +911,7 @@ pub struct Store {
     /// Each part's model at `working` (not an assembly's), by the
     /// revision it was built from: what assemblies place, kept when the
     /// budget lets the part's rebuild go.
-    pub models: BTreeMap<Id, (String, Arc<Model>)>,
+    pub models: Models,
     /// What each part's rebuild was, by the key it was built from: its
     /// hash and how many features failed, kept when the rebuild goes.
     pub summaries: BTreeMap<Id, (String, String, usize)>,
@@ -925,6 +925,52 @@ pub struct Store {
     /// Each assembly's fastener joints, by the key they were found under
     /// (ryucad 50.A).
     pub joints: BTreeMap<Id, (String, Arc<crate::fasteners::Joints>)>,
+}
+
+/// Parts' models, each with the key it was built from, and how many
+/// occurrences the assemblies' among them place. They are counted as
+/// models come and go: a session asks before each part it rebuilds, and
+/// counting 10,000 parts again for each of 10,000 took over a minute
+/// (#2824).
+#[derive(Clone, Debug, Default)]
+pub struct Models {
+    by_part: BTreeMap<Id, (String, Arc<Model>)>,
+    /// What each assembly's model places (not a leaf's: [`is_leaf`]).
+    placed: BTreeMap<Id, u64>,
+}
+
+impl std::ops::Deref for Models {
+    type Target = BTreeMap<Id, (String, Arc<Model>)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_part
+    }
+}
+
+impl Models {
+    /// Keeps `part`'s model, built from `key`; `leaf` when `part` reads no
+    /// other part ([`is_leaf`]), which its key's revision settles.
+    fn insert(&mut self, part: &Id, key: String, model: Arc<Model>, leaf: bool) {
+        if leaf {
+            self.placed.remove(part);
+        } else {
+            self.placed
+                .insert(part.clone(), model.occurrences.len() as u64);
+        }
+        self.by_part.insert(part.clone(), (key, model));
+    }
+
+    /// Lets go of the models `keep` (a part and its key) says no to.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Id, &str) -> bool) {
+        self.by_part.retain(|id, (key, _)| keep(id, key));
+        let kept = &self.by_part;
+        self.placed.retain(|id, _| kept.contains_key(id));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.by_part.clear();
+        self.placed.clear();
+    }
 }
 
 /// The parts a session's rebuild found current, and when: at the
@@ -997,11 +1043,16 @@ impl Store {
 
     /// How many occurrences the models of assemblies kept place.
     pub fn assembly_occurrences(&self, project: &Project) -> u64 {
-        self.models
-            .iter()
-            .filter(|(id, _)| !is_leaf(project, id))
-            .map(|(_, (_, m))| m.occurrences.len() as u64)
-            .sum()
+        let placed = self.models.placed.values().sum();
+        debug_assert_eq!(
+            placed,
+            (self.models.iter())
+                .filter(|(id, _)| !is_leaf(project, id))
+                .map(|(_, (_, m))| m.occurrences.len() as u64)
+                .sum::<u64>(),
+            "counted as they came and went"
+        );
+        placed
     }
 
     /// Lets go of parts' rebuilds, least recently used first, until what
@@ -1054,6 +1105,16 @@ pub(crate) fn reads_node(f: &Feature) -> Option<Node> {
 /// assembly, and inserting nothing.
 pub(crate) fn is_leaf(project: &Project, id: &Id) -> bool {
     project.parts.get(id).is_some_and(|p| !reads_parts(p))
+}
+
+/// Every part some part of the project places or inserts as it is now.
+pub(crate) fn placed_anywhere(project: &Project) -> BTreeSet<Id> {
+    let features = project.parts.values().flat_map(|p| p.features.values());
+    features
+        .filter_map(|f| reads_node(f.as_ref().ok()?))
+        .filter(|(_, rev)| *rev == Rev::Working)
+        .map(|(part, _)| part)
+        .collect()
 }
 
 /// Rebuilds parts and the assemblies over them, a part before every
@@ -1153,6 +1214,27 @@ impl<'p> Rebuild<'p> {
             self.store.results.remove(id);
             self.store.caches.remove(id);
         }
+    }
+
+    /// Lets go of the rebuilds of parts that place nothing, keeping the
+    /// models of those in `placed`: what the assemblies over them read.
+    pub(crate) fn let_go(&mut self, placed: &BTreeSet<Id>) -> Result<()> {
+        let held: Vec<Id> = self
+            .store
+            .results
+            .keys()
+            .filter(|id| is_leaf(self.project, id))
+            .cloned()
+            .collect();
+        for id in held {
+            if placed.contains(&id) {
+                self.model(&id, &Rev::Working)?;
+            }
+            self.store.results.remove(&id);
+            self.store.caches.remove(&id);
+        }
+        self.fresh.clear();
+        Ok(())
     }
 
     /// The project being rebuilt.
@@ -1415,8 +1497,8 @@ impl<'p> Rebuild<'p> {
                     return Ok(Arc::clone(m));
                 }
                 let m = Arc::new(model_of(p, rev, result));
-                let at = (key.clone(), Arc::clone(&m));
-                self.store.models.insert(part.clone(), at);
+                let (key, leaf) = (key.clone(), is_leaf(self.project, part));
+                self.store.models.insert(part, key, Arc::clone(&m), leaf);
                 Ok(m)
             }
             Rev::Label(_) | Rev::Foreign { .. } => {
@@ -2040,6 +2122,33 @@ pub(crate) mod tests {
     use crate::testing::{call, fresh};
     use serde_json::{Value, json};
     use std::path::Path;
+
+    /// #2401: a rebuild from nothing lets go of the parts an assembly
+    /// places, not of what it places of them.
+    #[test]
+    fn parts_let_go_are_placed_without_being_built_again() {
+        let (_dir, mut s) = crate::field::tests::beside_plain_parts();
+        let (project, pins) = (s.project().clone(), s.pins().unwrap());
+        let placed = placed_anywhere(&project);
+        assert_eq!(placed.len(), 7, "{placed:?}");
+        let (leaves, over): (Vec<Id>, Vec<Id>) = project
+            .parts
+            .keys()
+            .cloned()
+            .partition(|id| is_leaf(&project, id));
+        let mut whole = Rebuild::new(&project, &pins, Store::default());
+        let mut r = Rebuild::new(&project, &pins, Store::default());
+        for some in leaves.chunks(3) {
+            r.build_parts(some).unwrap();
+            r.let_go(&placed).unwrap();
+            assert!(r.store.results.is_empty() && r.store.caches.is_empty());
+        }
+        for asm in &over {
+            let hash = r.result(asm).unwrap().hash.clone();
+            assert_eq!(hash, whole.result(asm).unwrap().hash);
+        }
+        assert_eq!(r.fresh, over);
+    }
 
     #[test]
     fn a_subassembly_moved_with_its_contents_moved_back_changes_the_hash() {
@@ -3459,6 +3568,7 @@ pub(crate) mod tests {
             occurrences: 2,
             opened_bytes: fixed["opened_bytes"].as_u64().unwrap(),
             verdicts: fixed["verdicts"].as_u64().unwrap(),
+            file_looks: fixed["file_looks"].as_u64().unwrap(),
         };
         assert_eq!(fixed["bytes"], f.bytes(), "{st}");
         let held = st["held_bytes"].as_u64().unwrap();
@@ -3476,6 +3586,55 @@ pub(crate) mod tests {
         assert!(st["parts_held"].as_u64().unwrap() < 2, "{st}");
         assert!(st["evictions"].as_u64().unwrap() >= 1, "{st}");
         assert_eq!(s.rebuilt(&frame).unwrap().hash, hash);
+    }
+
+    /// #2824: a session counts what it holds besides parts' rebuilds as it
+    /// changes, and it is what one opened over the same files counts. (Debug
+    /// builds count it all again each time, its names too.)
+    #[test]
+    fn what_the_session_holds_is_counted_as_parts_change_and_go() {
+        let (dir, _) = project();
+        for (at, part) in [("b1", "bolt"), ("p1", "plate")] {
+            place_in(dir.path(), "frame", at, part, json!("working"), [0.0; 3]);
+        }
+        let open = || Session::open(dir.path()).unwrap().with_budget(1 << 30);
+        let mut s = open();
+        let frame = id("frame");
+        let fixed = |s: &mut Session| {
+            s.rebuilt(&frame).unwrap();
+            s.model(&frame, &Rev::Working).unwrap();
+            s.trim();
+            let f = s.budget_status()["fixed"].clone();
+            (f["occurrences"].clone(), f["file_bytes"].clone())
+        };
+        assert_eq!(fixed(&mut s).0, 2);
+        for (method, params, placed) in [
+            (
+                "feature.edit",
+                json!({"part": "bolt", "id": "shank", "params": {"radius": 4}}),
+                2,
+            ),
+            (
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": "b2", "of": "bolt"}),
+                3,
+            ),
+            // The slab, known already, is learnt again with more names.
+            (
+                "feature.add",
+                json!({"part": "plate", "type": "box", "id": "slot", "operation": "cut",
+                       "targets": ["slab"], "params": {"x": 10, "y": 10, "z": 5}}),
+                3,
+            ),
+            ("feature.delete", json!({"part": "frame", "id": "b1"}), 2),
+            ("feature.delete", json!({"part": "frame", "id": "p1"}), 1),
+            ("part.delete", json!({"part": "plate"}), 1),
+        ] {
+            call(&mut s, method, params).unwrap();
+            let now = fixed(&mut s);
+            assert_eq!(now.0, placed, "after {method}");
+            assert_eq!(now, fixed(&mut open()), "after {method}");
+        }
     }
 
     #[test]
