@@ -6,14 +6,14 @@ use std::cmp::Ordering;
 
 use ryu_board::geom::{Nm, Point};
 
-use super::{Body, MAX_REACH, compare, estimate};
+use super::{Body, MAX_REACH, Verdict, closer, compare, estimate};
 
 /// The distance between two bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Distance {
     /// The distance rounded to the nearest nanometre, ties to even.
     pub nm: Nm,
-    /// Whether the distance is exactly `nm`.
+    /// Whether the distance is exactly `nm`: never when a body is bounded.
     pub exact: bool,
     /// How far the true distance may lie from the measured one: 0 unless
     /// a body is bounded.
@@ -69,13 +69,27 @@ pub fn distance(a: &Body, b: &Body) -> Option<Distance> {
     } else if n > 0 && at(2 * n - 1) == Ordering::Equal && n % 2 == 1 {
         n -= 1;
     }
-    let exact = at(2 * n) == Ordering::Equal;
+    // A bounded body's own distance is only as near as its bound.
+    let exact = a.bound + b.bound == 0 && at(2 * n) == Ordering::Equal;
     Some(Distance {
         nm: n as Nm,
         exact,
         bound: a.bound + b.bound,
         ..est
     })
+}
+
+/// The whole nanometres two bodies surely lie apart: a measured distance is
+/// rounded to the nearest, so a gap half a nanometre short of a rule reads
+/// as the rule.
+pub fn floor(a: &Body, b: &Body, d: &Distance) -> Nm {
+    if d.bound > 0 {
+        d.nm - d.bound - 1
+    } else if d.exact || closer(a, b, d.nm) == Verdict::No {
+        d.nm
+    } else {
+        d.nm - 1
+    }
 }
 
 /// The `n` with `n - 1/2 <= distance <= n + 1/2`, by bisection: for
@@ -101,7 +115,7 @@ fn bisect(a: &Body, b: &Body) -> i128 {
 mod tests {
     use super::*;
     use crate::measure::core::{self, Core};
-    use crate::measure::{BodyOptions, Solid, Verdict, closer, contains, touches, within};
+    use crate::measure::{BodyOptions, Solid, contains, touches, within};
     use ryu_board::geom::{Arc, Dir};
     use ryu_board::model::Polarity;
     use ryu_board::shape::{Shape, circle, rect};

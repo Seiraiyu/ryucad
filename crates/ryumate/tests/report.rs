@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use ryumate::{
     Assembly, BodyState, Connector, Direction, Kind, Limits, Mate, MateError, MateState, Motion,
-    On, Pattern, Pose, Range, State, solve, solve_whole,
+    On, Pattern, Pose, Range, State, solve, solve_starting_anew, solve_whole,
 };
 
 fn revolute() -> Kind {
@@ -748,4 +748,59 @@ fn a_mate_to_a_copy_at_a_place_moves_its_seed() {
     // Copy 1 is the seed 20 mm along x: the seed sits 20 mm short of the nut.
     assert!(same(s.poses[&2].origin, [0.03, 0.01, 0.0], 1e-12));
     assert_eq!(s.report.bodies[&2].state, BodyState::Well);
+}
+
+/// Two points of a body held to two of a fixed one, 100 mm apart on each,
+/// the first held already and the second half a turn from its place.
+fn half_a_turn(second: f64) -> Assembly {
+    let x = |v| moved([v, 0.0, 0.0]);
+    let mut asm = Assembly::default();
+    asm.bodies.insert(1, fixed(Pose::IDENTITY));
+    asm.bodies.insert(2, free(Pose::IDENTITY));
+    let ball = |a, b| Mate {
+        kind: Kind::Ball,
+        a: on(1, a),
+        b: on(2, b),
+        limits: Limits::NONE,
+    };
+    asm.mates.insert(10, ball(x(0.0), x(0.0)));
+    asm.mates.insert(11, ball(x(second), x(-0.1)));
+    asm
+}
+
+/// #2748: no small turn brings the second point nearer, so a solve from
+/// there stops; from another start both mates hold. The same start with
+/// points that can't both hold still says so, as the plain solve does.
+#[test]
+fn a_mate_half_a_turn_away_is_found_from_another_start() {
+    let asm = half_a_turn(0.1);
+    let plain = solve(&asm).unwrap();
+    assert!(!plain.report.converged);
+    let s = solve_starting_anew(&asm).unwrap();
+    assert!(s.report.converged && s.anew, "{:?}", s.report);
+    assert!(s.report.conflicting.is_empty());
+    let held = solve(&s.assembly(&asm)).unwrap();
+    assert!(held.report.converged && !held.report.changed);
+
+    let asm = half_a_turn(0.11);
+    let (plain, s) = (solve(&asm).unwrap(), solve_starting_anew(&asm).unwrap());
+    assert!(!s.report.converged);
+    assert_eq!(s, plain);
+}
+
+/// Two mates a little over a tolerance apart settle with each just within
+/// it, and the steps run out short of their aim. That holds, so no other
+/// start is tried.
+#[test]
+fn a_solve_that_stops_just_within_tolerance_starts_nothing_anew() {
+    for over in [1.2, 1.4, 1.6, 1.8] {
+        let mut asm = half_a_turn(0.1);
+        let b = moved([0.1 + over * ryusketch::SOLVE_TOL, 0.0, 0.0]);
+        asm.mates.get_mut(&11).unwrap().b = on(2, b);
+        let plain = solve(&asm).unwrap();
+        assert!(plain.report.converged && plain.report.iterations > 0);
+        let s = solve_starting_anew(&asm).unwrap();
+        assert!(!s.anew, "{over}");
+        assert_eq!(s, plain);
+    }
 }
