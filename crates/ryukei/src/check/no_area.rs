@@ -43,6 +43,41 @@ pub(super) fn faces(b: &Body) -> Vec<Fault> {
 
 /// Whether face `f` certainly encloses no area.
 pub(super) fn no_area(b: &Body, f: FaceId) -> bool {
+    use std::io::Write;
+    use std::sync::atomic::Ordering::Relaxed;
+    if std::env::var_os("NOAREA_OFF").is_some() {
+        return false;
+    }
+    let t = std::time::Instant::now();
+    let hit = judged(b, f);
+    NANOS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    CALLS.fetch_add(1, Relaxed);
+    if hit && let Some(path) = std::env::var_os("NOAREA_LOG") {
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<&str> = bt
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains(": ryu") || l.contains("::tests") || l.contains("_test"))
+            .collect();
+        let mut out = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        let text = format!(
+            "HIT exe={:?} thread={:?} face={} faces={} frames={}\n",
+            std::env::current_exe().unwrap().file_name().unwrap(),
+            std::thread::current().name(),
+            b.faces[f].name,
+            b.faces().count(),
+            frames.join(" | ")
+        );
+        out.write_all(text.as_bytes()).unwrap();
+    }
+    hit
+}
+
+/// Scratch only: what the judging costs.
+pub static NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn judged(b: &Body, f: FaceId) -> bool {
     let Surface::Plane(plane) = &b.surfaces[b.faces[f].surface] else {
         return false;
     };

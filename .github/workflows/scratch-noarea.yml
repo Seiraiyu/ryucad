@@ -1,0 +1,108 @@
+name: scratch no area
+on:
+  push:
+    branches: ['cox/scratch-r60r-*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  NOAREA_LOG: /tmp/noarea.log
+  RYUCAD_REQUIRE_PYTHON: "1"
+jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: 37a592a2687075765dbcdf0f0cfce07111b97037}
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryukei -p ryustep -p ryucad -p ryuformats -p ryumfg --all-targets -- -D warnings
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: debug ryukei, args: "-p ryukei"}
+          - {name: debug ryucad, args: "-p ryucad"}
+          - {name: debug ryustep, args: "-p ryustep -p ryuformats -p ryumfg -p ryukei-testkit -p ryupdm"}
+          - {name: release ryukei 0, args: "-p ryukei --release", part: 0}
+          - {name: release ryukei 1, args: "-p ryukei --release", part: 1}
+          - {name: release ryukei 2, args: "-p ryukei --release", part: 2}
+          - {name: release ryukei 3, args: "-p ryukei --release", part: 3}
+          - {name: release ryucad, args: "-p ryucad --release"}
+          - {name: release ryustep with the corpora, args: "-p ryustep --release", corpora: 1}
+    steps:
+      - uses: actions/checkout@v4
+      - name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install
+      - if: matrix.corpora
+        run: sh scripts/fetch-kicad.sh && sh scripts/fetch-corpus.sh
+      - name: test
+        run: |
+          T=""
+          if [ -n "${{ matrix.part }}" ]; then
+            [ "${{ matrix.part }}" = 0 ] && T="--lib"
+            i=0
+            for f in $(ls crates/ryukei/tests/*.rs); do
+              [ $((i % 4)) = "${{ matrix.part }}" ] && T="$T --test $(basename $f .rs)"
+              i=$((i+1))
+            done
+          fi
+          X=""
+          if [ -n "${{ matrix.corpora }}" ]; then X="--include-ignored"; export RYUSTEP_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_VORON=1 RYUCAD_REQUIRE_CORPUS=1; fi
+          cargo test ${{ matrix.args }} $T --no-fail-fast -- $X
+      - name: verdicts
+        if: always()
+        run: |
+          touch /tmp/noarea.log
+          grep -v 'no_area::tests' /tmp/noarea.log | sort | uniq -c | sort -rn | cut -c1-1500 | head -200
+          echo "RESULT ${{ matrix.name }}: $(wc -l < /tmp/noarea.log) hits, $(grep -vc 'no_area::tests' /tmp/noarea.log) not from no_area's own tests"
+  census:
+    name: census ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install
+      - run: sh scripts/fetch-kicad.sh && sh scripts/fetch-corpus.sh
+      - run: cargo build -p ryustep --release --example area-census
+      - name: read them all
+        run: |
+          find target/kicad target/corpus crates/ryustep/tests crates/ryucad/tests -iname '*.step' -o -iname '*.stp' | sort > all
+          awk -v p=${{ matrix.part }} 'NR%4==p' all > mine
+          wc -l all mine
+          export RAYON_NUM_THREADS=1
+          for c in 0 1 2 3; do
+            awk -v c=$c 'int(NR/4)%4==c' mine | timeout 290m target/release/examples/area-census > out.$c 2> err.$c &
+          done
+          wait
+          cat out.* > out; cat err.* > err
+          echo "read $(grep -c ^TIME err) of $(wc -l < mine) files"
+          grep ^COST out || true
+          sort -k2 -rn err | grep ^TIME | head -8
+          grep -v ^TIME err | head -20 || true
+          touch /tmp/noarea.log
+          echo "RESULT census ${{ matrix.part }}: $(grep -c '^BODY' out) bodies, $(grep -c ' ok ' out) ok, $(wc -l < /tmp/noarea.log) hits"
+          cut -c1-600 /tmp/noarea.log | head -50
+      - name: those refused for no area, as main reads them
+        if: always()
+        run: |
+          grep -i 'BadDomain' out | tee bad | cut -c1-300 | head -60
+          cut -d' ' -f2 bad | sort -u > files
+          env -u NOAREA_LOG NOAREA_OFF=1 target/release/examples/area-census < files > before 2>/dev/null
+          cut -d' ' -f2 bad | sort -u | while read f; do grep -F "BODY $f " out; done > after
+          grep ^BODY before | sort > b; sort after > a
+          echo "VERDICTS CHANGED:"; diff b a | cut -c1-400 || true
