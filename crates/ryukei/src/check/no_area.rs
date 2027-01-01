@@ -724,6 +724,38 @@ mod tests {
         assert!(matches!(check(&cut)[..], [Fault::NoArea { .. }]));
     }
 
+    /// The hole's wall deleted from such a body, its cap leaving the slit as
+    /// it was; and the slit's own face taken as a sheet.
+    #[test]
+    fn a_hole_is_deleted_from_a_body_given_with_a_slit() {
+        let (b, face) = slit_block();
+        let at = Rigid::translation(Vector3::new(0.015, 0.005, -0.001));
+        let (rod, _) = crate::primitive::cylinder(OpKey(7), 0.001, 0.01, &at).unwrap();
+        let tool = crate::boolean::Tool {
+            key: crate::boolean::ToolKey(1),
+            body: &rod,
+            place: Rigid::IDENTITY,
+        };
+        let (cut, _) =
+            crate::boolean::boolean(OpKey(8), crate::boolean::BooleanOp::Subtract, &b, &[tool])
+                .unwrap();
+        let wall = cut
+            .faces()
+            .find(|&f| matches!(cut.surfaces[cut.faces[f].surface], Surface::Cylinder(_)))
+            .expect("the hole's wall");
+        for heal in [crate::tweak::Heal::Auto, crate::tweak::Heal::Cap] {
+            let spec = crate::tweak::DeleteSpec {
+                faces: vec![cut.faces[wall].name],
+                heal,
+            };
+            let (out, _) = crate::tweak::delete_faces(OpKey(9), &cut, &spec).unwrap();
+            assert_eq!(out.faces().count(), b.faces().count(), "{heal:?}");
+            assert!(matches!(check(&out)[..], [Fault::NoArea { .. }]));
+        }
+        let (sheet, _) = crate::sheet::extract(OpKey(10), &b, &[b.faces[face].name]).unwrap();
+        assert!(matches!(check(&sheet)[..], [Fault::NoArea { .. }]));
+    }
+
     /// A ring whose hole fills it, each loop a good one by itself; and one
     /// whose hole leaves it 1 µm.
     #[test]
