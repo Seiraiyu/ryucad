@@ -425,6 +425,11 @@ impl Workspace {
     /// starts loading it.
     pub fn open(root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Result<Workspace> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        Ok(Workspace::with_link(root, daemon, name, wake, link))
+    }
+
+    /// [`Workspace::open`] on a link already made.
+    fn with_link(root: &Path, daemon: &Daemon, name: &str, wake: Wake, link: Link) -> Workspace {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
         let mut ws = Workspace {
@@ -472,7 +477,7 @@ impl Workspace {
             tree_rows: Default::default(),
         };
         ws.load();
-        Ok(ws)
+        ws
     }
 
     /// Asks for everything again: on opening, and after `resync`.
@@ -1039,10 +1044,7 @@ impl Workspace {
             self.reconnect(now);
             return;
         }
-        let again = self.model.take_mesh_retries(now);
-        if !again.is_empty() {
-            self.fetch(again);
-        }
+        self.mesh_tick(now);
         self.follow_views();
         // What others show in Measure (35.D).
         self.others_measured();
@@ -1065,6 +1067,14 @@ impl Workspace {
                 orbit_about: None,
             };
             self.send(req, Route::Quiet);
+        }
+    }
+
+    /// Asks again for the meshes that failed in passing and are due.
+    fn mesh_tick(&mut self, now: Instant) {
+        let again = self.model.take_mesh_retries(now);
+        if !again.is_empty() {
+            self.fetch(again);
         }
     }
 
@@ -1304,6 +1314,11 @@ impl Workspace {
             self.cancel_again();
             let again = self.progress.cancel_due(Instant::now());
             left = again.map_or(left, |d| left.min(d));
+            // And a mesh that failed in passing, as `tick` does (#2799).
+            self.mesh_tick(Instant::now());
+            if let Some(at) = self.model.mesh_retry_at() {
+                left = left.min(at.saturating_duration_since(Instant::now()));
+            }
             match self.link.wait_event(left) {
                 Some(e) => {
                     self.handle(e);
@@ -1313,11 +1328,8 @@ impl Workspace {
                     }
                     self.flush_stale();
                 }
-                None if (self.session.doctor_due.is_some() || again.is_some())
-                    && start.elapsed() < timeout =>
-                {
-                    self.doctor_tick(Instant::now());
-                }
+                // Something came due before the time was up.
+                None if start.elapsed() < timeout => self.doctor_tick(Instant::now()),
                 None => return done(self),
             }
             if self.lost {

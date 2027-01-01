@@ -261,6 +261,14 @@ where
         (link, todo, aside_todo)
     }
 
+    /// Has a [`Link::detached`] link hear what the returned sender sends,
+    /// so a wait on it waits: it is lost once the sender is dropped.
+    pub fn hears(&mut self) -> mpsc::Sender<Event> {
+        let (say, events) = mpsc::channel();
+        self.events = events;
+        say
+    }
+
     /// Queues a request; its answer arrives as [`Event::Answer`] with the
     /// returned ticket.
     pub fn send(&mut self, req: Req<A>) -> u64 {
