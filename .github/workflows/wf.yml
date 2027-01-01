@@ -1,0 +1,44 @@
+name: scratch-wf-cap-counts
+on:
+  push:
+    branches: [scratch-wf-cap-counts]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  counts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - run: |
+          cargo build --release -p ryueda --bin ryueda && cp target/release/ryueda /tmp/new
+          git checkout 9bb86299c -- crates
+          cargo build --release -p ryueda --bin ryueda && cp target/release/ryueda /tmp/old
+          sha256sum /tmp/old /tmp/new
+      - run: sh scripts/fetch-import-corpus.sh --no-kicad
+      - shell: bash
+        run: |
+          set +e
+          find target/import-corpus/altium-projects -name '*.PrjPcb' | sort > /tmp/list; cat /tmp/list
+          n=0
+          while read -r f; do
+            n=$((n+1)); f=$(realpath "$f"); mkdir -p /tmp/p$n/old; cd /tmp/p$n/old
+            /tmp/new init >/dev/null 2>&1; timeout 900 /tmp/new import design "$f" > ../import.json 2>&1
+            /tmp/new daemon stop >/dev/null 2>&1
+            cp -r /tmp/p$n/old /tmp/p$n/new
+            for s in old new; do
+              cd /tmp/p$n/$s
+              for d in boards/*/; do b=$(basename $d)
+                timeout 600 /tmp/$s board drc $b --brief > drc.json 2>/dev/null; x1=$?
+                timeout 600 /tmp/$s board status $b > st.json 2>/dev/null; x2=$?
+                timeout 600 /tmp/$s board export $b --out /tmp/p$n/fab-$s > ex.json 2>/dev/null; x3=$?
+                timeout 900 /tmp/$s check --brief > ck.json 2>/dev/null; x4=$?
+                echo "COUNTS $s $(basename "$f") exits drc=$x1 status=$x2 export=$x3 check=$x4 $(jq -c '(.error.details.report // .result) | {by_code: (.by_code|add), errors, warnings, findings_count, truncated}' drc.json) status $(jq -c '.result|{findings: (.findings|add), unplaced, errors, warnings}' st.json) passed $(jq -c .result.passed ck.json)"
+              done
+            done
+            cd "$GITHUB_WORKSPACE"
+          done < /tmp/list
