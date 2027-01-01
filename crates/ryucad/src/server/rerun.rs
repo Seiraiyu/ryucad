@@ -41,6 +41,10 @@ fn shown(f: &FileChange) -> (String, String) {
     (f.path.clone(), lines.join("\n"))
 }
 
+/// The one write that touches no project file, only Git's tags: it never
+/// meets somebody's save, so it is never run again.
+const TAGS_ONLY: &str = "release.sync";
+
 /// Judges the session's writes by its files as it last read them.
 pub(super) fn expect(session: &Session) {
     source::expect_under(session.root(), session.files(), crate::session::tracks);
@@ -103,6 +107,10 @@ pub(super) fn changed(
         code: result.as_ref().err().map(|e| e.code),
         files: activity::diff(before, &session.files()),
     };
+    if check.method == TAGS_ONLY {
+        assert!(did.files.is_empty(), "{TAGS_ONLY} writes project files");
+        return None;
+    }
     let Some(first) = &check.first else {
         #[cfg(test)]
         tests::ABANDONED.with_borrow_mut(|a| a.extend(did.files.iter().cloned()));
