@@ -536,6 +536,7 @@ fn routing_faults_give_exactly_their_findings() {
             (&four, Fault::ViaStub(inner), Code::ViaStub),
             (&base, Fault::Delay(within), Code::DrcDelay),
             (&base, Fault::Creepage(straight), Code::DrcCreepage),
+            (&four, Fault::LayerClearance(inner), Code::DrcLayerClearance),
             (&one, Fault::Unconnected, Code::PinUnconnected),
         ];
         for (spec, fault, code) in cases {
@@ -1710,6 +1711,120 @@ fn pours_round_trip() {
     }
 }
 
+/// A write's lint sums, kept from the last write's (ryueda 16.K, #2367),
+/// are fresh ones: priced by the net, the layer, the part, the side, the
+/// room and the pour a finding's subject is in, with a rule of a person's,
+/// over seeded edits of everything those ask of the board, and with the
+/// prices, the preferences and the rules changed between them.
+#[test]
+fn kept_sums_equal_fresh_ones_after_every_edit() {
+    use ryueda::board::{lint, live::Live};
+    use serde_json::json;
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let (seeds, steps) = if cfg!(debug_assertions) {
+        (4, 10)
+    } else {
+        (24, 24)
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for seed in 0..seeds {
+        let spec = board_gen::Spec {
+            designators: true,
+            fault: Some(board_gen::Fault::LintRightAngle(0)),
+            pours: vec![json!({"net": "rail:gnd", "layer": "bottom", "whole": true})],
+            ..board_gen::seeded_multilayer(seed)
+        };
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let mut r = seed;
+        // Every rule a scope may price, by one thing after another.
+        let prefs = |r: &mut u64| {
+            let scopes = [
+                json!({"layer": ["top"]}),
+                json!({"side": "top"}),
+                json!({"not": {"region": "e1"}}),
+                json!({"in_pour": true}),
+                json!({"part": "R1*"}),
+                json!({"net": "*1*"}),
+                json!({"kind": "via"}),
+            ];
+            let mut scoped = serde_json::Map::new();
+            for (k, x) in lint::RULES.iter().enumerate() {
+                for (s, scope) in scopes.iter().enumerate() {
+                    let n = scoped.len();
+                    let mut one = json!({"priority": n + 1, "rule": x.code(), "scope": scope,
+                        "weight": 2 + board_gen::next(r) % 90});
+                    if (k + s) % 5 == 0 {
+                        one["severity"] = json!("off");
+                    }
+                    let p = json!({"scoped": {"s": one}});
+                    let p: lint::Prefs = serde_json::from_value(p).unwrap();
+                    if p.check("lint.json").is_empty() {
+                        scoped.insert(format!("s{n}"), one);
+                    }
+                }
+            }
+            assert!(scoped.len() > 20, "{}", scoped.len());
+            // And limits most of the board breaks.
+            json!({"kind": lint::KIND, "format": lint::FORMAT, "scoped": scoped,
+                "params": {"pcb_bends": {"bends_max": 0}, "pcb_detour": {"ratio_max": 1000},
+                           "pcb_designator_far": {"far_max_nm": 100_000}}})
+        };
+        let put = |files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+                   path: &str,
+                   v: &serde_json::Value| {
+            files.insert(
+                path.to_owned(),
+                ryueda::canonical::to_string(v).into_bytes(),
+            );
+        };
+        put(&mut files, "boards/main/lint.json", &prefs(&mut r));
+        let rule = |max: u64| {
+            json!({"kind": "ryueda.rule", "format": 2, "id": "u", "what": "Few corners",
+                "select": {"kind": "net"}, "require": {"corners": {"max": max}}})
+        };
+        put(&mut files, "rules/u.json", &rule(0));
+        let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+            let none = Default::default();
+            ryueda::project::Project::load_from(d.path(), f, &none, &ryueda::pin::NoPins).unwrap()
+        };
+        let p = load(&files);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        for step in 0..steps {
+            match board_gen::next(&mut r) % 20 {
+                16 | 17 => put(&mut files, "boards/main/lint.json", &prefs(&mut r)),
+                18 => put(
+                    &mut files,
+                    "rules/u.json",
+                    &rule(board_gen::next(&mut r) % 3),
+                ),
+                k => board_gen::edit(
+                    &mut files,
+                    &spec,
+                    if k == 10 || k == 19 { 15 } else { k },
+                    &mut r,
+                ),
+            }
+            let p = load(&files);
+            let b = &p.boards[&id];
+            live.update(&p, b).unwrap();
+            // Some writes are never summed: their edits add up.
+            if board_gen::next(&mut r).is_multiple_of(4) {
+                continue;
+            }
+            let prefs = lint::prefs(&p, b);
+            let kept = lint::Sums::of(live.check(), &prefs);
+            let fresh = lint::Sums::of(&ryueda::board::drc::check(&p, b).unwrap(), &prefs);
+            assert_eq!(kept.score, fresh.score, "seed {seed} step {step}");
+            assert_eq!(kept.findings(), fresh.findings(), "seed {seed} step {step}");
+            assert!(kept.same(&fresh));
+            found.extend(kept.findings().into_iter().map(|f| format!("{:?}", f.code)));
+        }
+    }
+    assert!(found.len() > 5, "{found:?}");
+}
+
 /// Seeded sequences of edits (tracks added, moved and removed; parts
 /// moved and turned; vias added and removed; a pour added and edited; a
 /// component added to the design unplaced and removed; a net renamed;
@@ -2117,6 +2232,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         Code::PcbRightAngle,
         Code::PcbDesignatorFar,
         Code::PcbOffaxisEntry,
+        Code::PcbViaNearPad,
     ] {
         assert!(
             seen_16h.contains_key(&format!("{code:?}")),
@@ -3670,6 +3786,7 @@ fn live_equals_a_rebuild_after_the_design_is_rewired() {
                     "pcb_idiom_apart": {"reach_nm": 500_000, "crystal_reach_nm": 500_000},
                     "pcb_decap_far": {"loop_max_nm": 1_000_000},
                     "pcb_offaxis_entry": {"off_max_mdeg": 1_000},
+                    "pcb_via_near_pad": {"gap_min_nm": 1_000_000},
                     "pcb_designator_far": {"reach_nm": 0},
                 },
             }))
@@ -4256,6 +4373,10 @@ fn strict_rules(r: &mut u64) -> serde_json::Value {
         ("testpoint_pads", json!({"kind": "via"})),
         ("testpoint", json!({"size_min_nm": 2 * MM})),
         ("impedance_tolerance_ppm", json!(1000)),
+        (
+            "neck",
+            json!({"width_min_nm": 250_000, "length_max_nm": 2 * MM}),
+        ),
     ];
     let scopes = [
         json!({"region": "a"}),
@@ -4348,8 +4469,14 @@ fn fan(n: usize) -> serde_json::Value {
         "points": [from, [from[0] + dx * MM, from[1] + dy * MM / 2]]})
 }
 
-/// One step's edit of the files; the steps that aren't one do nothing.
-fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mut u64) {
+/// One step's edit of the files; the steps that aren't one do nothing. A
+/// user's rule takes each of [`FORMS`] in turn, `forms` counting them.
+fn turn(
+    files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    t: Turn,
+    r: &mut u64,
+    forms: &mut usize,
+) {
     use serde_json::{Value, json};
     const MM: i64 = 1_000_000;
     let b = format!("boards/{}", buck_board::BOARD);
@@ -4706,6 +4833,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 return;
             }
             let far = format!("{}mm", 1 + at(8, r));
+            *forms += 1;
             let (select, require) = [
                 (
                     json!({"all": [{"kind": "part"}, {"category": "capacitor"}]}),
@@ -4754,7 +4882,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     json!({"kind": "part"}),
                     json!({"distance": {"of": {"kind": "pour"}, "max": "0.5mm", "by": "edge"}}),
                 ),
-            ][at(13, r)]
+            ][*forms % FORMS.len()]
             .clone();
             let mut v = json!({"id": id, "what": format!("A drawn {} rule", form(&require)), "select": select,
                 "require": require, "weight": at(4, r)});
@@ -4771,6 +4899,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 "pcb_idiom_apart": {"reach_nm": (1 + at(4, r) as i64) * MM / 2, "crystal_reach_nm": MM / 2},
                 "pcb_decap_far": {"loop_max_nm": (1 + at(4, r) as i64) * MM},
                 "pcb_offaxis_entry": {"off_max_mdeg": 1_000 * (1 + at(5, r))},
+                "pcb_via_near_pad": {"gap_min_nm": (1 + at(4, r) as i64) * MM / 4},
                 "pcb_designator_far": {"reach_nm": at(3, r) as i64 * MM},
             }});
             let mut v = v;
@@ -5129,8 +5258,13 @@ fn session_run(seed: u64, steps: u32) -> Ran {
         match s.board_check(&id) {
             Ok(c) => {
                 let all = c.findings.iter().chain(c.lint.iter().map(|f| &**f));
+                // And its lint summed, which a session keeps from write to
+                // write (ryueda 16.K).
+                let prefs = ryueda::board::lint::prefs(s.project(), &s.project().boards[&id]);
+                let sums = ryueda::board::lint::Sums::of(&c, &prefs);
+                let priced = serde_json::to_string(&sums.findings()).unwrap();
                 (
-                    said(&c),
+                    format!("{} {:?} {priced}", said(&c), sums.score),
                     all.flat_map(|f| {
                         let by = sources(f).into_iter().map(|s| (format!("{} {s}", f.id), s));
                         by.chain([(f.id.clone(), format!("{:?}", f.code))])
@@ -5142,11 +5276,13 @@ fn session_run(seed: u64, steps: u32) -> Ran {
         }
     };
     let mut r = seed ^ 0x7365_7373;
+    // Each seed starts at another form.
+    let mut forms = seed as usize;
     let mut files = board_gen::files(&root);
     let was = files.clone();
-    turn(&mut files, Turn::Rules, &mut r);
-    turn(&mut files, Turn::Room, &mut r);
-    turn(&mut files, Turn::Lint, &mut r);
+    turn(&mut files, Turn::Rules, &mut r, &mut forms);
+    turn(&mut files, Turn::Room, &mut r, &mut forms);
+    turn(&mut files, Turn::Lint, &mut r, &mut forms);
     // An organisation (ryueda 16.I): a library of the project's own, in
     // its folder so that its files are edited as the rest are.
     let mut m: serde_json::Value = serde_json::from_slice(&files["ryueda.json"]).unwrap();
@@ -5185,9 +5321,9 @@ fn session_run(seed: u64, steps: u32) -> Ran {
         c["of"]["library"] = serde_json::json!("parts");
         *v = ryueda::canonical::to_string(&c).into_bytes();
     }
-    turn(&mut files, Turn::Layers, &mut r);
+    turn(&mut files, Turn::Layers, &mut r, &mut forms);
     for _ in 0..4 {
-        turn(&mut files, Turn::User, &mut r);
+        turn(&mut files, Turn::User, &mut r, &mut forms);
     }
     // Every track of the fans, so that one between two others can go at
     // once (#2183): built a step at a time, three seldom met.
@@ -5277,7 +5413,7 @@ fn session_run(seed: u64, steps: u32) -> Ran {
             _ => {
                 // Three rules at a step: there are many forms to reach.
                 for _ in 0..if t == Turn::User { 3 } else { 1 } {
-                    turn(&mut files, t, &mut r);
+                    turn(&mut files, t, &mut r, &mut forms);
                 }
                 if files != old {
                     undo.push(old.clone());

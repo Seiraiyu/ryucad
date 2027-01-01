@@ -707,8 +707,10 @@ pub fn reply(
     let revision = session.project().boards[board].revision.clone();
     let _s = crate::profile::stage("scene.assemble");
     let tokens = session.board_scene_tokens(board);
-    let a = assemble(board, &check, &owners, ask, revision, tokens);
-    let prefs = super::lint::prefs(session.project(), &session.project().boards[board]);
+    let mut a = assemble(board, &check, &owners, ask, revision, tokens);
+    let p = session.project();
+    super::cmd::say_unreadable(&mut a.result, p, &p.boards[board]);
+    let prefs = super::lint::prefs(p, &p.boards[board]);
     Ok(with_lint(a, &check, &prefs))
 }
 

@@ -38,6 +38,8 @@ struct Lane {
     net: String,
     ends: Option<(Anchor, Anchor)>,
     width: i64,
+    /// What set the width: a rule's source, or `--width`.
+    rule: String,
 }
 
 /// `board lanes`: a band of lanes with their entries and exits, all legal
@@ -265,8 +267,19 @@ fn lanes_by_id(
                 .with("net", net.as_str()));
             }
         };
-        let width = given.unwrap_or_else(|| rules.track_width_on(Some(net.as_str()), layer).value);
-        all.push(Lane { net, ends, width });
+        let (width, rule) = match given {
+            Some(w) => (w, "--width".to_owned()),
+            None => {
+                let r = rules.track_width_on(Some(net.as_str()), layer);
+                (r.value, r.source)
+            }
+        };
+        all.push(Lane {
+            net,
+            ends,
+            width,
+            rule,
+        });
     }
     let centre = lanes::centreline(&points, posture, corners);
     if by_ends {
@@ -441,6 +454,7 @@ fn lanes_by_id(
         lanes: &all,
         paths: &paths,
         widths: &widths,
+        pitch: &pitch_nm,
     };
     // Staged: a dry run of its own (inside the request's, when it is one)
     // that the band and then each tail are certified into, so each is
@@ -479,6 +493,9 @@ struct Band<'a> {
     lanes: &'a [Lane],
     paths: &'a [Vec<Point>],
     widths: &'a [i64],
+    /// The pitch as it is answered: its value, its source and, from the
+    /// rules, the two lanes that set it.
+    pitch: &'a Value,
 }
 
 /// What a lane's two ends are on before the band is laid, by board
@@ -747,8 +764,40 @@ impl Band<'_> {
         }
     }
 
-    fn band_refused(&self, e: Error, k: usize) -> Error {
-        part(e, &self.lanes[k].net, "band").with(
+    /// How much room the band asks, and what rule each lane's width is by:
+    /// a band that fitted at narrower lanes may not at a pair's (#2385).
+    fn room(&self) -> (Value, String) {
+        let pitch = self.pitch["value"].as_i64().unwrap_or_default();
+        let (first, last) = (self.widths[0], self.widths[self.widths.len() - 1]);
+        let whole = pitch * (self.widths.len() as i64 - 1) + (first + last + 1) / 2;
+        let lanes: Vec<Value> = (self.lanes.iter())
+            .map(|l| json!({"net": l.net, "width_nm": l.width, "rule": l.rule}))
+            .collect();
+        let by = match self.pitch["pair"].as_array() {
+            Some(two) => {
+                let each: Vec<String> = (self.lanes.iter())
+                    .filter(|l| two.iter().any(|n| *n == json!(l.net)))
+                    .map(|l| format!("{} at {} ({})", l.net, mm(l.width), l.rule))
+                    .collect();
+                format!("set by {}", each.join(" beside "))
+            }
+            None => "as given".to_owned(),
+        };
+        (
+            json!({"width_nm": whole, "pitch_nm": self.pitch, "lanes": lanes}),
+            format!(
+                "the band is {} wide, {} lanes {} apart centre to centre, {by}",
+                mm(whole),
+                self.lanes.len(),
+                mm(pitch)
+            ),
+        )
+    }
+
+    fn band_refused(&self, mut e: Error, k: usize) -> Error {
+        let (room, said) = self.room();
+        e.message = format!("{}; {said}", e.message);
+        part(e, &self.lanes[k].net, "band").with("band", room).with(
             "fix",
             "a band never goes round anything, and never pushes what its own lanes end on: move its waypoints, lay it on another --layer, or let it push the rest (--mode shove)",
         )
@@ -804,8 +853,10 @@ mod tests {
             net: net.clone(),
             ends: None,
             width: 250_000,
+            rule: "test".into(),
         };
         let lanes = [lane];
+        let pitch = json!({"value": 300_000, "source": "given"});
         let band = Band {
             id: &id,
             layer: 0,
@@ -815,6 +866,7 @@ mod tests {
             lanes: &lanes,
             paths: &[],
             widths: &[],
+            pitch: &pitch,
         };
         let made = |t: &str| json!({"tracks": [{"reference": format!("{id}:track/{t}")}]});
         let on = |from: &str, to: &str| [of(from), of(to)];

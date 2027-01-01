@@ -289,6 +289,7 @@ pub fn package(
     } else {
         None
     };
+    cmd::refuse_unreadable(session.project(), &session.project().boards[&id])?;
     // From scratch, whatever the session keeps (#2170).
     let check = session.board_check_whole(&id)?;
     let errors = check.errors();

@@ -12,30 +12,41 @@
 //! What certifies is written as one change; the rest is answered under
 //! `left` (question 1888).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ryu_board::geom::{Mdeg, Place, Point};
-use ryu_copper::measure::{Body, BodyOptions, Verdict};
+use ryu_copper::measure::{Body, BodyOptions, Verdict, closer, distance, touches};
 use ryu_route::escape::{self, Direction, Site};
 use ryu_route::route::Step;
 use ryu_route::world::{Blocks, Item, Obstacles, Overlay};
 use serde_json::{Value, json};
 
 use super::cmd::board_of;
+use super::drc::BoardCheck;
 use super::file::{CopperLayer, VIA_KIND, VIAS, Via, route_path};
 use super::layout::Key;
+use super::lint::Lints;
 use super::route::{Before, answer, field, named_layer, nets, start};
 use super::routecmd::{Ctx, ROUTING_GRID_NM, Taken, build_over};
 use super::routeworld::{RouteKey, RouteWorld};
-use super::rules::{FanoutDirection, FanoutPads};
+use super::rules::{FanoutDirection, FanoutPads, On, ViaInPad};
+use super::shapes::PadInfo;
 use super::sitecmd::{SITE_TRIES, ViaSiteRule};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
 use crate::write::{Writes, new_id};
+use ryusch::lint::Severity;
 
 /// How many times the set is certified, dropping the pads DRC names.
 pub const FANOUT_ROUNDS: usize = 3;
+
+/// How many sites with room whose stubs leave the pad askew are built
+/// before the nearer ones are tried.
+const ASKEW_TRIES: usize = 8;
+
+/// How many of the finder's sites with room are tried.
+const ROOM_SITES: usize = 16;
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.into()).with("param", param)
@@ -75,12 +86,60 @@ struct Pick {
     net: String,
     layer: usize,
     to_layer: usize,
-    /// The pattern's site, in board coordinates.
-    site: Option<Point>,
+    /// The pattern's sites, in board coordinates: at the net's
+    /// clearance, then with the pad's [`Room`].
+    sites: Vec<Point>,
     direction: FanoutDirection,
     stub_max: i64,
     /// It may take its via in its own copper (`--via-in-pad`).
     in_pad: bool,
+}
+
+/// What a via of a pad's net keeps from the pad where there is room
+/// (ryueda 16.K, #1564), and what says so: lint's `pcb_via_near_pad`
+/// `gap_min_nm`, unless the rule is off, or the same-net spacing DRC holds
+/// it to, where that is more. No figure is fanout's own.
+struct Room {
+    nm: i64,
+    source: String,
+    /// DRC's: what a via falls back to.
+    drc_nm: i64,
+}
+
+fn room_of(check: &BoardCheck, lints: &Lints, pd: &PadInfo) -> Room {
+    let (rules, code) = (&check.rules, "pcb_via_near_pad");
+    let layer = if pd.top { 0 } else { check.shapes.n() - 1 };
+    let layer = check.conn.built.layer_name(layer);
+    let on = super::drc::pad_subject(rules, pd, layer);
+    let via = rules.subject_object(
+        pd.net.as_deref(),
+        crate::query::Kind::Via,
+        On::One(layer.strip_prefix("copper.").unwrap_or(layer)),
+        None,
+        "",
+    );
+    let need = rules.same_net_need(&via, &on);
+    let drc_nm = need.as_ref().map_or(0, |n| n.value);
+    let facts = rules.subject_pad(pd);
+    let gaps = lints.param(code, "gap_min_nm");
+    let gap = gaps.of(&facts);
+    match need {
+        Some(n) if n.value >= gap.value => Room {
+            nm: n.value,
+            source: n.source,
+            drc_nm,
+        },
+        _ if lints.severity(code).of(&facts).value == Severity::Off => Room {
+            nm: drc_nm,
+            source: need.map_or_else(String::new, |n| n.source),
+            drc_nm,
+        },
+        _ => Room {
+            nm: gap.value,
+            source: format!("{code}.gap_min ({})", gap.source.word()),
+            drc_nm,
+        },
+    }
 }
 
 /// The pads a request names, in the order they are fanned.
@@ -101,6 +160,10 @@ struct Done {
     w: Writes,
     ours: BTreeSet<String>,
     answer: Value,
+    /// The pad its via is nearer than its [`Room`], said in `nearer`.
+    nearer: Option<Value>,
+    /// Its via is under another part.
+    under: bool,
 }
 
 /// `board.fanout`: `ask` is `{parts?, nets?, classes?, layer?,
@@ -125,7 +188,8 @@ pub fn fanout(
         .with("considered", chosen.considered)
         .with("left", Vec::<Value>::new()));
     }
-    let (done, mut left) = fan_each(session, &id, &chosen.picks, prefix.as_deref())?;
+    let prefix = prefix.as_deref();
+    let (done, mut left) = fan(session, &id, &chosen.picks, prefix)?;
     let (done, rounds) = certify_set(session, &id, done, &mut left, &before)?;
     if done.is_empty() {
         return Err(Error::new(
@@ -140,6 +204,10 @@ pub fn fanout(
         "left": left,
         "rounds": rounds,
     });
+    let nearer: Vec<&Value> = done.iter().filter_map(|d| d.nearer.as_ref()).collect();
+    if !nearer.is_empty() {
+        made["nearer"] = json!(nearer);
+    }
     if !chosen.arrays.is_empty() {
         made["arrays"] = json!(chosen.arrays);
     }
@@ -253,6 +321,7 @@ fn picks(session: &mut Session, id: &Id, ask: &Value) -> Result<Chosen> {
         Some(l) => Some(named_layer(l, n, "layer")?.index(n).expect("a named layer")),
         None => None,
     };
+    let lints = super::lint::prefs(p, b);
     let board_s = id.to_string();
     let mut in_pad: BTreeSet<String> = BTreeSet::new();
     for r in list(ask, "via_in_pad") {
@@ -364,11 +433,8 @@ fn picks(session: &mut Session, id: &Id, ask: &Value) -> Result<Chosen> {
                 continue;
             }
             let (via, _) = check.rules.via_default(Some(&net));
-            let sizes = escape::Sizes {
-                via: via.diameter_nm,
-                gap: check.rules.clearance(Some(&net)).value,
-                grid: ROUTING_GRID_NM,
-            };
+            let gap = check.rules.clearance(Some(&net)).value;
+            let gaps = BTreeSet::from([gap, gap.max(room_of(&check, &lints, pd).nm)]);
             let dir = match rule.direction {
                 FanoutDirection::Out => Some(Direction::Out),
                 FanoutDirection::In => Some(Direction::In),
@@ -380,21 +446,37 @@ fn picks(session: &mut Session, id: &Id, ask: &Value) -> Result<Chosen> {
                 .strip_prefix(&format!("{board_s}:"))
                 .unwrap_or(&pd.reference)
                 .to_owned();
-            let mut site = None;
+            let mut sites = Vec::new();
             if let Some(d) = dir {
-                let (array, s) = escape::sites(&local, d, &sizes);
-                if d == Direction::Pattern {
-                    out.arrays.insert(refdes.clone(), array.name());
-                }
                 let i = mine.iter().position(|&x| x == k).expect("its own pad");
-                match s[i] {
-                    Site::Via(q) => site = Some(to_board.point(q)),
-                    Site::Surface(_) if !planes.contains_key(&net) => {
-                        out.surface.push(json!({"pad": name, "net": net}));
-                        continue;
+                let mut surface = false;
+                for gap in gaps {
+                    let sizes = escape::Sizes {
+                        via: via.diameter_nm,
+                        gap,
+                        grid: ROUTING_GRID_NM,
+                    };
+                    let (array, s) = escape::sites(&local, d, &sizes);
+                    if d == Direction::Pattern {
+                        out.arrays.insert(refdes.clone(), array.name());
                     }
-                    Site::Surface(q) => site = Some(to_board.point(q)),
-                    Site::Find => {}
+                    let q = match s[i] {
+                        Site::Via(q) => q,
+                        Site::Surface(_) if !planes.contains_key(&net) => {
+                            surface = true;
+                            break;
+                        }
+                        Site::Surface(q) => q,
+                        Site::Find => continue,
+                    };
+                    let q = to_board.point(q);
+                    if !sites.contains(&q) {
+                        sites.push(q);
+                    }
+                }
+                if surface {
+                    out.surface.push(json!({"pad": name, "net": net}));
+                    continue;
                 }
             }
             // --layer, else the net's nearest plane, else the far side.
@@ -410,7 +492,7 @@ fn picks(session: &mut Session, id: &Id, ask: &Value) -> Result<Chosen> {
                 net,
                 layer,
                 to_layer,
-                site,
+                sites,
                 direction: rule.direction,
                 stub_max: rule.stub_max_nm,
                 in_pad: in_pad.contains(&pd.reference),
@@ -423,13 +505,20 @@ fn picks(session: &mut Session, id: &Id, ask: &Value) -> Result<Chosen> {
     Ok(out)
 }
 
-/// Each pad in turn over the board and the pads before it (nothing
-/// written): its candidates in order (in its own pad when `--via-in-pad`
-/// names it, the pattern's site, then the via finder's round the pad
-/// within `stub_max`), the first whose via fits and whose stub the
-/// router builds within `stub_max` taken. A pad none fits is left, with
-/// the last refusal's code.
-fn fan_each(
+/// One pad fanned, with what later pads must see of it.
+struct Placed {
+    done: Done,
+    items: Vec<Item<RouteKey>>,
+    taken: Taken,
+    at: Point,
+    via: super::rules::ViaRule,
+}
+
+/// The pads fanned in order, each at its nearest site; then each whose via
+/// has less than its [`Room`], or is under another part, is fanned again
+/// round the rest, and moved where a site has what the first lacked. So for
+/// room's sake no pad is left and no via goes under another part.
+fn fan(
     session: &mut Session,
     id: &Id,
     picks: &[Pick],
@@ -440,12 +529,29 @@ fn fan_each(
     let blind = check.preset.blind_vias;
     let all: Vec<usize> = (0..n).collect();
     let (first, _) = check.rules.via_default(Some(&picks[0].net));
-    let mut rule = ViaSiteRule::new(&check, &all, first);
+    let site_rule = ViaSiteRule::new(&check, &all, first);
     drop(check);
-    let mut added: Vec<Item<RouteKey>> = Vec::new();
-    let mut taken = Taken::default();
-    let (mut done, mut left) = (Vec::new(), Vec::new());
-    for pk in picks {
+    let mut placed: Vec<Option<Placed>> = Vec::new();
+    let mut left = Vec::new();
+    placed.resize_with(picks.len(), || None);
+    for turn in 0..2 * picks.len() {
+        let (i, again) = (turn % picks.len(), turn >= picks.len());
+        let pk = &picks[i];
+        if again && !(placed[i].as_ref()).is_some_and(|p| p.done.nearer.is_some() || p.done.under) {
+            continue;
+        }
+        let was = placed[i].take();
+        // The pads fanned so far, but this one.
+        let mut rule = site_rule.clone();
+        let mut added: Vec<Item<RouteKey>> = Vec::new();
+        let mut taken = Taken::default();
+        for p in placed.iter().flatten() {
+            rule.set_via(p.via);
+            rule.add_via(p.at);
+            added.extend(p.items.iter().cloned());
+            taken.tracks.extend(p.taken.tracks.iter().cloned());
+            taken.vias.extend(p.taken.vias.iter().cloned());
+        }
         let named = prefix.map(|p| format!("{p}-{}", pad_slug(&pk.name)));
         let check = session.board_check(id)?;
         let pd = check.shapes.pads[pk.pad].clone();
@@ -456,82 +562,68 @@ fn fan_each(
         } else {
             all.clone()
         };
-        let base = RouteWorld::new(&check);
-        let rnet = base.net_or_new(&pk.net);
-        // ryueda 23.D (#1710): the finder offers no site whose via would
-        // void another net's controlled reference.
-        let seen: Vec<Item<RouteKey>> = super::routecmd::void_guards(&check, &pk.net, &via)
-            .into_iter()
-            .chain(added.iter().cloned())
+        let rnet = RouteWorld::new(&check).net_or_new(&pk.net);
+        // The net's surface pads a site could stand beside, each with its
+        // room, but those whose rule allows vias in them.
+        let lints = super::lint::prefs(session.project(), &session.project().boards[id]);
+        let reach = pk.stub_max + via.diameter_nm;
+        let beside: Vec<(String, Body, Room)> = (check.shapes.pads.iter())
+            .filter(|x| x.net.as_deref() == Some(&pk.net) && !x.inner && x.top != x.bottom)
+            .map(|x| (x, room_of(&check, &lints, x)))
+            .filter(|(x, room)| {
+                let far = reach + room.nm + x.size[0].max(x.size[1]);
+                (x.at.x - pd.at.x).abs() <= far && (x.at.y - pd.at.y).abs() <= far
+            })
+            .filter(|(x, _)| {
+                let l = if x.top { 0 } else { n - 1 };
+                let on = super::drc::pad_subject(&check.rules, x, check.conn.built.layer_name(l));
+                span.contains(&l) && check.rules.via_in_pad_of(&on).0 != ViaInPad::Allowed
+            })
+            .map(|(x, room)| {
+                let body = Body::of_shape(&x.copper, &BodyOptions::default());
+                (x.reference.clone(), body, room)
+            })
             .collect();
-        let world = Overlay {
-            base: &base,
-            added: &seen,
-        };
-        // In its own pad (`--via-in-pad`), the pad neither blocks the via
-        // nor keeps its floor from it (#1475).
-        let fits = |q: Point, allowed: Option<&str>| {
-            let skip = |k: &RouteKey| allowed.is_some_and(|a| base.reference(k) == a);
-            rule.ok(q, allowed)
-                && ryu_route::via::via_blocker_except(
-                    q,
-                    via.diameter_nm,
-                    &span,
-                    rnet,
-                    &world,
-                    &base,
-                    &skip,
-                )
-                .is_none()
-        };
-        let mut cands: Vec<(Point, &'static str)> = Vec::new();
-        if pk.in_pad && fits(pd.at, Some(&pd.reference)) {
-            cands.push((pd.at, "in_pad"));
-        }
-        if let Some(q) = pk.site
-            && fits(q, None)
-        {
-            let how = if pk.direction == FanoutDirection::Pattern {
-                "pattern"
-            } else {
-                "direction"
-            };
-            cands.push((q, how));
-        }
-        let (found, by) = ryu_route::via::via_sites(
-            pd.at,
-            ROUTING_GRID_NM,
-            pk.stub_max,
-            via.diameter_nm,
-            &span,
-            rnet,
-            &world,
-            &base,
-            SITE_TRIES,
-            &|q| rule.ok(q, None),
-        );
-        let by = by.map(|k| base.reference(&k));
-        drop(base);
+        let under = super::under::courts_beside(&check.shapes, &pd.occurrence, &span, pd.at, reach);
         // ryueda 23.D (#1764): sites clear of silk before those under it,
         // the via in its own pad first still.
         let silk = super::silkguard::SilkGuard::new(&check.shapes, &check.rules, &pk.net);
         let ends = (span[0], *span.last().expect("a span"));
         drop(check);
-        for q in found {
-            if !cands.iter().any(|(c, _)| *c == q) {
-                cands.push((q, "finder"));
-            }
-        }
-        cands.sort_by_key(|(q, how)| {
-            (
-                *how != "in_pad",
-                *how != "in_pad" && silk.under(*q, via.diameter_nm, ends).is_some(),
-            )
+        let look = Look {
+            pk,
+            pd: &pd,
+            via,
+            span: &span,
+            rnet,
+            beside: &beside,
+            under: &under,
+            silk: &silk,
+            ends,
+        };
+        // The first search answers what blocks the pad.
+        let mut by = None;
+        let mut searches = VecDeque::from(match &was {
+            None => vec![Search::Near],
+            Some(p) if p.done.under => vec![Search::Pattern, Search::Room, Search::Free],
+            Some(_) => vec![Search::Pattern, Search::Room],
         });
-        cands.truncate(SITE_TRIES);
+        let mut tried: BTreeSet<(i64, i64)> = BTreeSet::new();
         let mut last: Option<Error> = None;
-        let mut got: Option<Done> = None;
-        for (at, how) in cands {
+        let mut got: Option<Placed> = None;
+        let mut cands: VecDeque<(Point, &'static str)> = VecDeque::new();
+        let mut askew = 0;
+        while askew < ASKEW_TRIES {
+            let Some((at, how)) = cands.pop_front() else {
+                let Some(next) = searches.pop_front() else {
+                    break;
+                };
+                let check = session.board_check(id)?;
+                let (found, blocked) = look.sites(&check, &rule, &added, next);
+                by = blocked;
+                cands.extend(found.into_iter().filter(|(q, _)| tried.insert((q.x, q.y))));
+                continue;
+            };
             if how == "in_pad" {
                 let (d, items) = in_pad_via(
                     session,
@@ -553,9 +645,18 @@ fn fan_each(
                     last = Some(e);
                     continue;
                 }
-                added.extend(items);
-                rule.add_via(at);
-                got = Some(d);
+                got = Some(Placed {
+                    taken: Taken {
+                        vias: (d.answer["via"]["id"].as_str().map(str::to_owned))
+                            .into_iter()
+                            .collect(),
+                        ..Taken::default()
+                    },
+                    done: d,
+                    items,
+                    at,
+                    via,
+                });
                 break;
             }
             let check = session.board_check(id)?;
@@ -585,17 +686,20 @@ fn fan_each(
             if stub > pk.stub_max {
                 continue;
             }
-            added.extend(built.items);
-            taken.tracks.extend(built.taken.tracks);
-            taken.vias.extend(built.taken.vias);
-            rule.add_via(at);
+            if again {
+                let check = session.board_check(id)?;
+                if enters_askew(&check.shapes, &check.rules, &pd, &built.made) {
+                    askew += 1;
+                    continue;
+                }
+            }
             let tracks: Vec<Value> = built.made["tracks"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|t| t["id"].clone())
                 .collect();
-            got = Some(Done {
+            let mut done = Done {
                 name: pk.name.clone(),
                 answer: json!({
                     "pad": pk.name, "net": pk.net, "site": how,
@@ -605,16 +709,23 @@ fn fan_each(
                 }),
                 w: built.w,
                 ours: built.ours,
-            });
-            if let Some(d) = &mut got
-                && let Some(h) = silk.under(at, via.diameter_nm, ends)
-            {
-                d.answer["silk"] = json!({"owner": h.owner, "designator": h.designator});
+                nearer: look.nearer(at),
+                under: !look.free(at),
+            };
+            if let Some(h) = silk.under(at, via.diameter_nm, ends) {
+                done.answer["silk"] = json!({"owner": h.owner, "designator": h.designator});
             }
+            got = Some(Placed {
+                done,
+                items: built.items,
+                taken: built.taken,
+                at,
+                via,
+            });
             break;
         }
-        match got {
-            Some(d) => done.push(d),
+        match got.or(was) {
+            Some(p) => placed[i] = Some(p),
             None => left.push(match last {
                 Some(e) => {
                     let mut v = json!({
@@ -631,7 +742,228 @@ fn fan_each(
             }),
         }
     }
+    let done = placed.into_iter().flatten().map(|p| p.done).collect();
     Ok((done, left))
+}
+
+/// Which of a pad's sites a [`Look`] gives. The last three are a second
+/// look's, all clear of silk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Search {
+    /// Its own pad where asked, the pattern's at the net's clearance, and the
+    /// finder's as they come, those clear of silk first.
+    Near,
+    /// The pattern's with room.
+    Pattern,
+    /// The finder's with room.
+    Room,
+    /// The pattern's and the finder's under no other part.
+    Free,
+}
+
+/// One pad's search for its via's site.
+struct Look<'a> {
+    pk: &'a Pick,
+    pd: &'a super::shapes::PadInfo,
+    via: super::rules::ViaRule,
+    span: &'a [usize],
+    rnet: u32,
+    /// The surface pads of its net, and the room a via keeps from each.
+    beside: &'a [(String, Body, Room)],
+    /// The other parts' courtyards beside it.
+    under: &'a [Body],
+    silk: &'a super::silkguard::SilkGuard,
+    /// The span's outer layers.
+    ends: (usize, usize),
+}
+
+impl Look<'_> {
+    /// Whether a via there has room: each surface pad of its net's, and no
+    /// other part over it.
+    fn roomy(&self, q: Point) -> bool {
+        let disc = Body::stroke(q, q, self.via.diameter_nm);
+        (self.beside.iter()).all(|(_, b, room)| closer(&disc, b, room.nm) == Verdict::No)
+            && self.free(q)
+    }
+
+    /// Whether no other part is over a via there.
+    fn free(&self, q: Point) -> bool {
+        let disc = Body::stroke(q, q, self.via.diameter_nm);
+        (self.under.iter()).all(|c| touches(&disc, c) == Verdict::No)
+    }
+
+    /// The pad of its net a via there is nearest to of those whose room it
+    /// doesn't keep, as the answer says it: how near, what was asked and by
+    /// what, and DRC's figure, which it keeps.
+    fn nearer(&self, q: Point) -> Option<Value> {
+        let disc = Body::stroke(q, q, self.via.diameter_nm);
+        let short = |(r, b, room): &(String, Body, Room)| {
+            let gap = distance(&disc, b).filter(|d| d.nm < room.nm)?.nm;
+            let near = r.split_once(':').map_or(r.as_str(), |(_, r)| r);
+            Some((
+                gap,
+                json!({
+                    "pad": self.pk.name, "near": near, "gap_nm": gap,
+                    "room_nm": room.nm, "source": room.source, "drc_nm": room.drc_nm,
+                }),
+            ))
+        };
+        (self.beside.iter().filter_map(short))
+            .min_by_key(|(gap, _)| *gap)
+            .map(|(_, v)| v)
+    }
+
+    fn clear(&self, q: Point) -> bool {
+        (self.silk.under(q, self.via.diameter_nm, self.ends)).is_none()
+    }
+
+    /// `search`'s sites over the board and the pads before this one, and
+    /// what blocks the pad's own place.
+    fn sites(
+        &self,
+        check: &super::drc::BoardCheck,
+        rule: &ViaSiteRule,
+        added: &[Item<RouteKey>],
+        search: Search,
+    ) -> (Vec<(Point, &'static str)>, Option<String>) {
+        let (pk, via) = (self.pk, &self.via);
+        let base = RouteWorld::new(check);
+        // ryueda 23.D (#1710): the finder offers no site whose via would
+        // void another net's controlled reference.
+        let seen: Vec<Item<RouteKey>> = super::routecmd::void_guards(check, &pk.net, via)
+            .into_iter()
+            .chain(added.iter().cloned())
+            .collect();
+        let world = Overlay {
+            base: &base,
+            added: &seen,
+        };
+        // In its own pad (`--via-in-pad`), the pad neither blocks the via
+        // nor keeps its floor from it (#1475).
+        let fits = |q: Point, allowed: Option<&str>| {
+            let skip = |k: &RouteKey| allowed.is_some_and(|a| base.reference(k) == a);
+            rule.ok(q, allowed)
+                && ryu_route::via::via_blocker_except(
+                    q,
+                    via.diameter_nm,
+                    self.span,
+                    self.rnet,
+                    &world,
+                    &base,
+                    &skip,
+                )
+                .is_none()
+        };
+        let at = self.pd.at;
+        let how = match pk.direction {
+            FanoutDirection::Pattern => "pattern",
+            _ => "direction",
+        };
+        if search != Search::Near {
+            let wanted = |q: &Point| match search {
+                Search::Free => self.free(*q),
+                _ => self.roomy(*q),
+            };
+            // The cheap tests first.
+            let good = |q: &Point| wanted(q) && self.clear(*q) && fits(*q, None);
+            let mut found: Vec<(Point, &'static str)> = Vec::new();
+            if search != Search::Room {
+                found.extend((pk.sites.iter().copied()).filter(good).map(|q| (q, how)));
+            }
+            if search != Search::Pattern {
+                // The nearest first, as the finder's.
+                let grid = ROUTING_GRID_NM;
+                let steps = |v: i64| (v - pk.stub_max).div_euclid(grid)..=(v + pk.stub_max) / grid;
+                let far = pk.stub_max as i128 * pk.stub_max as i128;
+                let mut near: Vec<(i128, i64, i64)> = steps(at.x)
+                    .flat_map(|x| steps(at.y).map(move |y| (x * grid, y * grid)))
+                    .map(|(x, y)| {
+                        let (dx, dy) = ((x - at.x) as i128, (y - at.y) as i128);
+                        (dx * dx + dy * dy, x, y)
+                    })
+                    .filter(|(d, _, _)| *d <= far)
+                    .collect();
+                near.sort();
+                near.truncate(ryu_route::via::MAX_CANDIDATES);
+                found.extend(
+                    (near.into_iter().map(|(_, x, y)| Point::new(x, y)))
+                        .filter(good)
+                        .take(ROOM_SITES)
+                        .map(|q| (q, "finder")),
+                );
+            }
+            return (found, None);
+        }
+        let mut cands: Vec<(Point, &'static str)> = Vec::new();
+        if pk.in_pad && fits(at, Some(&self.pd.reference)) {
+            cands.push((at, "in_pad"));
+        }
+        if let Some(q) = pk.sites.first().filter(|q| fits(**q, None)) {
+            cands.push((*q, how));
+        }
+        let (found, by) = ryu_route::via::via_sites(
+            at,
+            ROUTING_GRID_NM,
+            pk.stub_max,
+            via.diameter_nm,
+            self.span,
+            self.rnet,
+            &world,
+            &base,
+            SITE_TRIES,
+            &|q| rule.ok(q, None),
+        );
+        for q in found {
+            if !cands.iter().any(|(c, _)| *c == q) {
+                cands.push((q, "finder"));
+            }
+        }
+        cands.sort_by_key(|(q, how)| {
+            let off = *how != "in_pad";
+            (off, off && !self.clear(*q))
+        });
+        cands.truncate(SITE_TRIES);
+        (cands, by.map(|k| base.reference(&k)))
+    }
+}
+
+/// Whether a stub just built meets its pad as `smd_entry` or
+/// `smd_to_corner` finds against the pad's rules.
+fn enters_askew(
+    shapes: &super::shapes::BoardShapes,
+    rules: &super::rules::Rules,
+    pd: &super::shapes::PadInfo,
+    made: &Value,
+) -> bool {
+    (made["tracks"].as_array().into_iter().flatten()).any(|v| {
+        let mut file = v["track"].clone();
+        if let Some(o) = file.as_object_mut() {
+            o.remove("kind");
+            o.remove("format");
+        }
+        let (Ok(t), Ok(tid)) = (
+            serde_json::from_value::<super::file::Track>(file),
+            serde_json::from_value::<Id>(v["id"].clone()),
+        ) else {
+            return false;
+        };
+        let on = match pd.top {
+            true => t.layer == CopperLayer::Top,
+            false => t.layer == CopperLayer::Bottom,
+        };
+        let Some(shape) = super::shapes::track_shape(&t).filter(|_| on) else {
+            return false;
+        };
+        let t = super::shapes::TrackInfo::new(
+            tid,
+            t.net.clone(),
+            t.layer,
+            t.width_nm,
+            std::sync::Arc::new(shape),
+            false,
+        );
+        super::smd::stub_ruled(shapes, rules, pd, &t)
+    })
 }
 
 /// A via in its pad's own copper (`--via-in-pad`): no stub; its disc and
@@ -702,6 +1034,8 @@ fn in_pad_via(
                     "layers": [CopperLayer::at(lo, n).short(), CopperLayer::at(hi, n).short()]},
             "stub": Value::Null,
         }),
+        nearer: None,
+        under: false,
     };
     Ok((done, added))
 }

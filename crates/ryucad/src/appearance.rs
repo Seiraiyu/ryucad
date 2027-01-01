@@ -135,6 +135,46 @@ pub struct SolidLook {
 }
 
 impl SolidLook {
+    /// Its members as `appearance.get` writes them, but for the `part` and
+    /// `solid` that go between: `{"colour":…,"faces":{…},"opacity":…,` and
+    /// `,"source":{…}}`, in a `Value`'s order.
+    fn texts(&self) -> (String, String) {
+        let base = self.base.to_json();
+        let mut head = String::from("{");
+        if let Some(c) = base.get("colour") {
+            head += &format!(r#""colour":{c},"#);
+        }
+        if !self.faces.is_empty() {
+            head += r#""faces":{"#;
+            // Faces beside each other are mostly drawn alike.
+            let mut last: Option<(&Effective, String)> = None;
+            for (i, (name, e)) in self.faces.iter().enumerate() {
+                if i > 0 {
+                    head.push(',');
+                }
+                head += &json!(name).to_string();
+                head.push(':');
+                match &last {
+                    Some((l, text)) if *l == e => head += text,
+                    _ => {
+                        let text = e.to_json().to_string();
+                        head += &text;
+                        last = Some((e, text));
+                    }
+                }
+            }
+            head += "},";
+        }
+        head += &format!(r#""opacity":{},"#, base["opacity"]);
+        let tail = match base.get("source") {
+            Some(s) => format!(r#","source":{s}}}"#),
+            None => "}".to_owned(),
+        };
+        (head, tail)
+    }
+}
+
+impl SolidLook {
     /// The appearance of the face named `name`.
     pub fn face(&self, name: &str) -> &Effective {
         self.faces.get(name).unwrap_or(&self.base)
@@ -453,6 +493,8 @@ pub fn look_of(
     layer: Option<&AppearanceFile>,
     material: Option<&str>,
 ) -> SolidLook {
+    #[cfg(test)]
+    tests::LOOKED_OUT.with(|n| n.set(n.get() + 1));
     let (own, layer) = if d.foreign {
         (None, None)
     } else {
@@ -494,20 +536,48 @@ pub fn look_of(
 
 /// How every solid `part` draws is drawn, by key.
 pub fn looks(session: &mut Session, part: &Id) -> Result<BTreeMap<String, SolidLook>> {
-    looks_with(session, &mut Layers::default(), part)
+    let looks = looks_with(session, &mut Layers::default(), part)?;
+    Ok(looks
+        .into_iter()
+        .map(|(k, l)| (k, Arc::unwrap_or_clone(l)))
+        .collect())
 }
 
-/// [`looks`], with what the request has worked out so far.
+/// What tells the solids one request draws apart, but for what is said
+/// over them: the part and the solid in it, and the body and lineage it
+/// has there (two revisions of a part, or two projects', have their own).
+type SameSolid = (bool, Id, Id, *const Built, *const crate::reference::Lineage);
+
+/// What is said over a solid, and how it looks with that.
+type SaidOver<'a> = (&'a [(Look, Source)], Arc<SolidLook>);
+
+/// [`looks`], with what the request has worked out so far. A solid placed
+/// many times with the same said over it is worked out once and shared
+/// (#2612: 1,670 solids of Voron V0.2 are 381).
 fn looks_with(
     session: &mut Session,
     layers: &mut Layers,
     part: &Id,
-) -> Result<BTreeMap<String, SolidLook>> {
+) -> Result<BTreeMap<String, Arc<SolidLook>>> {
     let library = crate::materials::library(session)?;
     let drawn = drawn_with(session, layers, part)?;
     let mut colours: BTreeMap<Id, Option<String>> = BTreeMap::new();
+    let mut known: BTreeMap<SameSolid, Vec<SaidOver>> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for d in &drawn {
+        let same = known
+            .entry((
+                d.foreign,
+                d.part.clone(),
+                d.founder.clone(),
+                Arc::as_ptr(&d.built),
+                Arc::as_ptr(&d.lineage),
+            ))
+            .or_default();
+        if let Some((_, look)) = same.iter().find(|(above, _)| *above == d.above) {
+            out.insert(d.key.clone(), Arc::clone(look));
+            continue;
+        }
         let (material, layer) = if d.foreign {
             (None, None)
         } else {
@@ -517,10 +587,9 @@ fn looks_with(
                 .clone();
             (m, layers.part(session, &d.part))
         };
-        out.insert(
-            d.key.clone(),
-            look_of(session, d, layer.as_deref(), material.as_deref()),
-        );
+        let look = Arc::new(look_of(session, d, layer.as_deref(), material.as_deref()));
+        same.push((&d.above, Arc::clone(&look)));
+        out.insert(d.key.clone(), look);
     }
     Ok(out)
 }
@@ -728,27 +797,32 @@ fn parts_of(session: &Session, part: Option<&str>) -> Result<Vec<Id>> {
 /// each with its appearance (`colour` left out for the viewer's own) and
 /// the faces drawn otherwise, by name; each part's revision; and the
 /// entries naming what the model no longer has as warnings.
-pub fn get(session: &mut Session, part: Option<&str>) -> Result<Value> {
+///
+/// Written as JSON text, the bytes a `Value` would give: the daemon answers
+/// while no one else can, and a tree of Voron V0.2's 2.7 MB took longer to
+/// make, copy and walk than everything in it to work out (#2612).
+pub fn get(session: &mut Session, part: Option<&str>) -> Result<String> {
     let parts = parts_of(session, part)?;
-    let mut solids = Vec::new();
+    let mut solids = String::new();
     let mut revisions = Map::new();
     let mut warnings = Vec::new();
     let mut reached: BTreeSet<Id> = BTreeSet::new();
     let mut layers = Layers::default();
     for p in &parts {
-        for (key, look) in looks_with(session, &mut layers, p)? {
-            let mut v = look.base.to_json();
-            v["part"] = json!(p);
-            v["solid"] = json!(key);
-            if !look.faces.is_empty() {
-                let faces: Map<String, Value> = look
-                    .faces
-                    .iter()
-                    .map(|(n, e)| (n.clone(), e.to_json()))
-                    .collect();
-                v["faces"] = Value::Object(faces);
+        let looks = looks_with(session, &mut layers, p)?;
+        let mut texts: BTreeMap<*const SolidLook, (String, String)> = BTreeMap::new();
+        let part = json!(p).to_string();
+        for (key, look) in &looks {
+            let (head, tail) = texts
+                .entry(Arc::as_ptr(look))
+                .or_insert_with(|| look.texts());
+            if !solids.is_empty() {
+                solids.push(',');
             }
-            solids.push(v);
+            let key = json!(key).to_string();
+            for t in [head, r#""part":"#, &part, r#","solid":"#, &key, tail] {
+                solids.push_str(t);
+            }
         }
         reached.insert(p.clone());
         if part_kind(session.project().part(p)?) == PartKind::Assembly {
@@ -770,7 +844,10 @@ pub fn get(session: &mut Session, part: Option<&str>) -> Result<Value> {
         revisions.insert(p.to_string(), json!(session.project().part(p)?.revision));
         warnings.extend(unresolved_entries(session, &mut layers, p));
     }
-    Ok(json!({"solids": solids, "revisions": revisions, "warnings": warnings}))
+    let (revisions, warnings) = (Value::Object(revisions), Value::Array(warnings));
+    Ok(format!(
+        r#"{{"revisions":{revisions},"solids":[{solids}],"warnings":{warnings}}}"#
+    ))
 }
 
 /// What an entry of a part's file a reference names: `part`, a solid,
@@ -1334,6 +1411,74 @@ pub(crate) mod tests {
             .find(|x| x["part"] == part && x["solid"] == key)
             .unwrap_or_else(|| panic!("no {part} {key} in {v}"))
             .clone()
+    }
+
+    std::thread_local! {
+        /// How often this thread worked out how a solid looks.
+        pub(super) static LOOKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// #2612: an answer worked out every occurrence's look by itself, and
+    /// was made as a tree, copied and walked. Occurrences alike are worked
+    /// out once, and the text says of each solid what it says alone, in the
+    /// bytes a `Value` gives.
+    #[test]
+    fn occurrences_alike_are_worked_out_once_and_the_text_is_a_values() {
+        let (_dir, mut s) = project();
+        let top = face_names(&mut s, "plate", "base")[0].clone();
+        let shank = face_names(&mut s, "bolt", "shank");
+        let (f0, f1) = (&shank[0], &shank[1]);
+        for (entity, look) in [
+            (format!("plate/base/{top}"), json!({"colour": "#ff0000"})),
+            (format!("bolt/shank/{f0}"), json!({"colour": "#00ff00"})),
+            (format!("bolt/shank/{f1}"), json!({"opacity": 0.5})),
+            ("plate/base".into(), json!({"opacity": 0.25})),
+        ] {
+            let mut p = look;
+            p["entities"] = json!([entity]);
+            call(&mut s, "appearance.set", p).unwrap();
+        }
+        let read = |s: &mut Session| {
+            LOOKED_OUT.with(|n| n.set(0));
+            let text = get(s, Some("frame")).unwrap();
+            let worked_out = LOOKED_OUT.with(|n| n.get());
+            let v: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v.to_string(), text);
+            // Each solid's look, worked out by itself.
+            let frame = Id::parse("frame", "part").unwrap();
+            let mut alone = BTreeMap::new();
+            for d in drawn(s, &frame).unwrap() {
+                let l = look_of(s, &d, None, None);
+                let mut v = l.base.to_json();
+                v["part"] = json!("frame");
+                v["solid"] = json!(d.key);
+                if !l.faces.is_empty() {
+                    let faces = l.faces.iter().map(|(n, e)| (n.clone(), e.to_json()));
+                    v["faces"] = Value::Object(faces.collect());
+                }
+                alone.insert(d.key, v);
+            }
+            let alone: Vec<Value> = alone.into_values().collect();
+            assert_eq!(v["solids"], json!(alone));
+            (v, worked_out)
+        };
+        let (v, n) = read(&mut s);
+        let solids = v["solids"].as_array().unwrap().len();
+        let bolts = solids - s_of(&v, "base/");
+        assert!(bolts >= 4 && v["solids"][0]["faces"].is_object(), "{v}");
+        assert_eq!(n, solids - bolts + bolts / 4, "{v}");
+        // One bolt with something of its own said over it.
+        let p = json!({"entities": ["frame/p1/left"], "colour": "#0000ff"});
+        call(&mut s, "appearance.set", p).unwrap();
+        let (v, now) = read(&mut s);
+        assert_eq!(now, n + bolts / 4, "{v}");
+    }
+
+    /// How many of `v`'s solids have a key starting with `at`.
+    fn s_of(v: &Value, at: &str) -> usize {
+        let all = v["solids"].as_array().unwrap().iter();
+        all.filter(|x| x["solid"].as_str().unwrap().starts_with(at))
+            .count()
     }
 
     /// A colour on a face a later feature splits colours both pieces

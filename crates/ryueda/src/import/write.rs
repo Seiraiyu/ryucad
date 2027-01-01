@@ -348,6 +348,8 @@ fn plan_boards(
                 outline: b.outline.clone(),
                 cutouts: b.cutouts.clone(),
                 stackup: b.stackup.clone(),
+                // Set as it is written (`write::commit`), never recorded.
+                outlined_texts: false,
             },
             bf::BOARD_KIND,
         );
@@ -403,6 +405,7 @@ fn plan_boards(
                             pairs: of(&g.pairs)?,
                             tolerance_nm: Some(g.tolerance_nm),
                             tolerance_ps: None,
+                            vias_match: None,
                         },
                     ))
                 })

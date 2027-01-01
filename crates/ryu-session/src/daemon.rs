@@ -90,11 +90,58 @@ pub enum Control {
     Request,
 }
 
+/// The identity of the socket file at `address` (#2818): its device, inode
+/// and when it was made, so that another daemon's at the same address
+/// reads as another, one that got a deleted one's inode too. `None` when
+/// no file is there, and for a pipe, which goes with its daemon.
+pub(crate) fn socket_id(address: &str) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(address)
+            .ok()
+            .map(|m| format!("{}:{}:{}.{}", m.dev(), m.ino(), m.mtime(), m.mtime_nsec()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = address;
+        None
+    }
+}
+
+/// Deletes the socket file at `address` if it is still the one `id` names:
+/// by address alone, a daemon whose file had gone deleted that of the one
+/// started in its place, which nothing could then reach (#2818).
+fn remove_socket(address: &str, id: Option<&str>) {
+    if id.is_some() && socket_id(address).as_deref() == id {
+        let _ = std::fs::remove_file(address);
+    }
+}
+
+/// How long a socket file nobody answers on is given before it is taken for
+/// a crashed daemon's: one just starting has its file a moment before it
+/// listens.
+const LISTENS_WITHIN: Duration = Duration::from_millis(50);
+
+/// Deletes the socket file `id` at `endpoint`, which nobody answered on,
+/// unless a daemon answers there after all.
+pub(crate) fn remove_deserted<P>(endpoint: &Endpoint<P>, id: Option<&str>) {
+    if id.is_none() {
+        return;
+    }
+    std::thread::sleep(LISTENS_WITHIN);
+    if endpoint.name().and_then(Stream::connect).is_err() {
+        remove_socket(&endpoint.address, id);
+    }
+}
+
 struct State<P: Serve> {
     root: PathBuf,
     /// Its folder's identity when it started ([`folder_id`]).
     folder: Option<String>,
     endpoint: Endpoint<P>,
+    /// Its own socket file ([`socket_id`]), noted once bound.
+    socket: Option<String>,
     idle: Duration,
     started: Instant,
     last: Mutex<Instant>,
@@ -118,6 +165,7 @@ struct State<P: Serve> {
 }
 
 impl<P: Serve> State<P> {
+    /// For a daemon that has bound `endpoint`.
     fn new(root: &Path, endpoint: Endpoint<P>, idle: Duration) -> Arc<State<P>> {
         let mut live = Live::with_poll(P::poll_ms());
         let (quiet, max) = P::publish_ms();
@@ -125,6 +173,7 @@ impl<P: Serve> State<P> {
         Arc::new(State {
             root: root.to_path_buf(),
             folder: folder_id(root),
+            socket: socket_id(&endpoint.address),
             endpoint,
             idle,
             started: Instant::now(),
@@ -318,6 +367,7 @@ fn bind<P>(endpoint: &Endpoint<P>) -> Result<interprocess::local_socket::Listene
     match create() {
         Ok(l) => Ok(l),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            let there = socket_id(&endpoint.address);
             if Stream::connect(endpoint.name().map_err(daemon_err)?).is_ok() {
                 return Err(Error::new(
                     Code::Daemon,
@@ -328,7 +378,7 @@ fn bind<P>(endpoint: &Endpoint<P>) -> Result<interprocess::local_socket::Listene
             // a dead daemon's pipe vanishes with it on Windows).
             if cfg!(unix) {
                 log("removing a stale socket");
-                let _ = std::fs::remove_file(&endpoint.address);
+                remove_deserted(endpoint, there.as_deref());
                 return create().map_err(daemon_err);
             }
             Err(daemon_err(e))
@@ -373,10 +423,7 @@ fn stop<P: Serve>(state: &State<P>, why: &str) -> ! {
     // Every write synced before the socket goes, so a daemon started next
     // never reads ahead of what this one left on disk.
     ryu_doc::source::flush_syncs();
-    #[cfg(unix)]
-    let _ = std::fs::remove_file(&state.endpoint.address);
-    #[cfg(windows)]
-    let _ = &state.endpoint;
+    remove_socket(&state.endpoint.address, state.socket.as_deref());
     std::process::exit(0)
 }
 
@@ -1056,6 +1103,40 @@ mod tests {
         assert_ne!(folder_id(&p).unwrap(), first, "another folder at the path");
         std::fs::remove_dir(&p).unwrap();
         assert_eq!(folder_id(&p), None, "no folder, no identity");
+    }
+
+    /// #2818: a socket file is deleted only by the daemon whose it is, and
+    /// one nobody answers on only while nobody does.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_file_is_deleted_only_while_it_is_the_one_meant() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let address = test_address(dir.path(), "own");
+        let endpoint = Endpoint::<Test> {
+            address: address.clone(),
+            log: dir.path().join("own.log"),
+            product: std::marker::PhantomData,
+        };
+        let first = UnixListener::bind(&address).unwrap();
+        let own = socket_id(&address);
+        assert!(own.is_some());
+        // Its file goes, and another daemon's takes the address.
+        std::fs::remove_file(&address).unwrap();
+        let second = UnixListener::bind(&address).unwrap();
+        let other = socket_id(&address);
+        assert_ne!(own, other);
+        remove_socket(&address, own.as_deref());
+        remove_deserted(&endpoint, own.as_deref());
+        assert_eq!(socket_id(&address), other, "the first takes its own only");
+        // Nobody answered, but now somebody does.
+        remove_deserted(&endpoint, other.as_deref());
+        assert_eq!(socket_id(&address), other);
+        // Crashed: its file stays, and is cleared.
+        drop((first, second));
+        remove_deserted(&endpoint, other.as_deref());
+        assert_eq!(socket_id(&address), None);
+        remove_socket(&address, None);
     }
 
     /// A daemon of the test product serving in `dir` (without the watch

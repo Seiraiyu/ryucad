@@ -7,6 +7,7 @@ pub mod board;
 pub mod copper;
 pub mod footprint;
 pub mod impedance;
+pub mod planes;
 
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
@@ -214,6 +215,7 @@ pub fn build_board(
     copper::vias(doc, layers, &refs, &pin_holes, &mut b, source, notes);
     crate::import::model::offer_blind_vias(&mut b, source, notes);
     copper::shapes(doc, layers, &refs, &mut b, source, notes);
+    planes::pours(doc, layers, &refs, &mut b, source, notes);
     mixed_planes(&mut b);
     // IPC-4761's filled and capped vias (ryueda 23.C, #1709, plan 1561
     // Decision 5): a board that caps any via is made with filled vias in

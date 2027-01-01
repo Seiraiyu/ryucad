@@ -390,7 +390,7 @@ pub fn design_with(
             .collect()
     };
     let faults = if ask.dry_run {
-        let after = crate::write::proposed_with(session, &planned.writes, &blobs)?;
+        let after = crate::write::marked(session, &mut planned.writes, &blobs)?;
         let added = crate::write::added_errors(&session.project().faults(), &after.faults());
         if !added.is_empty() {
             return Err(crate::write::refused(&format!("import {name}"), &added));
@@ -578,7 +578,7 @@ pub fn update_with(
         .map(|(p, h)| (p.clone(), h.clone()))
         .collect();
     let held = session.files();
-    let now_of = |p: &str| held.get(p).map(|b| hash(b));
+    let now_of = |p: &str| held.get(p).map(|b| super::update::hash_held(p, b));
     let now: BTreeMap<String, String> = rec_text
         .keys()
         .chain(src.keys())
@@ -722,7 +722,7 @@ pub fn update_with(
             w.put(rec_path.clone(), &rec, record::KIND);
         }
         if ask.dry_run {
-            let after = crate::write::proposed_with(session, &w, &blobs)?;
+            let after = crate::write::marked(session, &mut w, &blobs)?;
             let added_errors =
                 crate::write::added_errors(&session.project().faults(), &after.faults());
             if !added_errors.is_empty() {
@@ -1562,6 +1562,7 @@ mod tests {
                         hidden: false,
                         mirrored: None,
                         justify: None,
+                        outline: None,
                     },
                 },
             );
@@ -1906,6 +1907,7 @@ mod tests {
                         hidden: false,
                         mirrored: None,
                         justify: None,
+                        outline: None,
                     },
                 },
             );

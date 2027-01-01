@@ -807,3 +807,71 @@ fn a_blends_faces_are_kept_by_edge_and_a_holes_by_point() {
     let m = Made::from_inspect(&("p".into(), "h".into()), "r", &v);
     assert_eq!(m.place_faces("p2"), ["p/base/w2"]);
 }
+
+/// #2799: a window that only waits asks again for a mesh that failed in
+/// passing, as one that ticks does.
+#[test]
+fn a_wait_asks_again_for_a_mesh_that_failed_in_passing() {
+    let (mut link, jobs, _aside) = Link::detached("me");
+    let say = link.hears();
+    // A daemon that fails the mesh in passing, then for good, and
+    // refuses everything else.
+    let daemon = std::thread::spawn(move || {
+        let mut meshes = 0;
+        for (ticket, req, _) in jobs {
+            let code = match req {
+                Request::MeshGet { .. } => {
+                    meshes += 1;
+                    [Code::Daemon, Code::MeshFailed][(meshes - 1).min(1)]
+                }
+                _ => Code::Usage,
+            };
+            let answer = Err(Error::new(code, "no"));
+            if say.send(Event::Answer { ticket, answer }).is_err() {
+                break;
+            }
+        }
+        meshes
+    });
+    let none = Daemon {
+        exe: PathBuf::new(),
+        version: <ryucad::Cad as ryu_session::Serve>::version(),
+    };
+    let wake: Wake = Arc::new(|| {});
+    let mut ws = Workspace::with_link(Path::new("."), &none, "me", wake, link);
+    let wanted = ws.model.apply_part(
+        &json!({"part": "p", "revision": "r", "features": [], "solids":
+            [{"solid": "b", "features": [], "ok": true, "hash": "h"}]}),
+    );
+    assert_eq!(wanted.len(), 1);
+    ws.fetch(wanted);
+    let refused = |ws: &Workspace| ws.errors.iter().any(|e| e.code == Code::MeshFailed);
+    let asked_again = ws.wait_until(Duration::from_secs(20), refused);
+    assert!(asked_again, "{}", ws.waiting_on());
+    drop(ws);
+    assert_eq!(daemon.join().unwrap(), 2);
+}
+
+/// #2818: a wait begun after the daemon was lost gives up at once, as one
+/// it is lost in does: nothing more would come.
+#[test]
+fn a_wait_begun_after_the_daemon_is_lost_gives_up() {
+    let (mut link, _jobs, _aside) = Link::detached("me");
+    let say = link.hears();
+    let none = Daemon {
+        exe: PathBuf::new(),
+        version: <ryucad::Cad as ryu_session::Serve>::version(),
+    };
+    let wake: Wake = Arc::new(|| {});
+    let mut ws = Workspace::with_link(Path::new("."), &none, "me", wake, link);
+    let limit = Duration::from_secs(20);
+    say.send(Event::Lost).unwrap();
+    assert!(
+        ws.wait_until(limit, |ws| ws.lost),
+        "what it waited for came"
+    );
+    let start = Instant::now();
+    assert!(!ws.wait_until(limit, |_| false));
+    assert!(start.elapsed() < limit / 2, "{:?}", start.elapsed());
+    drop(say);
+}

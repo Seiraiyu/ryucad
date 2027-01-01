@@ -2471,6 +2471,7 @@ fn shapes(
                         hidden: false,
                         mirrored: own,
                         justify: None,
+                        outline: None,
                     };
                     if on.is_some() {
                         if let Some(why) = drawn_here(*font, &shape) {
@@ -3241,6 +3242,7 @@ mod tests {
                     hidden: false,
                     mirrored: None,
                     justify: None,
+                    outline: None,
                 },
             };
             let (shape, _) = crate::board::drawing::shape(&g).unwrap();
@@ -3838,6 +3840,7 @@ mod tests {
                     hidden: false,
                     mirrored: None,
                     justify: None,
+                    outline: None,
                 },
             )
         };
