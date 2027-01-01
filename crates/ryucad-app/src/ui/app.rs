@@ -727,6 +727,8 @@ impl Opened {
                 }
                 self.tiles = tiles;
             });
+        // Typed in a section plane's field that has gone.
+        self.kept.section.settle(&mut self.ws);
         // The row under a panel's pointer: the viewport may have drawn
         // before the panel said so.
         if self.ws.settle_hover(style::HOVER) {
