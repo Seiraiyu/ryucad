@@ -14,6 +14,7 @@ use crate::session::Session;
 use crate::units::Unit;
 use crate::view::StandardView;
 use ryu_session::job::Job;
+use ryu_session::stopped::{self, Stopped};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,6 +32,7 @@ mod feature;
 mod git;
 mod part;
 mod pdm;
+mod rerun;
 mod route;
 mod session;
 mod view;
@@ -112,14 +114,14 @@ pub fn answer_live(
     session: &mut Session,
     mut live: Option<&mut Live>,
     me: Option<&str>,
-    req: Request,
+    mut req: Request,
 ) -> Result<Answer> {
     // A write starts from the disk as it is, events late or not (#1373).
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
     let external = session.refresh_changes()?;
-    let changed = !external.is_empty();
+    let mut changed = !external.is_empty();
     let epoch = session.epoch();
     let before = live.as_deref().map(Live::snapshot);
     if let Some(l) = live.as_deref_mut() {
@@ -142,18 +144,138 @@ pub fn answer_live(
     // write as they always have.
     let refused = mode_refusal(live.as_deref(), me, &req);
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
-    let files_before = match (&live, mutates && !logs_itself && refused.is_none()) {
-        (Some(_), true) => {
-            // What the disk holds as the request writes, kept (#1373).
-            activity::keep_found_under(session.root());
-            Some(session.files())
-        }
-        _ => None,
-    };
-    let mut refused = refused;
+    let writes = mutates && refused.is_none();
     let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
-    let result = match req {
-        _ if refused.is_some() => Err(refused.take().expect("checked")),
+    let mut first = rerun::Check::new(&method, writes && !logs_itself);
+    let mut tries = 1;
+    let (result, files_before, found) = loop {
+        if !writes {
+            let result = match &refused {
+                Some(e) => Err(e.clone()),
+                None => answer_once(session, live.as_deref_mut(), me, req),
+            };
+            break (result, None, Default::default());
+        }
+        // Each file is replaced only while it holds what is read here
+        // (#2747), and what it held is kept (#1373).
+        let files_before = session.files();
+        rerun::expect(session);
+        let ask = (req.clone(), session.prefetched_mut().clone());
+        let result = answer_once(session, live.as_deref_mut(), me, req);
+        let Some(met) = rerun::changed(session, &mut first, &files_before, &result) else {
+            let found = activity::take_found(session.root());
+            break (result, Some(files_before), found);
+        };
+        // Somebody saved a file since it was read: theirs is kept, what
+        // this try wrote is taken back, and the request runs again on top.
+        let external = rerun::take_back(session, &files_before)?;
+        if !external.is_empty() {
+            changed = true;
+            if let Some(l) = live.as_deref_mut() {
+                activity::record_external(l, external);
+            }
+        }
+        if let Some(path) = met {
+            if tries == rerun::TRIES {
+                break (
+                    Err(rerun::conflict(session.root(), &path)),
+                    None,
+                    Default::default(),
+                );
+            }
+            tries += 1;
+        }
+        req = ask.0;
+        *session.prefetched_mut() = ask.1;
+    };
+    let result = noted_and_measured(session, &method, result);
+    reads.end::<crate::Cad>(&method);
+    // A batch whose write pass failed part way has written what it wrote:
+    // that is logged too, so `undo` takes it back (design 603). A refused
+    // batch wrote nothing, so logs nothing.
+    // So is an ensure, which is one batch.
+    let logged = (result.is_ok() || method == "batch" || method == "part.ensure") && !logs_itself;
+    let mut result = result;
+    if let (Some(l), Some(was)) = (live.as_deref_mut(), &files_before) {
+        assembly::hide_deleted(l, session, was);
+    }
+    if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, logged) {
+        let after = session.files();
+        let before = activity::as_found(files_before, &after, session.root(), found);
+        let files = activity::diff(&before, &after);
+        let who = l.caller(me);
+        if !files.is_empty() {
+            activity::record(l, EntryKind::Change, &who, &method, params, None, files);
+        } else if method == "release.sync" {
+            activity::record(l, EntryKind::Refs, &who, &method, params, None, files);
+        }
+    }
+    if let (Some(l), Some(before)) = (live, before) {
+        // Entities that no longer exist drop out of every selection.
+        if changed || mutates || switches {
+            l.prune(|r| r.resolve(session).is_ok());
+            orbit_follow(l, session);
+        }
+        l.announce(&before);
+        // Which announcement a window's answer about a participant is as
+        // of: notifications reach it on another connection, and an older
+        // one may come after the answer (#2666).
+        if me.is_some_and(|m| l.get(m).is_ok_and(|p| p.kind == live::Kind::Human))
+            && let Ok(a) = &mut result
+            && let Some(seq) = a.result["participant"].as_str().and_then(|id| l.seq(id))
+        {
+            a.result["seq"] = json!(seq);
+        }
+        // A window's own write is told before it is answered, as it was
+        // before #849: the window's next write names the revision this
+        // one made, so it must not wait on the watcher's quiet. A window
+        // is a human participant that is subscribed; agents share a name
+        // (`ryucad watch` and a script are both `agent` by default), so
+        // an agent's write is never told on its path.
+        let own = (mutates || switches)
+            && me.is_some_and(|m| {
+                l.get(m).is_ok_and(|p| p.kind == live::Kind::Human) && l.hub.watches(m)
+            });
+        if l.hub.is_watched() && !own {
+            // Subscribers hear of it from the daemon's watcher once the
+            // daemon is quiet, or within `daemon.publish_max_ms` (#849,
+            // design 698): a script's write never waits on what a window
+            // wants told, and a burst is told in a few notifications.
+            // Activity and participants (above) are still sent on the
+            // request.
+            if changed || mutates || switches || session.epoch() != epoch {
+                l.coalesce.mark(std::time::Instant::now());
+            }
+            // A compare with another worktree that just started is read
+            // from here: its files as they are now are what the window's
+            // diff reads next, so a change after it is news (#849: the
+            // watcher's next publish may come after that change).
+            if compared_new(l) {
+                compared(l, session, true);
+            }
+        } else {
+            // Nobody to tell: only noted, so a subscriber hears of what
+            // changes from then on. Or a window's own write, told now,
+            // with whatever the watcher had yet to publish.
+            let t = std::time::Instant::now();
+            publish(l, session);
+            l.coalesce.clear();
+            l.timings.publish(&method, t.elapsed());
+        }
+        // What the request used may go now that it has answered.
+        session.trim();
+    }
+    result
+}
+
+/// One try of a request, its files up to date.
+fn answer_once(
+    session: &mut Session,
+    mut live: Option<&mut Live>,
+    me: Option<&str>,
+    req: Request,
+) -> Result<Answer> {
+    match req {
         Request::MeshGet {
             part,
             feature,
@@ -671,8 +793,17 @@ pub fn answer_live(
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))
         }),
-        req => dispatch(session, live.as_deref_mut(), me, req).map(Answer::json),
-    };
+        req => dispatch(session, live, me, req).map(Answer::json),
+    }
+}
+
+/// `result` with the session's notes about it as warnings, and every
+/// length in the project's unit too.
+fn noted_and_measured(
+    session: &mut Session,
+    method: &str,
+    result: Result<Answer>,
+) -> Result<Answer> {
     // A stale annotation's revision says so in the answer.
     let notes = session.caches_mut().take_rev_warnings();
     let result = match result {
@@ -696,7 +827,7 @@ pub fn answer_live(
     // Every length in the project's unit too, in every answer (#1637,
     // Q2213): a batch's ops' and rebuild's reports included. Debug builds
     // check it, so every test's request is a walk.
-    let mut result = result.map(|mut a| {
+    result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
         // A raw answer (rebuild's) is judged as its text reads.
@@ -713,88 +844,7 @@ pub fn answer_live(
             }
         }
         a
-    });
-    // A batch whose write pass failed part way has written what it wrote:
-    // that is logged too, so `undo` takes it back (design 603). A refused
-    // batch wrote nothing, so logs nothing.
-    // So is an ensure, which is one batch.
-    reads.end::<crate::Cad>(&method);
-    let logged = result.is_ok() || method == "batch" || method == "part.ensure";
-    let found = files_before
-        .as_ref()
-        .map(|_| activity::take_found(session.root()));
-    if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, logged) {
-        let after = session.files();
-        let before = activity::as_found(
-            files_before,
-            &after,
-            session.root(),
-            found.unwrap_or_default(),
-        );
-        let files = activity::diff(&before, &after);
-        let who = l.caller(me);
-        if !files.is_empty() {
-            activity::record(l, EntryKind::Change, &who, &method, params, None, files);
-        } else if method == "release.sync" {
-            activity::record(l, EntryKind::Refs, &who, &method, params, None, files);
-        }
-    }
-    if let (Some(l), Some(before)) = (live, before) {
-        // Entities that no longer exist drop out of every selection.
-        if changed || mutates || switches {
-            l.prune(|r| r.resolve(session).is_ok());
-            orbit_follow(l, session);
-        }
-        l.announce(&before);
-        // Which announcement a window's answer about a participant is as
-        // of: notifications reach it on another connection, and an older
-        // one may come after the answer (#2666).
-        if me.is_some_and(|m| l.get(m).is_ok_and(|p| p.kind == live::Kind::Human))
-            && let Ok(a) = &mut result
-            && let Some(seq) = a.result["participant"].as_str().and_then(|id| l.seq(id))
-        {
-            a.result["seq"] = json!(seq);
-        }
-        // A window's own write is told before it is answered, as it was
-        // before #849: the window's next write names the revision this
-        // one made, so it must not wait on the watcher's quiet. A window
-        // is a human participant that is subscribed; agents share a name
-        // (`ryucad watch` and a script are both `agent` by default), so
-        // an agent's write is never told on its path.
-        let own = (mutates || switches)
-            && me.is_some_and(|m| {
-                l.get(m).is_ok_and(|p| p.kind == live::Kind::Human) && l.hub.watches(m)
-            });
-        if l.hub.is_watched() && !own {
-            // Subscribers hear of it from the daemon's watcher once the
-            // daemon is quiet, or within `daemon.publish_max_ms` (#849,
-            // design 698): a script's write never waits on what a window
-            // wants told, and a burst is told in a few notifications.
-            // Activity and participants (above) are still sent on the
-            // request.
-            if changed || mutates || switches || session.epoch() != epoch {
-                l.coalesce.mark(std::time::Instant::now());
-            }
-            // A compare with another worktree that just started is read
-            // from here: its files as they are now are what the window's
-            // diff reads next, so a change after it is news (#849: the
-            // watcher's next publish may come after that change).
-            if compared_new(l) {
-                compared(l, session, true);
-            }
-        } else {
-            // Nobody to tell: only noted, so a subscriber hears of what
-            // changes from then on. Or a window's own write, told now,
-            // with whatever the watcher had yet to publish.
-            let t = std::time::Instant::now();
-            publish(l, session);
-            l.coalesce.clear();
-            l.timings.publish(&method, t.elapsed());
-        }
-        // What the request used may go now that it has answered.
-        session.trim();
-    }
-    result
+    })
 }
 
 /// Each participant's `orbit_about` that was taken from an entity,
@@ -864,13 +914,15 @@ pub fn handle_job_raw(
     job: &Job,
 ) -> Result<Answer> {
     let watch = live.is_some();
+    let mut live = live;
+    let asked = req.mutates().then(|| (req.method(), req.params()));
     guarded(slot, root, watch, |s| {
         s.set_job(job.clone());
         // A `config set heal.budget` or `edit.budget` in another process
         // reaches this session at its next request.
         s.set_heal_budget(crate::session::heal_budget());
         s.set_edit_budget(crate::session::edit_budget());
-        let a = answer_live(s, live, me, req);
+        let a = answer_live(s, live.as_deref_mut(), me, req);
         s.set_job(Job::default());
         // A write a cancel came too late for says so, as a daemon's does.
         // A failure written as text is a failure, which settling leaves.
@@ -885,6 +937,7 @@ pub fn handle_job_raw(
             a
         })
     })
+    .unwrap_or_else(|s| Err(s.answer(live, me, asked)))
 }
 
 /// The display meshes a `mesh.get` of the working files needs that the
@@ -990,13 +1043,10 @@ pub fn prepare_job(
     }))
 }
 
-fn guarded<T>(
-    slot: &mut Option<Session>,
-    root: &Path,
-    watch: bool,
-    f: impl FnOnce(&mut Session) -> Result<T>,
-) -> Result<T> {
-    let session = match slot {
+/// The session in `slot`, opened when there is none; a daemon's (`watch`)
+/// with its watch.
+fn opened<'a>(slot: &'a mut Option<Session>, root: &Path, watch: bool) -> Result<&'a mut Session> {
+    Ok(match slot {
         Some(s) => s,
         None => {
             // A daemon's first request trims what earlier ones left.
@@ -1022,19 +1072,23 @@ fn guarded<T>(
             }
             slot.insert(s)
         }
+    })
+}
+
+/// What `f` gives, or how it panicked: `slot` is then empty, so the next
+/// request starts again from the files.
+fn guarded<T>(
+    slot: &mut Option<Session>,
+    root: &Path,
+    watch: bool,
+    f: impl FnOnce(&mut Session) -> Result<T>,
+) -> std::result::Result<Result<T>, Box<Stopped>> {
+    let session = match opened(slot, root, watch) {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e)),
     };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(session))) {
-        Ok(r) => r,
-        Err(panic) => {
-            *slot = None;
-            let msg = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".to_owned());
-            Err(Error::new(Code::Internal, format!("internal error: {msg}")).with("panic", msg))
-        }
-    }
+    let at = session.root().to_path_buf();
+    stopped::caught(&at, || f(session)).inspect_err(|_| *slot = None)
 }
 
 /// Tells subscribers what changed since they were last told: the project

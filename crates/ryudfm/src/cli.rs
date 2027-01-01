@@ -760,8 +760,8 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 return deliver(cmd, &here, by_path(cmd, &here)?);
             };
             let mut fell_back = false;
+            ryu_session::client::say_waits();
             if !no_daemon(cli) {
-                ryu_session::client::say_waits();
                 match client::request(&root, &req, participant(cli).as_deref()) {
                     Ok(answer) => return deliver(cmd, &here, answer?),
                     // Never delivered, so running it here is safe.

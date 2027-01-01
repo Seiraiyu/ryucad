@@ -752,15 +752,7 @@ impl Projector {
     /// A model point in normalized device coordinates (x right, y up,
     /// both -1 to 1 across the viewport), or `None` behind the eye.
     pub fn ndc(&self, p: [f64; 3]) -> Option<[f64; 2]> {
-        let (r, u, f) = self.camera.basis();
-        let rel = sub(p, self.camera.eye);
-        let (x, y, z) = (dot(rel, r), dot(rel, u), dot(rel, f));
-        let (hw, hh) = self.half();
-        match self.camera.projection {
-            Projection::Perspective { .. } if z <= 0.0 => None,
-            Projection::Perspective { .. } => Some([x / (hw * z), y / (hh * z)]),
-            Projection::Orthographic { .. } => Some([x / hw, y / hh]),
-        }
+        self.cull().ndc(p)
     }
 
     /// How far one pixel spans at `p`, in meters, on a viewport `height`
@@ -853,7 +845,7 @@ pub enum Sight {
     In,
 }
 
-/// A view's sides, for judging many boxes ([`Projector::cull`]).
+/// A view's sides, for judging many boxes and points ([`Projector::cull`]).
 pub struct Cull {
     r: [f64; 3],
     u: [f64; 3],
@@ -865,6 +857,17 @@ pub struct Cull {
 }
 
 impl Cull {
+    /// [`Projector::ndc`], for many points.
+    pub fn ndc(&self, p: [f64; 3]) -> Option<[f64; 2]> {
+        let rel = sub(p, self.eye);
+        let (x, y, z) = (dot(rel, self.r), dot(rel, self.u), dot(rel, self.f));
+        match self.perspective {
+            true if z <= 0.0 => None,
+            true => Some([x / (self.hw * z), y / (self.hh * z)]),
+            false => Some([x / self.hw, y / self.hh]),
+        }
+    }
+
     /// How much of the box `lo`..`hi` is in view: [`Sight::Out`] only
     /// when all of it lies beyond one side, or behind the eye; [`Sight::In`]
     /// when every corner is inside every side. The depth range is made

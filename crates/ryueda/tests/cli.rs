@@ -2284,6 +2284,40 @@ fn ctrl_c_on_a_batch_run_in_process() {
     }
 }
 
+/// #2768: Ctrl+C before the daemon has registered the batch still cancels
+/// it: the CLI asks again until the daemon has it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_before_the_daemon_has_the_batch_cancels_it() {
+    let p = Pair::breakout();
+    let op = json!({"method": "net.add",
+                    "params": {"block": "breakout", "name": "N1", "id": "n1"}});
+    p.write("board/ops.json", &json!([op]).to_string());
+    let here = p.daemon.join("board");
+    let before = ryueda_files(&here);
+    let hold = p.run.with_file_name("hold");
+    // The daemon the batch starts is the one held.
+    p.run_in(&p.daemon, "board", &["daemon", "stop"]);
+    let mut cmd = ryueda_std(&p.run);
+    cmd.current_dir(&here)
+        .args(["batch", "ops.json"])
+        .env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+        .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"))
+        .env("RYU_SESSION_TEST_CANCEL_WAIT", "20000");
+    // Held at its first boundary too, until a cancel has come.
+    let mut h = Held::at("start+check", cmd, hold);
+    h.interrupt();
+    // Time for the first cancel to find nothing. On a machine too slow for
+    // that, the first finds the batch, and the answer is the same.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(h.child.try_wait().unwrap().is_none(), "it gave up");
+    let (code, v) = h.ends();
+    assert_eq!((code, &v["error"]["code"]), (4, &json!("cancelled")), "{v}");
+    // The batch's own answer, not the CLI's once it has waited for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
+    assert_eq!(ryueda_files(&here), before);
+}
+
 /// `batch --progress` says which op it is at (#2135), through a daemon and
 /// in process; without it, nothing.
 #[test]
@@ -2923,6 +2957,155 @@ fn library_writes_preview_their_boards_drc() {
     ]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
+}
+
+/// #2687: a password in an address is refused when it is added, however it
+/// is written, before anything is fetched, and is never repeated; what
+/// holds none is taken (each fetch then fails here: nothing answers).
+#[test]
+fn an_address_with_a_password_is_refused() {
+    let p = Pair::new();
+    for top in p.tops() {
+        assert_eq!(p.run_in(top, "board", &["init"]).0, 0);
+    }
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    let add = |root: &Path, url: &str| say(root, &["lib", "add", "parts", "--url", url]);
+    for url in [
+        "https://me:s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret@git.example.invalid:8443/lib.git",
+        "https://me:s3cret%2F%40@git.example.invalid/lib.git",
+        "https://me:s3cret/s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret s3cret@git.example.invalid/lib.git",
+        "https://s3cret:@git.example.invalid/lib.git",
+        "ssh://me:s3cret@git.example.invalid/lib.git",
+        "me:s3cret@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(1), "{said}");
+            assert!(said.contains("dependency_invalid"), "{said}");
+            assert!(said.contains("Git's stored login"), "{said}");
+            let kept = fs::read_to_string(root.join("board/ryueda.json")).unwrap();
+            assert!(!kept.contains("s3cret"), "{kept}");
+        }
+    }
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    for url in [
+        &format!("http://me@127.0.0.1:{port}/lib.git"),
+        "ssh://git@git.example.invalid:2222/lib.git",
+        "git@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(4), "{said}");
+            assert!(said.contains("dependency_fetch_failed"), "{said}");
+        }
+    }
+    // Mistyped, so read as something else: `say` holds what is echoed.
+    for url in [
+        "me:s3cret@git.example.invalid/path",
+        "me:p/s3cret@git.example.invalid:path",
+        "me:p\\s3cret@git.example.invalid:path",
+        ":s3cret@git.example.invalid:path",
+        "s3cret@git.example.invalid/path",
+        "me@example.invalid:s3cret@git.example.invalid:path",
+        "ssh://me%3As3cret@git.example.invalid/x",
+        "https:/me:s3cret@git.example.invalid/x",
+        "https:me:s3cret@git.example.invalid/x",
+        "https:///me:s3cret@git.example.invalid/x",
+        "htps://s3cret@git.example.invalid/x?token=s3cret",
+        "git.example.invalid/x?token=s3cret",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(said.contains("***"), "{said}");
+        }
+    }
+}
+
+/// #2687: a project already holding a credential in an address opens and
+/// works; `check` warns, naming the field; and no answer, line on stderr
+/// or daemon's log shows the credential.
+#[test]
+fn a_credential_already_in_a_project_is_warned_of_and_masked() {
+    let p = Pair::new();
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    for root in p.tops() {
+        assert_eq!(p.run_in(root, "board", &["init"]).0, 0);
+        let at = root.join("board/ryueda.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+        m["format"] = json!(3);
+        m["libraries"] = json!({
+            "web": {"path": "", "project": "1".repeat(32), "url": "http://s3cret-user@127.0.0.1:1/a.git"},
+            "ssh": {"path": "", "project": "2".repeat(32), "url": "ssh://git:s3cret@git.example.invalid/a.git"},
+        });
+        fs::write(&at, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+        let (code, said) = say(root, &["lib", "list"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("http://***@127.0.0.1:1/a.git"), "{said}");
+        assert!(
+            said.contains("ssh://git:***@git.example.invalid/a.git"),
+            "{said}"
+        );
+        let (_, said) = say(root, &["check"]);
+        for alias in ["web", "ssh"] {
+            assert!(said.contains(&format!("/libraries/{alias}/url")), "{said}");
+        }
+        assert_eq!(
+            said.matches("\"dependency_url_credential\"").count(),
+            2,
+            "{said}"
+        );
+        let (code, said) = say(root, &["lib", "fetch"]);
+        assert_eq!(code, Some(4), "{said}");
+        let (code, said) = say(root, &["git", "textconv", "ryueda.json"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("ssh://git:***@"), "{said}");
+        // The file keeps what the fetch needs.
+        assert!(fs::read_to_string(&at).unwrap().contains("s3cret-user@"));
+    }
+    let mut logs = 0;
+    for f in fs::read_dir(&p.run).unwrap() {
+        let f = f.unwrap().path();
+        logs += usize::from(f.extension().is_some_and(|e| e == "log"));
+        if f.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&f).unwrap()).into_owned();
+            assert!(!text.contains("s3cret"), "{}: {text}", f.display());
+        }
+    }
+    assert!(logs > 0, "the daemon has a log in {}", p.run.display());
 }
 
 /// ryueda 15.A: `lib add` and `doctor repair` take --dry-run, answer as
@@ -16465,6 +16648,91 @@ fn a_scoped_pour_clearance_is_filled() {
         "plane_clearance=0.6mm",
     ]);
     assert!(clearance(&p).is_empty(), "{:?}", clearance(&p));
+}
+
+/// #2707: a scoped clearance keeps a pour from a plated hole's ring with no
+/// net, and a track beside one is an error, in a session and in a fresh
+/// process alike: each edit runs both ways, and the answers are held equal.
+#[test]
+fn a_scoped_clearance_reaches_a_ring_with_no_net() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let run = |args: &[&str]| {
+        let all = [&["board"], args, &["--allow-errors"]].concat();
+        p.ok(&all)
+    };
+    run(&[
+        "hole", "add", id, "--at", "6,9", "--drill", "1mm", "--plated", "--pad", "1.6mm", "--id",
+        "h1",
+    ]);
+    run(&[
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--whole",
+        "--islands",
+        "keep",
+        "--id",
+        "g",
+    ]);
+    // The drill's gap to the pour, the ring's 0.3 mm within it, and what
+    // DRC says of the ring.
+    let gap = || {
+        let v = p.ok(&[
+            "board", "measure", id, "pour/g", "hole/h1", "--layer", "bottom",
+        ]);
+        v["closest"]["distance_nm"].as_i64().unwrap()
+    };
+    let of_ring = || -> Vec<Value> {
+        let (_, v) = p.both_in("board", &["board", "drc", id]);
+        let report = match v["ok"] == true {
+            true => &v["result"],
+            false => &v["error"]["details"]["report"],
+        };
+        (report["findings"].as_array().unwrap().iter())
+            .filter(|f| f["code"] == "drc_clearance" && f["refs"].to_string().contains("hole/h1"))
+            .cloned()
+            .collect()
+    };
+    let before = gap();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"layer":["bottom"]}"#,
+        "--priority",
+        "1",
+        "clearance=0.7mm",
+    ]);
+    let after = gap();
+    assert!(
+        before < 900_000 && (1_000_000..1_010_000).contains(&after),
+        "{before} {after}"
+    );
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
+    // A track nearer the ring than the rule, of a net or none, is an error.
+    run(&[
+        "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path", "7.3,8.6",
+        "7.3,9.4", "--width", "0.2mm", "--id", "near",
+    ]);
+    let said = of_ring();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["details"]["distance_nm"], 400_000, "{said:?}");
+    assert_eq!(said[0]["details"]["rule"], "rule:wide", "{said:?}");
+    // And neither once the rule is gone.
+    p.ok(&["board", "rules", "remove", id, "wide"]);
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
 }
 
 /// ryueda 16.C: a pour states its spokes, their angle, and `connect none`;

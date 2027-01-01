@@ -724,14 +724,8 @@ fn serve<P: Serve>(
 
 /// What `f` gives, or the `internal` error its panic is.
 fn caught<T>(f: impl FnOnce() -> T) -> Result<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|panic| {
-        let msg = panic
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_owned())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".to_owned());
-        Error::new(Code::Internal, format!("internal error: {msg}")).with("panic", msg)
-    })
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|panic| crate::stopped::internal(&*panic))
 }
 
 /// The response line of `result`, or `None` for a raw answer, which is
@@ -760,6 +754,7 @@ fn start<P: Serve>(
     method: &str,
     ask: Ask,
 ) -> Result<(Job, Option<(String, String)>)> {
+    crate::job::pause("start", || false);
     let who = me.unwrap_or_default().to_owned();
     let token = ask
         .token
