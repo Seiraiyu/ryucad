@@ -373,6 +373,13 @@ fn classify(
 pub(crate) struct Builds<'a> {
     root: &'a Path,
     live: Option<&'a mut Session>,
+    /// The daemon's session, reached for one look at a time ([`aside`]).
+    shared: Option<&'a ryu_session::Reach<'a, Session>>,
+    /// The state of the project `shared`'s looks began at, and whether a
+    /// look has found another: what this diagnosis says then counts for
+    /// nothing.
+    seen: (u64, u64, u64),
+    moved: bool,
     opened: Option<Option<Session>>,
     /// The dependency cache a session opened here reads, when not the
     /// machine's.
@@ -392,6 +399,9 @@ impl<'a> Builds<'a> {
         Self {
             root,
             live: None,
+            shared: None,
+            seen: (0, 0, 0),
+            moved: false,
             opened: None,
             deps: None,
             job: Job::default(),
@@ -420,6 +430,9 @@ impl<'a> Builds<'a> {
         Self {
             root,
             live: Some(session),
+            shared: None,
+            seen: (0, 0, 0),
+            moved: false,
             opened: None,
             deps: None,
             job: Job::default(),
@@ -428,10 +441,30 @@ impl<'a> Builds<'a> {
         }
     }
 
-    /// The session, `None` when the project doesn't load.
-    fn session(&mut self) -> Option<&mut Session> {
+    /// What `look` finds in the session; `None` when the project doesn't
+    /// load, or has changed since a shared session's first look. Other
+    /// requests are answered between two looks at a shared session, so a
+    /// look is one part's, or one short question.
+    fn with<R>(&mut self, look: impl FnOnce(&mut Session) -> R) -> Option<R> {
         if let Some(s) = self.live.as_deref_mut() {
-            return Some(s);
+            return Some(look(s));
+        }
+        if let Some(reach) = self.shared {
+            if self.moved {
+                return None;
+            }
+            let (mut look, mut found) = (Some(look), None);
+            reach(false, &mut |slot| {
+                let Some(s) = slot.as_mut().filter(|s| s.mark() == self.seen) else {
+                    return;
+                };
+                let Some(look) = look.take() else { return };
+                s.set_job(self.job.clone());
+                found = Some(look(s));
+                s.set_job(Job::default());
+            });
+            self.moved = found.is_none();
+            return found;
         }
         let (root, deps, job) = (self.root, self.deps.clone(), &self.job);
         self.opened
@@ -444,6 +477,13 @@ impl<'a> Builds<'a> {
                 Some(s)
             })
             .as_mut()
+            .map(look)
+    }
+
+    /// Whether a shared session's project has changed since its first
+    /// look, so that nothing more need be asked.
+    fn stale(&mut self) -> bool {
+        self.shared.is_some() && self.with(|_| ()).is_none()
     }
 
     /// Whether `part` is one of those asked about.
@@ -457,15 +497,18 @@ impl<'a> Builds<'a> {
     /// Part `part` as loaded and its rebuild, if the project loads.
     fn rebuilt(&mut self, part: &str) -> Option<(crate::doc::project::Part, PartResult)> {
         let id = Id::parse(part, "part").ok()?;
-        let s = self.session()?;
-        let p = s.project().parts.get(&id)?.clone();
-        let r = s.rebuilt(&id).ok()?.clone();
         // Asked of thousands of parts, their rebuilds may go as it goes.
-        self.built += 1;
-        if self.built.is_multiple_of(64) {
-            self.session()?.trim();
-        }
-        Some((p, r))
+        let trim = (self.built + 1).is_multiple_of(64);
+        let found = self.with(|s| {
+            let p = s.project().parts.get(&id)?.clone();
+            let r = s.rebuilt(&id).ok()?.clone();
+            if trim {
+                s.trim();
+            }
+            Some((p, r))
+        })?;
+        self.built += usize::from(found.is_some());
+        found
     }
 }
 
@@ -551,6 +594,9 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
             return issues;
         }
         diagnose_part(builds, part, unit, &project, &mut issues);
+        if builds.moved {
+            return issues;
+        }
     }
     drop(stage);
     let asked: Vec<&str> = part_ids
@@ -561,14 +607,27 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
     diagnose_assemblies(builds, &asked, &mut issues);
     diagnose_inserts(builds, &mut issues);
     diagnose_followed(builds, &asked, &mut issues);
+    // Each of these reads every part's files.
+    if builds.stale() {
+        return issues;
+    }
     diagnose_unused(root, &mut issues);
     diagnose_items(&mut issues, root);
+    if builds.stale() {
+        return issues;
+    }
     diagnose_imports(root, &part_ids, unit, &mut issues);
     diagnose_fonts(root, &part_ids, &mut issues);
     diagnose_annotations(root, &mut issues);
     diagnose_measures(root, &mut issues);
+    if builds.stale() {
+        return issues;
+    }
     diagnose_templates(root, &mut issues);
     diagnose_placements(root, &mut issues);
+    if builds.stale() {
+        return issues;
+    }
     diagnose_pdm(root, manifest.as_ref(), &part_ids, &mut issues);
     diagnose_deps(builds, manifest.as_ref(), &mut issues);
     diagnose_materials(root, &part_ids, &mut issues);
@@ -899,11 +958,8 @@ fn diagnose_assemblies(builds: &mut Builds, parts: &[&str], issues: &mut Vec<Iss
     if assemblies.is_empty() {
         return;
     }
-    let Some(session) = builds.session() else {
-        return;
-    };
     for part in assemblies {
-        let Some(writes) = stale_assembly(session, part) else {
+        let Some(writes) = builds.with(|s| stale_assembly(s, part)).flatten() else {
             continue;
         };
         let files: Vec<String> = writes.into_iter().map(|(rel, _)| rel).collect();
@@ -919,9 +975,11 @@ fn diagnose_assemblies(builds: &mut Builds, parts: &[&str], issues: &mut Vec<Iss
 /// newest official one, repaired by `insert_update`; `not_found` for an
 /// insert whose source part is gone, with no repair (design 521).
 fn diagnose_inserts(builds: &mut Builds, issues: &mut Vec<Issue>) {
-    let Some(s) = builds.session() else {
-        return;
-    };
+    builds.with(|s| inserts_in(s, issues));
+}
+
+/// [`diagnose_inserts`] in the session.
+fn inserts_in(s: &mut Session, issues: &mut Vec<Issue>) {
     let inserts: Vec<(Id, Id, crate::doc::insert::Insert)> = s
         .project()
         .parts
@@ -987,15 +1045,17 @@ fn diagnose_followed(builds: &mut Builds, parts: &[&str], issues: &mut Vec<Issue
         let Ok(id) = Id::parse(part, "part") else {
             continue;
         };
-        let Some(s) = builds.session() else {
-            return;
-        };
-        let reads = s.project().parts.get(&id).is_some_and(|p| {
-            p.features.values().any(|f| {
-                f.as_ref()
-                    .is_ok_and(|f| !f.references().is_empty() || !f.connectors().is_empty())
+        let reads = builds.with(|s| {
+            s.project().parts.get(&id).is_some_and(|p| {
+                p.features.values().any(|f| {
+                    f.as_ref()
+                        .is_ok_and(|f| !f.references().is_empty() || !f.connectors().is_empty())
+                })
             })
         });
+        let Some(reads) = reads else {
+            return;
+        };
         if !reads {
             continue;
         }
@@ -1355,7 +1415,7 @@ fn diagnose_deps(builds: &mut Builds, manifest: Option<&Manifest>, issues: &mut 
     if !lock_ok {
         return;
     }
-    let Some(judged) = builds.session().and_then(|s| crate::deps::judged(s).ok()) else {
+    let Some(judged) = builds.with(|s| crate::deps::judged(s).ok()).flatten() else {
         return;
     };
     let text = |labels: &[ryupdm::deps::lock::Wanted]| {
@@ -2049,13 +2109,11 @@ fn diagnose_explodes(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>) {
             Read::Json(_, canonical) => canonical,
         };
         // Read as the session reads it: against the assembly's parameters.
-        let Some(s) = builds.session() else { continue };
-        let Some(p) = pid.as_ref().and_then(|id| s.project().parts.get(id)) else {
-            continue;
-        };
-        let read = Id::parse(e, "explode")
-            .ok()
-            .and_then(|k| p.explodes.get(&k).cloned());
+        let read = builds.with(|s| {
+            let p = pid.as_ref().and_then(|id| s.project().parts.get(id))?;
+            p.explodes.get(&Id::parse(e, "explode").ok()?).cloned()
+        });
+        let read = read.flatten();
         match read {
             Some(Err(err)) => issues.push(document_issue(&rel, &err)),
             Some(Ok(_)) => {
@@ -2063,7 +2121,7 @@ fn diagnose_explodes(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>) {
                     issues.push(non_canonical(&rel));
                 }
                 let pid = pid.clone().expect("found above");
-                if let Ok(r) = crate::explode::resolve(s, &pid, e) {
+                if let Some(Ok(r)) = builds.with(|s| crate::explode::resolve(s, &pid, e)) {
                     for w in r.warnings {
                         let message = format!(
                             "{}; take it out with `ryucad explode save {part} {e} --steps …`",
@@ -2115,13 +2173,11 @@ fn diagnose_motions(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>) {
             }
             Read::Json(_, canonical) => canonical,
         };
-        let Some(s) = builds.session() else { continue };
-        let Some(p) = pid.as_ref().and_then(|id| s.project().parts.get(id)) else {
-            continue;
-        };
-        let read = Id::parse(m, "motion")
-            .ok()
-            .and_then(|k| p.motions.get(&k).cloned());
+        let read = builds.with(|s| {
+            let p = pid.as_ref().and_then(|id| s.project().parts.get(id))?;
+            p.motions.get(&Id::parse(m, "motion").ok()?).cloned()
+        });
+        let read = read.flatten();
         match read {
             Some(Err(err)) => issues.push(document_issue(&rel, &err)),
             Some(Ok(_)) => {
@@ -2129,7 +2185,7 @@ fn diagnose_motions(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>) {
                     issues.push(non_canonical(&rel));
                 }
                 let pid = pid.clone().expect("found above");
-                if let Err(e) = crate::motion::resolve_in(s, &pid, m)
+                if let Some(Err(e)) = builds.with(|s| crate::motion::resolve_in(s, &pid, m))
                     && e.code == Code::MotionUnresolved
                 {
                     let message = format!(
@@ -2169,15 +2225,20 @@ fn diagnose_appearance(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>)
     let Ok(id) = Id::parse(part, "part") else {
         return;
     };
-    let Some(s) = builds.session() else { return };
-    let Some(p) = s.project().parts.get(&id) else {
-        return;
+    let found = builds.with(|s| {
+        let p = s.project().parts.get(&id)?;
+        let assembly = crate::part::part_kind(p) == crate::doc::files::PartKind::Assembly;
+        Some(
+            file.check_kind(assembly)
+                .map(|()| crate::appearance::unresolved_entries(s, &mut Default::default(), &id)),
+        )
+    });
+    let unresolved = match found.flatten() {
+        Some(Ok(u)) => u,
+        Some(Err(e)) => return issues.push(document_issue(&rel, &e)),
+        None => return,
     };
-    let assembly = crate::part::part_kind(p) == crate::doc::files::PartKind::Assembly;
-    if let Err(e) = file.check_kind(assembly) {
-        return issues.push(document_issue(&rel, &e));
-    }
-    for w in crate::appearance::unresolved_entries(s, &mut Default::default(), &id) {
+    for w in unresolved {
         let mut message = w["message"].as_str().unwrap_or_default().to_owned();
         if let Some(by) = w["removed_by"].as_str() {
             message.push_str(&format!(" (feature {by} took it away)"));
@@ -2707,10 +2768,11 @@ fn plan(
         "dependency_unlocked" | "lock_unused" => {
             // From what was fetched, offline; a label not fetched needs the
             // network, so no repair.
-            let lock = builds.session().and_then(|s| {
+            let lock = builds.with(|s| {
                 let p = s.project().clone();
                 crate::deps::relock(s, &p).ok()
             });
+            let lock = lock.flatten();
             if let Some(lock) = lock {
                 let change = if lock.is_empty() {
                     delete(first)
@@ -2823,10 +2885,12 @@ fn plan(
                 to: None,
                 dry_run: true,
             };
-            if let Some(s) = builds.session()
-                && let Ok(v) = crate::insert::update(s, ask, None)
-                && let Some(bytes) = crate::insert::moved_bytes(s, pid, fid, &v["to"])
-            {
+            let moved = builds.with(|s| {
+                let v = crate::insert::update(s, ask, None).ok()?;
+                let bytes = crate::insert::moved_bytes(s, pid, fid, &v["to"])?;
+                Some((v, bytes))
+            });
+            if let Some((v, bytes)) = moved.flatten() {
                 out.push(Repair {
                     id: id("insert_update"),
                     summary: format!(
@@ -2839,10 +2903,8 @@ fn plan(
             }
         }
         "assembly_stale" => {
-            let writes = builds
-                .session()
-                .and_then(|s| stale_assembly(s, part_of(first)));
-            if let Some(writes) = writes {
+            let writes = builds.with(|s| stale_assembly(s, part_of(first)));
+            if let Some(writes) = writes.flatten() {
                 out.push(Repair {
                     id: id("solve"),
                     summary: format!("write the poses parts/{}'s mates solve to", part_of(first)),
@@ -2964,6 +3026,47 @@ pub(crate) fn report_in(builds: &mut Builds) -> Result<Value> {
     Ok(summary(&planned(builds, &Params::default())?))
 }
 
+/// How often [`aside`] starts again before the request takes the lock for
+/// the whole of it: a project that is written all the time still gets its
+/// answer.
+const TRIES: usize = 3;
+
+/// `doctor`'s answer from a daemon's session, taken through `reach` for one
+/// look at a time so that other requests are answered in between (#2824).
+/// It is what the project was in one state: the session is asked at every
+/// look, and after the last file is read, whether anything changed since
+/// the first, and if so it starts again, up to [`TRIES`] times. `None`
+/// when it never saw one state from end to end, was cancelled, or there is
+/// no session: the request then answers under the lock.
+pub(crate) fn aside(reach: &ryu_session::Reach<Session>, job: &Job) -> Option<Result<Value>> {
+    for _ in 0..TRIES {
+        let mut began = None;
+        reach(true, &mut |slot| {
+            began = slot.as_ref().map(|s| (s.root().to_owned(), s.mark()));
+        });
+        let (root, seen) = began?;
+        let mut builds = Builds::cold(&root);
+        builds.job = job.clone();
+        builds.shared = Some(reach);
+        builds.seen = seen;
+        let found = report_in(&mut builds);
+        if job.is_cancelled() {
+            return None;
+        }
+        if builds.moved {
+            continue;
+        }
+        let mut same = false;
+        reach(true, &mut |slot| {
+            same = slot.as_ref().is_some_and(|s| s.mark() == seen);
+        });
+        if same {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// `doctor.repair`: applies the named repairs, in order. Every one must be
 /// in a fresh diagnosis with the same hash, or nothing is done
 /// (`repair_conflict`); a repair that an earlier one made unnecessary is
@@ -3068,6 +3171,153 @@ pub fn repair_with(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A session as a daemon's requests share it: [`aside`]'s looks, with
+    /// `between` run on it before look `n` (from 0), as another request
+    /// answered meanwhile would be.
+    fn looked_at(
+        slot: Option<Session>,
+        mut between: impl FnMut(usize, &mut Session),
+    ) -> (Option<Result<Value>>, usize) {
+        let held = std::cell::RefCell::new((slot, 0, &mut between));
+        let reach = |settled: bool, look: &mut dyn FnMut(&mut Option<Session>)| {
+            let (slot, n, between) = &mut *held.borrow_mut();
+            if let Some(s) = slot {
+                between(*n, s);
+                if settled {
+                    s.refresh().unwrap();
+                }
+            }
+            *n += 1;
+            look(slot);
+        };
+        let found = aside(&reach, &Job::default());
+        (found, held.into_inner().1)
+    }
+
+    /// [`super::report`], and that a daemon's doctor, which lets other
+    /// requests in between its looks, says the same of every project these
+    /// tests make (#2824).
+    fn report(root: &Path) -> Result<Value> {
+        let cold = super::report(root);
+        if let Ok(s) = Session::open(root) {
+            let (found, _) = looked_at(Some(s), |_, _| ());
+            assert_eq!(found.expect("nothing changed"), cold);
+        }
+        cold
+    }
+
+    fn diagnose(root: &Path) -> Vec<Issue> {
+        let _ = report(root);
+        super::diagnose(root)
+    }
+
+    /// A project whose one issue is found among the first (`before`), and
+    /// an edit that mends it and makes one found among the last: an answer
+    /// with both, or with neither, mixes two states.
+    fn swaps() -> (tempfile::TempDir, impl Fn(&Path)) {
+        let dir = healthy();
+        let a = "parts/p/features/a.json";
+        let good = fs::read_to_string(dir.path().join(a)).unwrap();
+        w(dir.path(), a, &good.replace('\n', "\r\n"));
+        (dir, move |root: &Path| {
+            w(root, a, &good);
+            w(root, "materials.json", "{");
+        })
+    }
+
+    const BEFORE: &str = "parts/p/features/a.json";
+    const AFTER: &str = "materials.json";
+
+    fn named(v: &Value) -> Vec<&str> {
+        let list = v["issues"].as_array().unwrap().iter();
+        list.map(|i| i["files"][0].as_str().unwrap()).collect()
+    }
+
+    /// #2824: whenever an edit comes, by a request or behind the daemon's
+    /// back, doctor says what one state of the project is.
+    #[test]
+    fn an_edit_during_doctor_is_never_half_seen() {
+        let (dir, _) = swaps();
+        let open = |r: &Path| Some(Session::open(r).unwrap());
+        let (found, looks) = looked_at(open(dir.path()), |_, _| ());
+        assert_eq!(named(&found.unwrap().unwrap()), [BEFORE]);
+        assert!(looks > 5, "{looks}");
+        for by_request in [true, false] {
+            for at in 0..looks {
+                let (dir, edit) = swaps();
+                let (found, took) = looked_at(open(dir.path()), |n, s| {
+                    if n == at {
+                        edit(dir.path());
+                        if by_request {
+                            s.note_write();
+                            s.refresh().unwrap();
+                        }
+                    }
+                });
+                let found = found.expect("one edit").unwrap();
+                assert_eq!(named(&found), [AFTER], "at {at}, {by_request}");
+                assert_eq!(found, super::report(dir.path()).unwrap());
+                // It starts again at the next look, not after the rest: an
+                // edit it is told of costs at most the looks so far.
+                let most = if by_request { at + 1 } else { looks };
+                assert!(took <= most + looks, "at {at}: {took} looks");
+            }
+        }
+    }
+
+    /// A request that writes what the session doesn't track (Git's index,
+    /// say) is a change too.
+    #[test]
+    fn a_write_the_files_dont_show_starts_doctor_again() {
+        let (dir, _) = swaps();
+        let open = || Some(Session::open(dir.path()).unwrap());
+        let (_, looks) = looked_at(open(), |_, _| ());
+        let (found, took) = looked_at(open(), |n, s| {
+            if n == looks - 1 {
+                s.note_write();
+            }
+        });
+        assert!(found.is_some());
+        assert_eq!(took, 2 * looks);
+    }
+
+    /// A project written all the time still gets its answer: after
+    /// [`TRIES`] starts the request goes on under the lock. So does one
+    /// whose session is gone.
+    #[test]
+    fn doctor_starts_again_so_many_times_and_no_more() {
+        let (dir, _) = swaps();
+        let open = || Some(Session::open(dir.path()).unwrap());
+        let (found, took) = looked_at(open(), |_, s| s.note_write());
+        assert!(found.is_none());
+        // The first look of each try, and the one that finds it out.
+        assert_eq!(took, 2 * TRIES);
+        // Quiet for the last of them, and it has its answer.
+        let (found, _) = looked_at(open(), |n, s| {
+            if n < 2 * (TRIES - 1) {
+                s.note_write();
+            }
+        });
+        assert_eq!(named(&found.unwrap().unwrap()), [BEFORE]);
+        assert!(looked_at(None, |_, _| ()).0.is_none());
+    }
+
+    /// A cancel stops it where it is, and leaves the answer to the request.
+    #[test]
+    fn a_cancelled_doctor_stops_looking() {
+        let (dir, _) = swaps();
+        let held = std::cell::RefCell::new(Some(Session::open(dir.path()).unwrap()));
+        let looks = std::cell::Cell::new(0);
+        let reach = |_: bool, look: &mut dyn FnMut(&mut Option<Session>)| {
+            looks.set(looks.get() + 1);
+            look(&mut held.borrow_mut());
+        };
+        assert!(aside(&reach, &Job::cancelled_at(1)).is_none());
+        assert!(looks.get() < 8, "{}", looks.get());
+        // The session is left with no job.
+        assert!(held.borrow().as_ref().unwrap().job().check().is_ok());
+    }
 
     #[test]
     fn a_reference_that_follows_a_split_face_is_a_warning() {

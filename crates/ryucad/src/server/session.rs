@@ -96,6 +96,9 @@ pub(crate) fn redo(
 
 /// `doctor`.
 pub(crate) fn doctor(session: &mut Session) -> Result<Value> {
+    if let Some(made) = session.diagnosed_mut().take() {
+        return made;
+    }
     let root = session.root().to_owned();
     crate::doctor::report_in(&mut crate::doctor::Builds::live(&root, session))
 }

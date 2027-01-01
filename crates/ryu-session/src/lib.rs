@@ -68,6 +68,20 @@ pub trait Product: Sized + Send + Sync + 'static {
 /// back what goes into the session under it.
 pub type Prepared<S> = Box<dyn FnOnce() -> Box<dyn FnOnce(&mut S) + Send> + Send>;
 
+/// The session, reached under the daemon's lock for one short look: what
+/// [`Serve::aside`]'s work is given. The lock is let go between looks, so
+/// other requests are answered in between, and may have changed the
+/// session, or dropped it (`None`), since the last one. With `true` the
+/// session is brought up to date with the files first
+/// ([`Serve::settle`]). A panic in a look drops the session, as one in
+/// [`Serve::handle`] does, and goes on.
+pub type Reach<'a, S> = dyn Fn(bool, &mut dyn FnMut(&mut Option<S>)) + 'a;
+
+/// Work [`Serve::aside`] found: run without the daemon's lock, taking it
+/// only through what it is given, it gives back what goes into the session
+/// under it.
+pub type Aside<S> = Box<dyn FnOnce(&Reach<S>) -> Box<dyn FnOnce(&mut S) + Send> + Send>;
+
 /// A product whose daemon these modules run: its requests, its session
 /// and how it answers them.
 pub trait Serve: Product + prefs::Schema {
@@ -138,6 +152,19 @@ pub trait Serve: Product + prefs::Schema {
         let _ = (session, live, me, req, job);
         None
     }
+    /// As [`Serve::prepare`], for a long request that reads the session now
+    /// and then as it goes (ryucad's `doctor`, #2824): its work takes the
+    /// lock for each look and lets it go between them. It must see for
+    /// itself that what it saw in several looks was one state of the
+    /// project. Asked first; `None` (the default) for every other request.
+    fn aside(
+        session: &mut Option<Self::Session>,
+        req: &Self::Request,
+        job: &job::Job,
+    ) -> Option<Aside<Self::Session>> {
+        let _ = (session, req, job);
+        None
+    }
     /// What `daemon status` adds about the session, once it is open
     /// (ryucad's file watch and memory budget): `Null` for nothing.
     fn status(session: &Self::Session) -> Value {
@@ -178,6 +205,10 @@ pub(crate) mod testing {
     /// Where [`Test`]'s `slow` request is: 0 not started, 1 waiting
     /// without the lock, 2 let go.
     pub static GATE: (std::sync::Mutex<u8>, std::sync::Condvar) =
+        (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+    /// Where its `looks` request is, between its two looks: as [`GATE`].
+    pub static LOOKS: (std::sync::Mutex<u8>, std::sync::Condvar) =
         (std::sync::Mutex::new(0), std::sync::Condvar::new());
 
     /// A product's topics, as ryucad's were when these tests were written.
@@ -356,6 +387,42 @@ pub(crate) mod testing {
             Ok(crate::rpc::Answer::json(
                 json!({"method": req.0, "participant": id}),
             ))
+        }
+
+        /// `looks` notes itself in the session, waits at [`LOOKS`] without
+        /// the lock until let go, and notes itself again; `looks badly`
+        /// panics while it looks.
+        fn aside(
+            _: &mut Option<Vec<String>>,
+            req: &Request,
+            _: &crate::job::Job,
+        ) -> Option<crate::Aside<Vec<String>>> {
+            let badly = match req.0.as_str() {
+                "looks" => false,
+                "looks badly" => true,
+                _ => return None,
+            };
+            Some(Box::new(move |reach| {
+                let note = |what: &str| {
+                    reach(false, &mut |s| {
+                        assert!(!badly, "looks badly");
+                        s.as_mut().unwrap().push(what.into());
+                    });
+                };
+                note("first");
+                if !badly {
+                    let (gate, open) = &LOOKS;
+                    let mut g = gate.lock().unwrap();
+                    *g = 1;
+                    open.notify_all();
+                    while *g != 2 {
+                        g = open.wait(g).unwrap();
+                    }
+                    drop(g);
+                    note("second");
+                }
+                Box::new(|s: &mut Vec<String>| s.push("put".into()))
+            }))
         }
 
         /// `slow` waits at [`GATE`] without the lock until let go, then

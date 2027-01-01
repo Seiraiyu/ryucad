@@ -77,6 +77,13 @@ pub struct Session {
     /// A `components.sync` the daemon ran without its lock, taken by the
     /// request.
     synced: Option<Result<Value>>,
+    /// What `doctor` found before its request took the lock to answer
+    /// ([`crate::doctor::aside`]).
+    diagnosed: Option<Result<Value>>,
+    /// Which session of this process this is, and how many requests that
+    /// write it has taken: see [`Session::mark`].
+    number: u64,
+    wrote: u64,
     /// Other projects' labels as resolved, by project, part and label,
     /// each with the lock entry it was resolved from: read again when that
     /// entry changes or a fetch moves the cache.
@@ -171,6 +178,13 @@ enum Sink {
     },
 }
 
+/// A number no other session of this process has.
+fn next_number() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Session {
     /// Takes a new `heal.budget`. Parts' and models' results are kept by
     /// the files' revisions, which the budget doesn't change, so a new one
@@ -238,6 +252,9 @@ impl Session {
             prefetched: Default::default(),
             components_root: None,
             synced: None,
+            diagnosed: None,
+            number: next_number(),
+            wrote: 0,
             foreign_pins: BTreeMap::new(),
             known: BTreeMap::new(),
             names: 0,
@@ -442,6 +459,9 @@ impl Session {
             prefetched: Default::default(),
             components_root: from.components_root.clone(),
             synced: None,
+            diagnosed: None,
+            number: next_number(),
+            wrote: 0,
             foreign_pins: from.foreign_pins.clone(),
             known: from.known.clone(),
             names: from.names,
@@ -1189,6 +1209,22 @@ impl Session {
     /// Points the catalogue cache somewhere else (tests).
     pub fn set_components_root(&mut self, root: PathBuf) {
         self.components_root = Some(root);
+    }
+
+    pub(crate) fn diagnosed_mut(&mut self) -> &mut Option<Result<Value>> {
+        &mut self.diagnosed
+    }
+
+    /// Takes note that a request that writes is about to be answered.
+    pub(crate) fn note_write(&mut self) {
+        self.wrote += 1;
+    }
+
+    /// Which state of the project this is: two looks that give the same
+    /// mark had no change between them that the session knows of, in its
+    /// files or by a request that writes anything else (Git's, say).
+    pub(crate) fn mark(&self) -> (u64, u64, u64) {
+        (self.number, self.epoch, self.wrote)
     }
 
     pub(crate) fn synced_mut(&mut self) -> &mut Option<Result<Value>> {

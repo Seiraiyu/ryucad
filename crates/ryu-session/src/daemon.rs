@@ -641,7 +641,8 @@ fn serve<P: Serve>(
                                 && lock(&watch).gone
                                 && hung_up(&conn.stream)
                         };
-                        let (core, waited) = lock_prepared(&state.core, me.as_deref(), &req, &job);
+                        let (core, waited) =
+                            lock_prepared(&state.core, &state.root, me.as_deref(), &req, &job);
                         let (mut core, writing) =
                             lock_writing(state, core, &method, &req, &job, &gone);
                         let holding = Instant::now();
@@ -978,22 +979,38 @@ fn cancel_all<P: Serve>(state: &State<P>) -> usize {
 /// its place in the queue (#849).
 fn lock_prepared<'a, P: Serve>(
     core: &'a Fifo<Core<P>>,
+    root: &Path,
     me: Option<&str>,
     req: &P::Request,
     job: &Job,
 ) -> (FifoGuard<'a, Core<P>>, Duration) {
+    type Put<P> = Box<dyn FnOnce(&mut <P as Serve>::Session) + Send>;
+    type Work<'w, P> = Box<dyn FnOnce() -> Put<P> + 'w>;
     let asked = Instant::now();
     let mut c = core.lock();
     let mut waited = asked.elapsed();
-    let prepared = {
+    let reach = |settled: bool, look: &mut dyn FnMut(&mut Option<P::Session>)| {
+        let mut c = core.lock();
         let Core { session, live } = &mut *c;
-        P::prepare(session, live, me, req, job)
+        if settled {
+            P::settle(session, live, root);
+            live.coalesce.clear();
+        }
+        let looked = std::panic::AssertUnwindSafe(|| look(session));
+        if std::panic::catch_unwind(looked).is_err() {
+            *session = None;
+        }
     };
-    let Some(prepared) = prepared else {
+    let Core { session, live } = &mut *c;
+    let work: Work<P> = if let Some(aside) = P::aside(session, req, job) {
+        Box::new(|| aside(&reach))
+    } else if let Some(prepared) = P::prepare(session, live, me, req, job) {
+        prepared
+    } else {
         return (c, waited);
     };
     drop(c);
-    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(prepared)).ok();
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
     let asked = Instant::now();
     let mut c = core.lock();
     waited += asked.elapsed();
@@ -1083,7 +1100,7 @@ fn subscribe<P: Serve>(
 mod tests {
     use super::*;
     use crate::client::{Basic, Connection, cancel_on, hello};
-    use crate::testing::{GATE, Request, Test};
+    use crate::testing::{GATE, LOOKS, Request, Test};
     use std::sync::mpsc;
 
     #[cfg(unix)]
@@ -1823,6 +1840,38 @@ mod tests {
         assert!(c.live.coalesce.pending().is_none());
     }
 
+    /// Work that looks at the session now and then lets others in between
+    /// its looks (#2824).
+    #[test]
+    fn looks_at_the_session_let_others_in_between() {
+        let core = Arc::new(Fifo::new(Core::<Test> {
+            session: Some(Vec::new()),
+            live: Live::with_poll(250),
+        }));
+        let ask = |name: &str| {
+            let (core, req) = (Arc::clone(&core), Request(name.into(), Value::Null));
+            std::thread::spawn(move || {
+                let c = lock_prepared(&core, Path::new(""), None, &req, &Job::default()).0;
+                c.session.clone()
+            })
+        };
+        let looks = ask("looks");
+        let (gate, open) = &LOOKS;
+        let mut g = lock(gate);
+        while *g != 1 {
+            g = open.wait(g).unwrap();
+        }
+        // Between its looks, another request has the lock.
+        core.lock().session.as_mut().unwrap().push("other".into());
+        *g = 2;
+        open.notify_all();
+        drop(g);
+        let all = ["first", "other", "second", "put"].map(str::to_owned);
+        assert_eq!(looks.join().unwrap(), Some(all.to_vec()));
+        // A look that panics drops the session, and the work goes on.
+        assert_eq!(ask("looks badly").join().unwrap(), None);
+    }
+
     #[test]
     fn prepared_work_runs_without_the_lock() {
         let core = Arc::new(Fifo::new(Core::<Test> {
@@ -1834,6 +1883,7 @@ mod tests {
             std::thread::spawn(move || {
                 let core = lock_prepared(
                     &core,
+                    Path::new(""),
                     None,
                     &Request("slow".into(), Value::Null),
                     &Job::default(),
@@ -1851,6 +1901,7 @@ mod tests {
         }
         let other = lock_prepared(
             &core,
+            Path::new(""),
             None,
             &Request("quick".into(), Value::Null),
             &Job::default(),

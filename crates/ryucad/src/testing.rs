@@ -205,6 +205,7 @@ pub(crate) fn drain(sub: &crate::notify::Subscriber) -> Vec<(String, Value)> {
 /// `scene`, `diff` and `testing` (design 541, "The server split").
 const SERVER_ENTRY: &[&str] = &[
     "answer_live",
+    "aside_job",
     "dispatch",
     "flush",
     "handle",

@@ -127,6 +127,14 @@ impl ryu_session::Serve for Cad {
         crate::server::prepare_job(session, req, job)
     }
 
+    fn aside(
+        session: &mut Option<Session>,
+        req: &Request,
+        job: &Job,
+    ) -> Option<ryu_session::Aside<Session>> {
+        crate::server::aside_job(session, req, job)
+    }
+
     fn status(session: &Session) -> Value {
         serde_json::json!({ "watch": session.watch_status(), "budget": session.budget_status() })
     }

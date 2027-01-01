@@ -926,7 +926,11 @@ pub fn handle_job_raw(
     let watch = live.is_some();
     let mut live = live;
     let asked = req.mutates().then(|| (req.method(), req.params()));
+    let writes = req.mutates() || req.writes();
     guarded(slot, root, watch, |s| {
+        if writes {
+            s.note_write();
+        }
         s.set_job(job.clone());
         // A `config set heal.budget` or `edit.budget` in another process
         // reaches this session at its next request.
@@ -948,6 +952,28 @@ pub fn handle_job_raw(
         })
     })
     .unwrap_or_else(|s| Err(s.answer(live, me, asked)))
+}
+
+/// `doctor`'s work, which the daemon does without its lock, taking it for
+/// each look at the session ([`crate::doctor::aside`], #2824): a check of
+/// 10,000 parts holds up no other request. `handle` then finds its answer.
+pub fn aside_job(
+    slot: &mut Option<Session>,
+    req: &Request,
+    job: &Job,
+) -> Option<ryu_session::Aside<Session>> {
+    let Request::Doctor {} = req else {
+        return None;
+    };
+    if let Some(s) = slot.as_mut() {
+        // Nothing an earlier request left is taken for this one's.
+        *s.diagnosed_mut() = None;
+    }
+    let job = job.clone();
+    Some(Box::new(move |reach| {
+        let made = crate::doctor::aside(reach, &job);
+        Box::new(move |s: &mut Session| *s.diagnosed_mut() = made)
+    }))
 }
 
 /// The display meshes a `mesh.get` of the working files needs that the
