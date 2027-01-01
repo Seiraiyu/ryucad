@@ -1325,6 +1325,93 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
     );
 }
 
+/// DRC lists 1,000 findings of a code (#1358). A merge is judged by all of
+/// them: an old error the sides' lists leave out isn't new in the merge,
+/// and a new one the merge's own list leaves out still is.
+#[test]
+fn a_merge_is_judged_past_drcs_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    // A row of holes under the least drill and too near each other, off the
+    // board: an error for each, and for each two neighbours.
+    let hole = |id: &str, x: i64, y: i64| json!({"at": [x, y], "drill": "0.3", "id": id});
+    let row: Vec<Value> = (0..1_031)
+        .map(|i| hole(&format!("h{i:04}"), -5_000_000 - i * 400_000, 0))
+        .collect();
+    let file = dir.path().join("row.json");
+    std::fs::write(&file, json!(row).to_string()).unwrap();
+    let row = format!("@{}", file.display());
+    let one = |id: &str, x: i64| json!([hole(id, x, 5_000_000)]).to_string();
+    let (z1, z2) = (one("z1", -5_000_000), one("z2", -5_400_000));
+    let names =
+        |from: i64| -> Vec<String> { (from..from + 15).map(|i| format!("h{i:04}")).collect() };
+    let (first, second) = (names(0), names(15));
+    let delete = |l: &[String]| -> Vec<String> {
+        ["board", "hole", "delete", "main"]
+            .iter()
+            .map(|x| (*x).to_owned())
+            .chain(l.iter().cloned())
+            .collect()
+    };
+    let (d1, d2) = (delete(&first), delete(&second));
+    let board = board_branches(
+        &top,
+        &run,
+        &[vec![
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--ops",
+            &row,
+            "--allow-errors",
+            "--brief",
+        ]],
+        &[
+            d1.iter().map(String::as_str).collect(),
+            vec![
+                "board",
+                "hole",
+                "add",
+                "main",
+                "--ops",
+                &z1,
+                "--allow-errors",
+                "--brief",
+            ],
+        ],
+        &[
+            d2.iter().map(String::as_str).collect(),
+            vec![
+                "board",
+                "hole",
+                "add",
+                "main",
+                "--ops",
+                &z2,
+                "--allow-errors",
+                "--brief",
+            ],
+        ],
+    );
+    let v = ok(&board, &run, false, &["merge", "status"]);
+    let found: Vec<(&str, &str)> = (v["conflicts"].as_array().unwrap().iter())
+        .map(|c| {
+            (
+                c["kind"].as_str().unwrap(),
+                c["finding"]["code"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(found, [("board_clash", "drc_hole_spacing")], "{v}");
+    assert_eq!(
+        v["conflicts"][0]["concerns"]["refs"],
+        json!(["main:hole/z1", "main:hole/z2"])
+    );
+}
+
 /// Theirs adds two SCL tracks either side of ours' SDA track: two clashes,
 /// and keeping ours in one leaves the other (plan 14.C).
 #[test]
