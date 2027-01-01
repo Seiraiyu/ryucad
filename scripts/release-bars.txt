@@ -19,7 +19,8 @@
 # corpus: what is fetched first, several apart by spaces. The command sets
 # every `…_REQUIRE_…` variable, so a test fails rather than skip what it lacks.
 #   import  scripts/fetch-import-corpus.sh --no-kicad
-#   kicad   KiCad 9.0.9's 3D models, from scripts/fetch-kicad.sh
+#   kicad   KiCad 9.0.9's symbols, footprints and 3D models, from
+#           scripts/fetch-kicad.sh; `kicad-3d` is its 3D models alone
 #   step    scripts/fetch-corpus.sh
 #   dfm     the board that KiCad exports in the devcontainer, which bars.yml
 #           hands to the quiet runner
@@ -37,9 +38,9 @@ ryucad|bars|ryukei|work|RYUKEI_BARS|||units_follow_time_across_surfaces|
 ryucad|bars|ryukei|hidden_lines|RYUKEI_BARS|||--ignored race_views_refuse_quickly|
 ryucad|bars|ryukei|unite_glyphs|RYUCAD_BARS||||
 ryucad|bars|ryukei|fuzz_regressions|RYUKEI_BARS||||
-ryucad|bars|ryustep|checks|RYUKEI_BARS||kicad step|--include-ignored|
+ryucad|bars|ryustep|checks|RYUKEI_BARS||kicad-3d step|--include-ignored|
 ryucad|bars|ryustep|defeature|RYUKEI_BARS||step|--include-ignored imported_bodies_lose_their_small_blends pinned_bodies_defeature|
-ryucad|bars|ryustep|mass|RYUKEI_BARS||kicad|--include-ignored|
+ryucad|bars|ryustep|mass|RYUKEI_BARS||kicad-3d|--include-ignored|
 ryucad|bars|ryustep|reference|RYUCAD_BARS||||
 ryucad|bars|ryupdm|api|RYUCAD_BARS|||where_used_over_a_hundred_released_assemblies_is_quick|
 ryucad|bars|ryucad|bar|RYUCAD_BARS||||
@@ -73,7 +74,7 @@ ryucad|hand|ryucad-app|first_frame|RYUCAD_BARS||||needs a real graphics card
 ryucad|hand|ryucad-app|frame_bar|RYUCAD_BARS||||needs a real graphics card
 ryucad|hand|ryucad-app|frames|RYUCAD_BARS||||needs a real graphics card
 
-ryueda|bars|ryueda|bar|RYUEDA_BARS||import|--include-ignored|
+ryueda|bars|ryueda|bar|RYUEDA_BARS||import kicad|--include-ignored|
 ryueda|bars|ryueda|schematic_corpus|RYUEDA_BARS|||the_corpus_from_nothing_lays_out_within_its_bar a_scene_is_drawn_within_its_bar|
 ryueda|bars|ryu-spice|bar|RYUSPICE_BARS||||
 ryueda|bars|ryueda|import_corpus|RYUEDA_BARS||import|--ignored pinned_judged_writes|

@@ -130,7 +130,12 @@ case $cmd in
       for c in $corpus; do
         case $c in
           import) sh scripts/fetch-import-corpus.sh --no-kicad || ok=false ;;
-          kicad) sh scripts/fetch-kicad.sh target/kicad kicad-packages3D-9.0.9 || ok=false ;;
+          kicad)
+            for l in symbols footprints packages3D; do
+              sh scripts/fetch-kicad.sh target/kicad "kicad-$l-9.0.9" || ok=false
+            done
+            ;;
+          kicad-3d) sh scripts/fetch-kicad.sh target/kicad kicad-packages3D-9.0.9 || ok=false ;;
           step) sh scripts/fetch-corpus.sh || ok=false ;;
           dfm) ls -l target/dfm-corpus/lpddr4-test-board || ok=false ;;
           *) echo "no corpus $c" >&2; exit 2 ;;
