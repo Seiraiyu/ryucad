@@ -95,17 +95,18 @@ rows() {
 
 # Waits until the machine has finished what it was doing, a build above all:
 # v0.13.8's scale_bar was timed from a load of 39. It gives up after five
-# minutes, as the load may be someone else's, and prints what it was left at.
+# minutes, as the load may be someone else's, and fails, `load` what it was.
 settle() {
   [ -r /proc/loadavg ] || return 0
-  local calm=$(($(nproc) / 4)) one
+  local calm=$(($(nproc) / 4))
   [ "$calm" -ge 2 ] || calm=2
   for _ in $(seq 60); do
-    read -r one _ < /proc/loadavg
-    [ "${one%.*}" -ge "$calm" ] || return 0
+    read -r load _ < /proc/loadavg
+    [ "${load%.*}" -ge "$calm" ] || return 0
     sleep 5
   done
-  echo "the load is still $one after five minutes"
+  echo "the load is still $load after five minutes"
+  return 1
 }
 
 # The tests the other rows of this row's target name, `hand` ones too.
@@ -120,7 +121,7 @@ case $cmd in
   list) echo "$list" ;;
   run)
     : "${where:?bars or devcontainer}"
-    passed="" failed=""
+    passed="" failed="" busy=""
     summary=${GITHUB_STEP_SUMMARY:-/dev/null}
     # A test whose files are missing fails, not skips.
     export RYUCAD_REQUIRE_CORPUS=1 RYUSTEP_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_VORON=1
@@ -162,13 +163,14 @@ case $cmd in
       case $crate in
         ryucad-app | ryueda) cargo build --release -p ryucad --bin ryucad || ok=false ;;
       esac
-      settle
+      settle || busy+="${busy:+, }$crate $target ($load)"
       echo "== $crate $target ($switch=1): $(uptime 2>/dev/null || date)"
       env "$switch=1" "${line[@]}" 2>&1 | tee "$out" || ok=false
       missed=$(judge "$out" "$args" "$(elsewhere "$crate" "$target" "$args")") || ok=false
       rm -f "$out"
       if $ok; then passed+="  $crate $target"$'\n'; else failed+="  $crate $target"$'\n'"$missed"$'\n'; fi
     done 3<<<"$list"
+    [ -z "$busy" ] || left="; timed under load: $busy$left"
     printf '== passed:\n%s' "$passed"
     if [ -n "$failed" ]; then
       printf '== FAILED:\n%s' "$failed"
