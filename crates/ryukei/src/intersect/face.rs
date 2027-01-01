@@ -614,7 +614,7 @@ pub(super) fn placed(
             // 2e-11 m deep in an arc 4e-8 m beside the edge (#436), which
             // splitting can't order against the edge. The edge's other
             // face, on the plane's surface, already meets it as coincident
-            // faces there. A cut instead where the edge's next face shows
+            // faces there. Where the edge stands clear of it, a cut instead where the edge's next face shows
             // the other surface going on ([`runs_on`], #2592), and else
             // where the surfaces cross at a clear angle, across a face no
             // wider than that reach: a second look keeps it, a first notes
@@ -627,6 +627,9 @@ pub(super) fn placed(
                 }
             });
             if beside.contains(&Some(Beside::Touch)) {
+                continue;
+            }
+            if beside.contains(&Some(Beside::Near)) {
                 let clear = round && !br.tangent && cross_clearly([sa, sb], br.curve.point(mid));
                 skipped |= clear;
                 if !(clear && m.may_look_again()) {
@@ -1084,8 +1087,13 @@ fn cross_clearly(surfaces: [&Surface; 2], p: Point3) -> bool {
 /// What a stretch running beside an edge of a face is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beside {
-    /// A touch along that edge.
+    /// A touch along that edge, which lies on the other surface within its
+    /// tolerance.
     Touch,
+    /// The edge stands clear of the other surface, but its next face isn't
+    /// seen to be cut farther in: a touch, or a cut across a face no wider
+    /// than the touch rule's reach (#2522).
+    Near,
     /// A cut: the other surface cuts the edge's next face farther in
     /// ([`runs_on`]).
     Cut,
@@ -1120,24 +1128,25 @@ fn beside_edge(
             && within_reach((curve, range), (ec, edge.interval), reach, &|| false)
             && within_reach((ec, edge.interval), (curve, range), reach, &|| false)
         {
-            if !runs_on((body, face), e, other, reach) {
-                return Some(Beside::Touch);
+            match runs_on((body, face), e, other, reach) {
+                Beside::Touch => return Some(Beside::Touch),
+                Beside::Near => found = Some(Beside::Near),
+                Beside::Cut => found = found.or(Some(Beside::Cut)),
             }
-            found = Some(Beside::Cut);
         }
     }
     found
 }
 
-/// Whether the edge `e` of a face stands clear of the surface `other`, by
-/// more than the resolution, and the edge's next face is still on the same
-/// side `reach` in from it: `other` then cuts that face farther in than a
+/// What a curve beside the edge `e` of a face is: a cut where the edge
+/// stands clear of the surface `other`, by more than the resolution, and its
+/// next face is still on the same side `reach` in from it: `other` then cuts that face farther in than a
 /// touch reaches, and its cut beside the edge on the first face closes the
 /// same sliver (#2592). A box's edge 0.9 micrometres out of a cylinder, one
 /// wall cut 0.9 micrometres from it and the other 5.8, lost the nearer cut,
 /// and with a loop left open nothing divided the box. Asked at the middle of
 /// the edge, by distances against explicit tolerances.
-fn runs_on((body, face): (&Body, FaceId), e: EdgeId, other: &Surface, reach: f64) -> bool {
+fn runs_on((body, face): (&Body, FaceId), e: EdgeId, other: &Surface, reach: f64) -> Beside {
     // Which side of `other`, and how far.
     let side = |p: Point3| {
         let at = other.project(p);
@@ -1149,13 +1158,15 @@ fn runs_on((body, face): (&Body, FaceId), e: EdgeId, other: &Surface, reach: f64
     let [t0, t1] = body.edges[e].interval;
     let mid = body.curves[body.edges[e].curve].point(0.5 * (t0 + t1));
     let Some(out) = side(mid) else {
-        return false;
+        return Beside::Touch;
     };
-    body.edge_fins(e)
+    let on = body
+        .edge_fins(e)
         .filter(|&f| body.loops[body.fins[f].loop_].face != face)
         .any(|f| {
             into_face(body, f).is_some_and(|d| side(mid + d * reach).is_some_and(|s| s == out))
-        })
+        });
+    if on { Beside::Cut } else { Beside::Near }
 }
 
 /// The unit way into a fin's face from the middle of its edge: a loop runs
