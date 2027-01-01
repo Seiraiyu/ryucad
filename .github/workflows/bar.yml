@@ -1,0 +1,26 @@
+name: Scratch 2907
+on:
+  push:
+    branches: [scratch/ryueda-29-2907]
+permissions:
+  contents: read
+jobs:
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - run: |
+          pick() { cp "$(ls -t target/release/deps/bar-* | grep -v '[.]' | head -1)" /tmp/bar-$1; cp target/release/ryueda /tmp/ryueda-$1; }
+          cargo build -p ryueda --release; cargo test -p ryueda --release --test bar --no-run; pick new
+          git checkout -q 932571f6d5c8a8204191e678534b5a34668a9d5a -- crates; find crates -name '*.rs' -exec touch {} +
+          cargo build -p ryueda --release; cargo test -p ryueda --release --test bar --no-run; pick old
+          git checkout -q HEAD -- crates; sha256sum /tmp/bar-* /tmp/ryueda-*
+      - run: |
+          cd crates/ryueda
+          for i in 1 2 3; do for x in new old; do echo "== round $i $x"; /tmp/bar-$x a_scale_board_is_checked --nocapture --test-threads=1 2>&1 | grep -aE 'scale board|track|::warning|test result' | cut -c1-300; done; done
+      - run: |
+          sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/f.log 2>&1 || tail -5 /tmp/f.log
+          python3 .github/t.py /tmp/ryueda-new /tmp/ryueda-old "$(find $PWD/target/import-corpus/altium-projects/us-plus-cpm -iname '*.PrjPcb' | head -1)"
