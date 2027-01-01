@@ -459,6 +459,30 @@ mod tests {
         assert_eq!((h.state().0, h.state().2), (start, 0), "Tab through all");
     }
 
+    #[test]
+    fn rv_deleted_digit() {
+        let mut bad = 0;
+        for (k, what) in [(0, "offset"), (1, "azimuth"), (2, "elevation")] {
+            for text in ["30.1234<", "30.12344<<", "30.12343<", "30.1239<", "12.00004<", "12.0004<", "7.5004<", "45.0004<", "30.123", "59.036", "59.036243"] {
+                for (how, leave) in [WAYS[0], WAYS[1], WAYS[2]] {
+                    let start = x_plane().with_angles(59.036_243, 12.345_678);
+                    let mut h = tile(if text == "59.036" { start } else { x_plane() });
+                    typed(&mut h, what, text);
+                    leave(&mut h);
+                    h.run_steps(4);
+                    let p = h.state().0;
+                    let got = [p.offset() / 0.001, p.angles().0, p.angles().1][k];
+                    let n = text.matches('<').count();
+                    let want: f64 = text[..text.len() - 2 * n].parse().unwrap();
+                    let ok = (got - want).abs() < 1e-9;
+                    bad += usize::from(!ok);
+                    println!("RV {what} {text} {how}: got {got} want {want} {}", if ok { "ok" } else { "WRONG" });
+                }
+            }
+        }
+        println!("RV section wrong: {bad}");
+    }
+
     /// A field left with no number in it leaves the plane as it was.
     #[test]
     fn an_emptied_value_leaves_the_plane_as_it_was() {

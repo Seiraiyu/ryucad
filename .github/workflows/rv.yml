@@ -1,0 +1,22 @@
+name: scratch review probe
+on:
+  push:
+    branches: [scratch/review-2821]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryucad-app --lib -- rv_ only_passed_through --nocapture --test-threads=1
+      - if: always()
+        run: |
+          sed -i 's/if \*self.text.borrow() == text {/if false \&\& *self.text.borrow() == text {/' crates/ryu-app/src/number.rs
+          git diff --stat; echo "OLD READING"
+          cargo test -p ryucad-app --lib -- rv_ --nocapture --test-threads=1

@@ -1190,6 +1190,34 @@ mod tests {
         assert_eq!(h.state().0, 0.5);
     }
 
+    #[test]
+    fn rv_opacity_deleted_digit() {
+        for text in ["0.5004<", "0.504<", "0.54<", "0.50004<", "0.123", "0.3333", "0.1234<", "0.333"] {
+            let mut h = Harness::builder().build_ui_state(
+                |ui, o: &mut f32| {
+                    opacity(ui, o);
+                    let _ = ui.button("elsewhere");
+                },
+                1.0 / 3.0,
+            );
+            h.run_steps(2);
+            (h.get_all_by_role(egui::accesskit::Role::SpinButton).last()).unwrap().click();
+            h.run_steps(3);
+            for c in text.chars() {
+                match c {
+                    '<' => h.key_press(egui::Key::Backspace),
+                    c => h.event(egui::Event::Text(c.to_string())),
+                }
+                h.run_steps(2);
+            }
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+            let n = text.matches('<').count();
+            let want: f32 = text[..text.len() - 2 * n].parse().unwrap();
+            println!("RV opacity {text}: got {} want {want} {}", h.state(), if *h.state() == want { "ok" } else { "WRONG" });
+        }
+    }
+
     /// A field left empty leaves the setting as it was.
     #[test]
     fn an_emptied_setting_is_left_as_it_was() {
