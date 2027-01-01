@@ -1283,11 +1283,29 @@ fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
         .map_err(|e| invalid(format!("{param} isn't a query: {e}"), param))
 }
 
-fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
+fn commit_rules(
+    session: &mut Session,
+    id: &Id,
+    f: &RulesFile,
+    rule: Option<&Id>,
+    what: &str,
+) -> Result<Value> {
     let before = super::drc::before(session, id);
     write(session, id, f, what)?;
     let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, id, before);
+    // #2837: of the rule written, whether or not it was so before.
+    if let Some(rule) = rule.filter(|_| !session.batching)
+        && let Ok(c) = session.board_check(id)
+    {
+        let w: Vec<Value> = (c.findings.iter())
+            .filter(|f| f.code == Code::RuleScopeEmpty && f.details["rule"] == rule.as_str())
+            .map(|f| json!({"code": f.code, "message": f.message, "details": f.details}))
+            .collect();
+        if !w.is_empty() {
+            v["warnings"] = json!(w);
+        }
+    }
     Ok(v)
 }
 
@@ -1345,7 +1363,13 @@ pub fn add(
             label: label.map(str::to_owned),
         },
     );
-    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+    commit_rules(
+        session,
+        &id,
+        &f,
+        Some(&rid),
+        &format!("board {id} rule {rid}"),
+    )
 }
 
 /// `board.rules.edit`: a scoped rule's scope, priority, label or keys.
@@ -1398,7 +1422,13 @@ pub fn edit(
             "unset",
         ));
     }
-    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+    commit_rules(
+        session,
+        &id,
+        &f,
+        Some(&rid),
+        &format!("board {id} rule {rid}"),
+    )
 }
 
 /// `board.rules.remove`: scoped rules by ID.
@@ -1417,7 +1447,7 @@ pub fn remove(
             );
         }
     }
-    commit_rules(session, &id, &f, &format!("board {id} rules removed"))
+    commit_rules(session, &id, &f, None, &format!("board {id} rules removed"))
 }
 
 /// `board.rules.severity`: `CODE=error|warning|off`, or `CODE=default`.
@@ -1468,7 +1498,7 @@ pub fn severity(
             }
         }
     }
-    commit_rules(session, &id, &f, &format!("board {id} severities"))
+    commit_rules(session, &id, &f, None, &format!("board {id} severities"))
 }
 
 /// The nets a reference's copper claims: a pad's, a track's, a via's, or

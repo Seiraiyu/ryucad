@@ -13,6 +13,7 @@ pub mod ident;
 pub mod model;
 pub mod record;
 pub mod request;
+pub mod rounded;
 pub mod seed;
 pub mod update;
 pub mod write;

@@ -521,13 +521,20 @@ fn brief(f: &super::drc::Finding) -> Value {
 /// side's own), nets `opened` and `closed` (open on one side and not the
 /// other), and `unchecked: {from|to: error}` for a side that doesn't
 /// check. An absent side reads as nothing found and nothing open.
+///
+/// Every finding of each side is compared, those past DRC's cap too
+/// (#2853): one the cap cut on one side only neither appeared nor went.
+/// The answer's own lists are then cut to [`super::drc::CAP`] of a code,
+/// and `truncated: {appeared|gone: {code: count}}` says what was left out.
 pub fn drc(from: &Checked, to: &Checked) -> Value {
-    let found = |c: &Checked| -> BTreeMap<String, Value> {
+    use super::drc::Finding;
+    use std::sync::Arc;
+    let found = |c: &Checked| -> BTreeMap<String, Arc<Finding>> {
         match c {
             Some(Ok(c)) => c
-                .findings
+                .uncapped()
                 .iter()
-                .map(|f| (f.id.clone(), brief(f)))
+                .map(|f| (f.id.clone(), f.clone()))
                 .collect(),
             _ => BTreeMap::new(),
         }
@@ -540,22 +547,35 @@ pub fn drc(from: &Checked, to: &Checked) -> Value {
     };
     let (fa, fb) = (found(from), found(to));
     let (oa, ob) = (open(from), open(to));
-    let appeared: Vec<&Value> = fb
-        .iter()
-        .filter(|(k, _)| !fa.contains_key(*k))
-        .map(|(_, f)| f)
-        .collect();
-    let gone: Vec<&Value> = fa
-        .iter()
-        .filter(|(k, _)| !fb.contains_key(*k))
-        .map(|(_, f)| f)
-        .collect();
+    let mut truncated = Map::new();
+    // The findings of `l` that `other` hasn't, by ID.
+    let mut only =
+        |name: &str, l: &BTreeMap<String, Arc<Finding>>, other: &BTreeMap<String, Arc<Finding>>| {
+            let mut list: Vec<Arc<Finding>> = l
+                .iter()
+                .filter(|(k, _)| !other.contains_key(*k))
+                .map(|(_, f)| f.clone())
+                .collect();
+            let cut: BTreeMap<String, usize> = super::drc::cap(&mut list)
+                .into_iter()
+                .map(|(code, t)| (code, t.count))
+                .collect();
+            if !cut.is_empty() {
+                truncated.insert(name.into(), json!(cut));
+            }
+            list.iter().map(|f| brief(f)).collect::<Vec<Value>>()
+        };
+    let appeared = only("appeared", &fb, &fa);
+    let gone = only("gone", &fa, &fb);
     let mut v = json!({
         "appeared": appeared,
         "gone": gone,
         "opened": ob.difference(&oa).collect::<Vec<_>>(),
         "closed": oa.difference(&ob).collect::<Vec<_>>(),
     });
+    if !truncated.is_empty() {
+        v["truncated"] = Value::Object(truncated);
+    }
     let mut bad = Map::new();
     for (side, c) in [("from", from), ("to", to)] {
         if let Some(Err(e)) = c {

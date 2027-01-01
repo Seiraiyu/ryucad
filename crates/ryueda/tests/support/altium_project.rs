@@ -270,12 +270,12 @@ fn checksum(b: &[u8]) -> u32 {
 
 /// The board: a resistor every 200 mil, rows of `parts`.
 fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
-    ruled_board(spec, step, None)
+    ruled_board(spec, step, None, &[])
 }
 
 /// Six copper layers, the inner four named `Inner 1` to `Inner 4`, with
-/// `rules` after the fixture's (ryueda 16.J).
-fn ruled_board(spec: &Spec, step: &[u8], rules: Option<&[&str]>) -> Vec<u8> {
+/// `rules` after the fixture's (ryueda 16.J) and `more` tracks.
+fn ruled_board(spec: &Spec, step: &[u8], rules: Option<&[&str]>, more: &[Drawn]) -> Vec<u8> {
     let nets: Vec<BTreeSet<String>> = netlist(spec).into_iter().collect();
     let net_of = |pin: &str| {
         nets.iter()
@@ -373,6 +373,9 @@ fn ruled_board(spec: &Spec, step: &[u8], rules: Option<&[&str]>) -> Vec<u8> {
             }
             ci += 1;
         }
+    }
+    for (layer, pin, a, e, w) in more {
+        tracks.extend(track(*layer, net_of(pin), 0xFFFF, *a, *e, *w));
     }
     b.stream("Components6/Data", &props(&comps));
     b.stream("Pads6/Data", &pads);
@@ -484,6 +487,16 @@ pub fn write_shaped(
 /// the fixture's (ryueda 16.J).
 #[allow(dead_code)]
 pub fn ruled(dir: &Path, spec: &Spec, rules: &[&str]) -> PathBuf {
+    ruled_drawn(dir, spec, rules, &[])
+}
+
+/// A free track: its layer, a pin on its net, its ends and its width, in
+/// Altium's units.
+pub type Drawn = (u8, &'static str, [i32; 2], [i32; 2], i32);
+
+/// [`ruled`], with tracks of the caller's.
+#[allow(dead_code)]
+pub fn ruled_drawn(dir: &Path, spec: &Spec, rules: &[&str], more: &[Drawn]) -> PathBuf {
     let (p, _) = write(dir, spec);
     let step = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
@@ -491,7 +504,7 @@ pub fn ruled(dir: &Path, spec: &Spec, rules: &[&str]) -> PathBuf {
     .unwrap();
     std::fs::write(
         dir.join("gen.PcbDoc"),
-        ruled_board(spec, &step, Some(rules)),
+        ruled_board(spec, &step, Some(rules), more),
     )
     .unwrap();
     p

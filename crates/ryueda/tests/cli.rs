@@ -800,6 +800,62 @@ fn title_blocks_and_locks_run_dry_and_undo() {
     }
 }
 
+/// #2679: a refused `--ops` list says which of its entries the findings
+/// name, whose made-up IDs the caller never saw; one thing added without a
+/// list has no entries.
+#[test]
+fn a_refused_ops_list_names_its_entries() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    // The second and the fourth hole are 0.1 mm apart; the third has an ID.
+    let ops = r#"[{"at":["5 mm","5 mm"],"drill":"1 mm"},
+        {"at":["15 mm","5 mm"],"drill":"1 mm"},
+        {"id":"own","at":["5 mm","15 mm"],"drill":"1 mm"},
+        {"at":["16.1 mm","5 mm"],"drill":"1 mm"}]"#;
+    for top in p.tops() {
+        let (code, v) = p.run_in(
+            top,
+            "board",
+            &["board", "hole", "add", "main", "--ops", ops],
+        );
+        assert_eq!(code, 1, "{v}");
+        let e = &v["error"];
+        assert_eq!(e["code"], "route_blocked", "{v}");
+        let entries = e["details"]["entries"].as_array().expect("entries");
+        let at: Vec<&Value> = entries.iter().map(|x| &x["index"]).collect();
+        assert_eq!(at, [1, 3], "{v}");
+        let mut named: Vec<&Value> = entries.iter().map(|x| &x["reference"]).collect();
+        let message = e["message"].as_str().unwrap();
+        for x in entries {
+            let (r, i) = (x["reference"].as_str().unwrap(), &x["index"]);
+            assert!(
+                message.contains(&format!("{r} is --ops entry {i}")),
+                "{message}"
+            );
+        }
+        let mut refs: Vec<&Value> = (e["details"]["findings"][0]["refs"].as_array())
+            .expect("refs")
+            .iter()
+            .collect();
+        named.sort_by_key(|r| r.to_string());
+        refs.sort_by_key(|r| r.to_string());
+        assert_eq!(named, refs, "as the finding has them: {v}");
+    }
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "5,5", "--drill", "1", "--id", "own",
+    ]);
+    let e = p.fails(
+        &[
+            "board", "hole", "add", "main", "--at", "6.1,5", "--drill", "1", "--id", "near",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert!(e["details"]["entries"].is_null(), "{e}");
+}
+
 /// ryueda 15.A: a library write that moves a board's DRC answers each
 /// board's delta in `checks.boards`; any write answers `checks`.
 #[test]
@@ -31221,6 +31277,80 @@ fn a_write_removing_findings_past_the_cap_adds_none() {
     );
 }
 
+/// #2769: an answer whose findings the cap cut says how many of each code
+/// it left out, and its counts by code include them: a brief `board drc`,
+/// `check`, brief and not, and a brief write.
+#[test]
+fn every_answer_the_cap_cuts_says_so() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let ops: Vec<Value> = (0..1_030_i64)
+        .map(|i| {
+            json!({
+                "at": [-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000],
+                "drill": "0.3",
+                "id": format!("h{i:04}"),
+            })
+        })
+        .collect();
+    p.write("board/holes.json", &json!(ops).to_string());
+    let sum = |v: &Value| -> u64 {
+        v.as_object()
+            .unwrap()
+            .values()
+            .map(|n| n.as_u64().unwrap())
+            .sum()
+    };
+    let total = |v: &Value| v["errors"].as_u64().unwrap() + v["warnings"].as_u64().unwrap();
+    let added = p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--ops",
+        "@holes.json",
+        "--allow-errors",
+        "--brief",
+    ])["drc"]
+        .clone();
+    assert_eq!(added["by_code"]["drc_drill"], 1_030, "{added}");
+    assert_eq!(sum(&added["by_code"]), total(&added), "{added}");
+    let drc = |args: &[&str]| p.fails(args, "check_failed", 1)["details"]["report"].clone();
+    let full = drc(&["board", "drc", "main"]);
+    let short = drc(&["board", "drc", "main", "--brief"]);
+    assert_eq!(full["truncated"]["drc_drill"], 30, "{}", full["truncated"]);
+    assert_eq!(short["truncated"], full["truncated"], "{short}");
+    assert_eq!(short["by_code"], full["by_code"], "{short}");
+    assert_eq!(sum(&short["by_code"]), total(&short), "{short}");
+    // `board status` and a refused export, whose counts stand beside the
+    // same totals.
+    let status = p.ok(&["board", "status", "main"]);
+    assert_eq!(status["findings"], full["by_code"], "{status}");
+    let refused = p.fails(
+        &["board", "export", "main", "--out", "fab"],
+        "drc_failed",
+        1,
+    );
+    let d = &refused["details"]["report"]["drc"];
+    assert_eq!(d["counts"], full["by_code"], "{d}");
+    assert_eq!(d["truncated"], full["truncated"], "{d}");
+    // `check`, and its brief.
+    let (exit, whole) = p.both_in("board", &["check"]);
+    assert_eq!(exit, 1);
+    let b = &whole["result"]["boards"][0];
+    assert_eq!(b["truncated"], full["truncated"], "{}", b["truncated"]);
+    assert_eq!(
+        b["findings"].as_array().unwrap().len() as u64 + sum(&b["truncated"]),
+        total(b)
+    );
+    let (exit, brief) = p.both_in("board", &["check", "--brief"]);
+    assert_eq!(exit, 1);
+    let b = &brief["result"]["sections"]["boards"]["board/main"];
+    assert_eq!(b["truncated"], full["truncated"], "{b}");
+}
+
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
 /// through the direct path and the daemon alike.
 #[test]
@@ -37311,7 +37441,12 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
     ]);
     assert!(of(&quiet["drc"]["added"]).is_empty(), "{quiet}");
     let r = ok(&["board", "export", board, "--out", "fab0"]);
-    assert!(r.get("warnings").is_none(), "{r}");
+    assert!(of(&r["warnings"]).is_empty(), "{r}");
+    // #2786: its one warning is that no line of its BOM can be bought.
+    let said = r["warnings"].as_array().unwrap();
+    assert_eq!(said.len(), 1, "{r}");
+    assert_eq!(said[0]["code"], "bom_unidentified");
+    assert_eq!(said[0]["lines"], 15, "{r}");
     let added = ok(&[
         "board",
         "rules",
@@ -37354,6 +37489,134 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
     ok(&["board", "waive", board, id, "--reason", "read by hand"]);
     let exported = ok(&["board", "export", board, "--out", "fab2"]);
     assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+}
+
+/// #2837: a rule whose scope names a net, pair, part, footprint or room the
+/// board doesn't have is said to apply to nothing as it is added and
+/// edited, by `board drc` and by `check`. It is still written, matches
+/// nothing still, and blocks nothing.
+#[test]
+fn a_rule_whose_scope_matches_nothing_says_so() {
+    let p = Pair::buck_board();
+    let board = "mi637mewmf";
+    let code = "rule_scope_empty";
+    let of = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let (exit, v) = p.both_in("board", args);
+        assert_eq!(exit, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board",
+        "room",
+        "add",
+        board,
+        "--id",
+        "all",
+        "--rect",
+        "-100,-100,200,200",
+        "--parts",
+        r#"{"everything":true}"#,
+    ]);
+    let add = |scope: &str| -> Value {
+        ok(&[
+            "board",
+            "rules",
+            "add",
+            board,
+            "r",
+            "--dry-run",
+            "--priority",
+            "1",
+            "--scope",
+            scope,
+            "track_width=0.3mm",
+        ])
+    };
+    for scope in [
+        r#"{"net":"rail:*"}"#,
+        r#"{"net":"rail:gnd"}"#,
+        r#"{"part":"U#"}"#,
+        r#"{"footprint":"*"}"#,
+        r#"{"region":"all"}"#,
+        r#"{"touching":"all"}"#,
+        r#"{"kind":"via"}"#,
+        r#"{"any":[{"part":"U1"},{"part":"R999"}]}"#,
+        r#"{"not":{"part":"R999"}}"#,
+    ] {
+        let v = add(scope);
+        assert!(of(&v["drc"]["added"]).is_empty(), "{scope}: {v}");
+        assert!(v.get("warnings").is_none(), "{scope}: {v}");
+    }
+    for (scope, applies) in [
+        (r#"{"net":"NOSUCH"}"#, false),
+        (r#"{"diff_pair":"NOSUCH"}"#, false),
+        (r#"{"part":"R999"}"#, false),
+        (r#"{"footprint":"*9999*"}"#, false),
+        (r#"{"region":"nosuch"}"#, false),
+        (r#"{"touching":"nosuch"}"#, false),
+        (r#"{"all":[{"kind":"via"},{"part":"R999"}]}"#, false),
+        (r#"{"any":[{"part":"R998"},{"part":"R999"}]}"#, false),
+        // A net given by its name, where the rest still applies.
+        (r#"{"any":[{"part":"U1"},{"net":"GND"}]}"#, true),
+        (r#"{"not":{"net":"GND"}}"#, true),
+    ] {
+        let v = add(scope);
+        let w = of(&v["drc"]["added"]);
+        assert_eq!(w.len(), 1, "{scope}: {v}");
+        assert_eq!(w[0]["severity"], "warning", "{scope}");
+        assert_eq!(w[0]["details"]["applies"], applies, "{scope}: {v}");
+        assert_eq!(of(&v["warnings"]).len(), 1, "{scope}: {v}");
+    }
+    // Written, with GND by its name: told its ID, and nothing is refused.
+    let v = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "wide",
+        "--priority",
+        "1",
+        "--scope",
+        r#"{"net":"GND"}"#,
+        "track_width=3mm",
+    ]);
+    let w = of(&v["warnings"]);
+    assert_eq!(w.len(), 1, "{v}");
+    assert_eq!(
+        w[0]["details"]["terms"],
+        json!([{"key": "net", "value": "GND", "nets": ["rail:gnd"]}])
+    );
+    assert!(
+        w[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(r#"{"net":"rail:gnd"}"#),
+        "{v}"
+    );
+    assert!(!v["drc"].to_string().contains("drc_track_width"), "{v}");
+    let drc = ok(&["board", "drc", board]);
+    assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains(code), "{check}");
+    ok(&["board", "export", board, "--out", "fab"]);
+    // An edit that leaves it so says so again, though DRC's answer adds
+    // nothing; the ID ends it.
+    let v = ok(&["board", "rules", "edit", board, "wide", "--label", "x"]);
+    assert!(of(&v["drc"]["added"]).is_empty(), "{v}");
+    assert_eq!(of(&v["warnings"]).len(), 1, "{v}");
+    let id = ["--scope", r#"{"net":"rail:gnd"}"#, "track_width=0.1mm"];
+    let v = ok(&[&["board", "rules", "edit", board, "wide"], &id[..]].concat());
+    assert!(v.get("warnings").is_none(), "{v}");
+    let drc = ok(&["board", "drc", board]);
+    assert!(of(&drc["findings"]).is_empty(), "{drc}");
 }
 
 /// A scoped rule's hole clearance finds what the same value found as the
