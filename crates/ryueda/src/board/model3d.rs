@@ -278,6 +278,7 @@ pub fn run(
     if let Some(s) = since {
         v["since"] = json!(s);
     }
+    super::cmd::say_unreadable(&mut v, p, b);
     Ok(v)
 }
 

@@ -16,13 +16,17 @@ pub fn to_string(v: &Value) -> String {
     out
 }
 
-/// Parses JSON text; an error names the line and column.
+/// Parses JSON text; an error names the line and column. A manifest's and
+/// a lock's addresses are masked in what is said from here on
+/// (`address::note`).
 pub fn parse(s: &str) -> Result<Value> {
-    serde_json::from_str(s).map_err(|e| {
+    let v = serde_json::from_str(s).map_err(|e| {
         Error::new(Code::InvalidJson, format!("invalid JSON: {e}"))
             .with("line", e.line())
             .with("column", e.column())
-    })
+    })?;
+    crate::address::note_file(&v);
+    Ok(v)
 }
 
 /// Whether `s` is already in canonical form.

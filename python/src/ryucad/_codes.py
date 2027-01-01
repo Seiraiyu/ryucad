@@ -266,6 +266,7 @@ class Code(str, Enum):
     DEPENDENCY_MISSING = "dependency_missing"
     DEPENDENCY_NOT_FETCHED = "dependency_not_fetched"
     DEPENDENCY_FETCH_FAILED = "dependency_fetch_failed"
+    DEPENDENCY_URL_CREDENTIAL = "dependency_url_credential"
     DEPENDENCY_PROJECT_MISMATCH = "dependency_project_mismatch"
     DEPENDENCY_REWRITTEN = "dependency_rewritten"
     DEPENDENCY_UNLOCKED = "dependency_unlocked"
@@ -406,6 +407,7 @@ class Code(str, Enum):
     PCB_JOG = "pcb_jog"
     PCB_RIGHT_ANGLE = "pcb_right_angle"
     PCB_OFFAXIS_ENTRY = "pcb_offaxis_entry"
+    PCB_VIA_NEAR_PAD = "pcb_via_near_pad"
     PCB_UNDER_PART = "pcb_under_part"
     PCB_VIAS_PER_NET = "pcb_vias_per_net"
     PCB_SPLIT_CROSSING = "pcb_split_crossing"
@@ -561,6 +563,7 @@ class Code(str, Enum):
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
     BOARD_STACKUP_UNOFFERED = "board_stackup_unoffered"
+    BOARD_OUTLINE_MARK_STALE = "board_outline_mark_stale"
     STACKUP_ROLE = "stackup_role"
     STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_SCOPE_UNRELIABLE = "rule_scope_unreliable"
@@ -581,9 +584,11 @@ class Code(str, Enum):
     COPPER_ACUTE_ANGLE = "copper_acute_angle"
     COPPER_SLIVER = "copper_sliver"
     DRC_LAYER_PAIR = "drc_layer_pair"
+    DRC_NECK = "drc_neck"
     ROUTE_LAYER = "route_layer"
     DRC_VIA_STYLE = "drc_via_style"
     ROUTE_VIA_COUNT = "route_via_count"
+    ROUTE_VIA_MATCH = "route_via_match"
     ROUTE_CORNER = "route_corner"
     ROUTE_TOPOLOGY = "route_topology"
     ROUTE_STUB = "route_stub"
@@ -593,6 +598,7 @@ class Code(str, Enum):
     DRC_DELAY = "drc_delay"
     DRC_PAIR_PHASE = "drc_pair_phase"
     DRC_CREEPAGE = "drc_creepage"
+    DRC_LAYER_CLEARANCE = "drc_layer_clearance"
     TESTPOINT_STYLE = "testpoint_style"
     TESTPOINT_MISSING = "testpoint_missing"
     TESTPOINT_EXTRA = "testpoint_extra"
@@ -1057,6 +1063,7 @@ EXIT: dict[Code, int] = {
     Code.DEPENDENCY_MISSING: 1,
     Code.DEPENDENCY_NOT_FETCHED: 1,
     Code.DEPENDENCY_FETCH_FAILED: 4,
+    Code.DEPENDENCY_URL_CREDENTIAL: 1,
     Code.DEPENDENCY_PROJECT_MISMATCH: 1,
     Code.DEPENDENCY_REWRITTEN: 1,
     Code.DEPENDENCY_UNLOCKED: 1,
@@ -1197,6 +1204,7 @@ EXIT: dict[Code, int] = {
     Code.PCB_JOG: 1,
     Code.PCB_RIGHT_ANGLE: 1,
     Code.PCB_OFFAXIS_ENTRY: 1,
+    Code.PCB_VIA_NEAR_PAD: 1,
     Code.PCB_UNDER_PART: 1,
     Code.PCB_VIAS_PER_NET: 1,
     Code.PCB_SPLIT_CROSSING: 1,
@@ -1352,6 +1360,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
     Code.BOARD_STACKUP_UNOFFERED: 1,
+    Code.BOARD_OUTLINE_MARK_STALE: 1,
     Code.STACKUP_ROLE: 1,
     Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_SCOPE_UNRELIABLE: 1,
@@ -1372,9 +1381,11 @@ EXIT: dict[Code, int] = {
     Code.COPPER_ACUTE_ANGLE: 1,
     Code.COPPER_SLIVER: 1,
     Code.DRC_LAYER_PAIR: 1,
+    Code.DRC_NECK: 1,
     Code.ROUTE_LAYER: 1,
     Code.DRC_VIA_STYLE: 1,
     Code.ROUTE_VIA_COUNT: 1,
+    Code.ROUTE_VIA_MATCH: 1,
     Code.ROUTE_CORNER: 1,
     Code.ROUTE_TOPOLOGY: 1,
     Code.ROUTE_STUB: 1,
@@ -1384,6 +1395,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_DELAY: 1,
     Code.DRC_PAIR_PHASE: 1,
     Code.DRC_CREEPAGE: 1,
+    Code.DRC_LAYER_CLEARANCE: 1,
     Code.TESTPOINT_STYLE: 1,
     Code.TESTPOINT_MISSING: 1,
     Code.TESTPOINT_EXTRA: 1,

@@ -830,6 +830,13 @@ fn route_by_id(
         rule_layers: limit.as_ref().map(|(m, _, s)| (m.clone(), s.clone())),
         search_layers: wide,
     };
+    // A width no layer allows the net (ryueda 16.K): DRC would refuse every
+    // route of it, so say which rule and what passes, and don't search.
+    if let Some(w) = given
+        && let Some(least) = rules.too_narrow_for(&net, w, layer)
+    {
+        return Err(too_narrow(&net, w, &least));
+    }
     // An end only on layers the rule leaves out: no route can reach it.
     if let Some((mask, names, source)) = &limit
         && !ctx.ends.iter().any(|&l| mask[l])
@@ -871,6 +878,40 @@ fn route_by_id(
     };
     let made = searched(session, &ctx, err, &before)?;
     Ok(answer(session, &id, made, before))
+}
+
+/// The refusal of a `--width` under the least the rules ask of `net`.
+fn too_narrow(net: &str, width: i64, least: &super::rules::Resolved) -> Error {
+    let mm = crate::textconv::mm;
+    let (w, l) = (mm(width), mm(least.value));
+    Error::new(
+        Code::RouteBlocked,
+        format!(
+            "--width {w} is under the least a track of {net} may be, {l}, which {} sets",
+            least.source
+        ),
+    )
+    .with("fix", width_fix(least.value))
+    .with(
+        "width",
+        json!({"given_nm": width, "least_nm": least.value, "rule": least.source}),
+    )
+}
+
+/// What passes a track-width rule asking `least` nm.
+fn width_fix(least: i64) -> String {
+    format!(
+        "give --width {} or more, or leave --width out for the width the rules set; to draw it narrower, change that rule first",
+        crate::textconv::mm(least).replace(' ', "")
+    )
+}
+
+/// The fix for a refusal whose first finding is a track under its width
+/// rule: the width that passes, not another way round.
+fn width_fix_of(findings: &Value) -> Option<String> {
+    let f = findings.get(0)?;
+    (f["code"] == json!(Code::DrcTrackWidth))
+        .then(|| f["details"]["rule_nm"].as_i64().map(width_fix))?
 }
 
 /// What a search makes of `ctx` after `err` refused the route as asked
@@ -1022,7 +1063,9 @@ fn searched_refusal(
         (between, s["short_nm"].as_i64().unwrap_or(0))
     };
     let mut err;
+    let mut width = None;
     if let Some((steps, e)) = dropped.filter(|_| tried > 0) {
+        width = e.details.get("findings").and_then(width_fix_of);
         let by = stopped_by(&e);
         let shortfall = e.details.get("shortfall").cloned();
         let mut b =
@@ -1078,6 +1121,7 @@ fn searched_refusal(
         err = err.with("shortfall", s.clone());
     }
     let fix = match (&wider, &narrow) {
+        _ if width.is_some() => width.unwrap_or_default(),
         (Some(w), _) => format!("{w}; or give a waypoint (--through) round what stopped it"),
         (None, Some(s)) => {
             let (between, short) = gap(s);
@@ -2660,7 +2704,9 @@ fn certified(
         .with("findings", &violations)
         .with(
             "fix",
-            "give a waypoint (--through) round it, or another layer by a via",
+            width_fix_of(&json!(violations)).unwrap_or_else(|| {
+                "give a waypoint (--through) round it, or another layer by a via".to_owned()
+            }),
         ));
     }
     if !was_dry {

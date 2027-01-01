@@ -76,11 +76,20 @@ pub fn fit(b: &mut Board) {
         &mut own.edge_clearance_nm,
         least(&|s| s.edge_clearance_nm.into_iter().collect()),
     );
+    let bridge = p.mask_bridge_nm;
     lower(
         &mut p.mask_bridge_nm,
         &mut own.mask_sliver_min_nm,
         least(&|s| s.mask_sliver_min_nm.into_iter().collect()),
     );
+    // A sliver rule speaks of the web between two openings, never of a
+    // via beside a pad of its own net: that spacing keeps the bridge it
+    // had (#2429).
+    if p.mask_bridge_nm < bridge {
+        own.same_net
+            .entry("smd_pad/via".to_owned())
+            .or_insert(p.mask_expansion_nm.max(0) + bridge);
+    }
     // One floor for each kind of hole, and one setting for them all.
     let hole = least(&|s| s.hole_clearance_nm.into_iter().collect());
     let mut kinds = [
@@ -191,6 +200,18 @@ mod tests {
 
     fn set(v: serde_json::Value) -> RuleSet {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_stated_via_to_pad_spacing_outlives_a_lowered_bridge() {
+        // #2429: what the source says of a via beside a pad wins.
+        let mut b = Board::empty("b");
+        b.preset = JLC_2L.clone();
+        b.rules.mask_sliver_min_nm = Some(0);
+        b.rules.same_net.insert("smd_pad/via".into(), 60_000);
+        fit(&mut b);
+        assert_eq!(b.preset.mask_bridge_nm, 0);
+        assert_eq!(b.rules.same_net["smd_pad/via"], 60_000);
     }
 
     #[test]

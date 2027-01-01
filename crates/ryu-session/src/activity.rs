@@ -64,7 +64,8 @@ pub struct FileChange {
 }
 
 impl FileChange {
-    fn change(&self) -> &'static str {
+    /// `created`, `modified` or `deleted`.
+    pub fn change(&self) -> &'static str {
         match (&self.before, &self.after) {
             (None, _) => "created",
             (_, None) => "deleted",
@@ -157,9 +158,11 @@ impl ReadsOnly {
         };
         let changed: Vec<String> = take_found(&root)
             .into_iter()
-            .filter(|(path, was)| std::fs::read(path).ok().as_deref() != was.as_deref())
-            .map(|(path, _)| ryu_doc::source::relative(&root, &path))
-            .filter(|rel| P::tracks(rel))
+            .map(|(path, was)| (ryu_doc::source::relative(&root, &path), path, was))
+            // Asked before the file is read: another may be of any size.
+            .filter(|(rel, ..)| P::tracks(rel))
+            .filter(|(_, path, was)| std::fs::read(path).ok().as_deref() != was.as_deref())
+            .map(|(rel, ..)| rel)
             .collect();
         assert!(
             changed.is_empty(),
@@ -495,6 +498,14 @@ pub trait Project {
         let _ = files;
         Ok(())
     }
+    /// Sets right what a file of `files` only derives from others, over the
+    /// files as they are (`current`), before they are checked and put back:
+    /// another's write since may have moved it, or made what this entry
+    /// held of it untrue (ryueda's mark of an outlined text, #2331).
+    /// Nothing by default.
+    fn settle(&self, current: &Files, files: &mut Vec<FileChange>) {
+        let _ = (current, files);
+    }
 }
 
 /// Puts each file back the way it was before `files` changed it, but only
@@ -518,6 +529,7 @@ fn revert(project: &dyn Project, files: &[FileChange]) -> Result<Vec<FileChange>
     // The files of each step are written side by side: each waits on its
     // disk, and undoing an import writes thousands.
     let root = project.root();
+    ryu_doc::source::plan_writes(files.iter().map(|f| root.join(&f.path)));
     let index: Vec<bool> = files.iter().map(|f| project.is_index(&f.path)).collect();
     for lists in [false, true] {
         use rayon::prelude::*;
@@ -599,9 +611,10 @@ pub fn undo_plan<P: Product>(
             }
         }
     };
-    let files = live.log.get(target).expect("found above").files.clone();
+    let mut files = live.log.get(target).expect("found above").files.clone();
     project.may_revert(&files)?;
     let current = project.current()?;
+    project.settle(&current, &mut files);
     let moved: Vec<&str> = files
         .iter()
         .filter(|f| current.get(&f.path) != f.after.as_ref())

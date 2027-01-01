@@ -228,6 +228,18 @@ pub(crate) fn simple_pad(s: &StandardSymbol) -> Option<(PadShape, [i64; 2])> {
 /// A parsed path as an exact ryu-board contour, its arcs about the
 /// centres the file gives (a last point off the start closed by a line).
 pub(crate) fn board_contour(path: &Path) -> Option<ryu_board::geom::Contour> {
+    use ryu_board::geom::{Edge, Point as P};
+    let mut edges = board_edges(path);
+    let start = P::new(path.start[0], path.start[1]);
+    let here = path.steps.last().map_or(path.start, Step::to);
+    if here != path.start {
+        edges.push(Edge::line(P::new(here[0], here[1]), start));
+    }
+    ryu_board::geom::Contour::new(edges).ok()
+}
+
+/// A parsed path's steps as ryu-board edges, left open.
+pub(crate) fn board_edges(path: &Path) -> Vec<ryu_board::geom::Edge> {
     use ryu_board::geom::{Arc, Dir, Edge, Point as P};
     let p = |q: Point| P::new(q[0], q[1]);
     let mut edges = Vec::new();
@@ -257,10 +269,7 @@ pub(crate) fn board_contour(path: &Path) -> Option<ryu_board::geom::Contour> {
             }
         }
     }
-    if here != path.start {
-        edges.push(Edge::line(p(here), p(path.start)));
-    }
-    ryu_board::geom::Contour::new(edges).ok()
+    edges
 }
 
 /// Outer rings of a ryu-board shape, flattened (holes are counted in

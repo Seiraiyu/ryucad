@@ -30,7 +30,7 @@ use eframe::egui;
 #[derive(Debug, Default)]
 pub struct Kept {
     pub explode: explode::Steps,
-    pub section: section::Planes,
+    pub section: section::Tile,
     pub motion: motion::Lines,
     pub measures: measures::Lines,
     pub properties: properties::Lines,

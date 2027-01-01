@@ -412,6 +412,7 @@ fn write(session: &mut Session, writes: Vec<(String, Option<Bytes>)>) -> Result<
 fn put(session: &mut Session, writes: &[(String, Option<Bytes>)]) -> Result<()> {
     let root = session.root().to_path_buf();
     let path = |rel: &str| rel.split('/').fold(root.clone(), |p, s| p.join(s));
+    crate::doc::source::plan_writes(writes.iter().map(|(rel, _)| path(rel)));
     for (rel, bytes) in writes {
         match bytes {
             Some(b) => session.write_bytes(&path(rel), b)?,
@@ -424,15 +425,8 @@ fn put(session: &mut Session, writes: &[(String, Option<Bytes>)]) -> Result<()> 
         if let (None, Some(part)) = (bytes, rel.strip_suffix("/part.json"))
             && part.starts_with("parts/")
         {
-            let dir = path(part);
-            let removed = if dir.exists() {
-                // no session: what the files leave on disk (empty folders, stray files) goes too
-                std::fs::remove_dir_all(&dir).map_err(|e| Error::io(&dir, &e))
-            } else {
-                Ok(())
-            };
-            crate::doc::source::note_written(&dir);
-            removed?;
+            // no session: what the files leave on disk (empty folders, stray files) goes too
+            crate::doc::source::remove_dir_all(&path(part))?;
         }
     }
     Ok(())
