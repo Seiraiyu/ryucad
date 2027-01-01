@@ -4572,16 +4572,21 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                                 },
                                 s.name
                             ),
-                            json!({
-                                "layer": layer,
-                                "distance_nm": d,
-                                "rule_nm": need.value,
-                                "rule": need.source,
-                                "rule_kind": "silk_to_silk",
-                                "designators": [a.designator, b.designator],
-                                "uncertain": v == Verdict::Uncertain,
-                            })
-                            .with_moved(moved),
+                            {
+                                let mut details = json!({
+                                    "layer": layer,
+                                    "distance_nm": d,
+                                    "rule_nm": need.value,
+                                    "rule": need.source,
+                                    "rule_kind": "silk_to_silk",
+                                    "designators": [a.designator, b.designator],
+                                    "uncertain": v == Verdict::Uncertain,
+                                });
+                                if let Some(far) = &far {
+                                    finer(&mut details, far, need.value);
+                                }
+                                details.with_moved(moved)
+                            },
                         ),
                     ),
                 ))
@@ -10713,6 +10718,35 @@ mod tests {
             serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":100000}}"#).unwrap();
         let f = silk_overlap(&s, "b", &rules_with(file, &[]), Scope::All);
         assert_eq!(f.len(), 2, "{f:#?}");
+    }
+
+    /// #2791: two silks corner to corner, 70 µm each way, are 98,994.949 nm
+    /// apart: under a 98,995 nm rule, in the message and the details.
+    #[test]
+    fn a_silk_gap_that_rounds_to_its_rule_says_its_decimals() {
+        let mut s = board(30 * MM, 10 * MM);
+        let to = MM + 70 * UM;
+        s.silk("b:R3", (15 * MM, 5 * MM), (MM, MM), "silk.top")
+            .silk("b:R4", (15 * MM + to, 5 * MM + to), (MM, MM), "silk.top");
+        let at = |rule: i64| {
+            let file: crate::board::rules::RulesFile =
+                serde_json::from_value(json!({"defaults": {"silk_to_silk_nm": rule}})).unwrap();
+            silk_overlap(&s, "b", &rules_with(file, &[]), Scope::All)
+        };
+        assert!(at(98_994).is_empty());
+        let f = at(98_995);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert!(
+            f[0].message
+                .contains("are 98994.949 nm apart, under 98995 nm"),
+            "{}",
+            f[0].message
+        );
+        assert_eq!(f[0].details["distance_nm"], json!(98_995));
+        assert_eq!(f[0].details["distance_pm"], json!(98_994_949));
+        let f = at(98_996);
+        assert!(f[0].message.contains("are 98995 nm apart"), "{f:#?}");
+        assert!(f[0].details["distance_pm"].is_null(), "{f:#?}");
     }
 
     #[test]
