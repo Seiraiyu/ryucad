@@ -97,3 +97,15 @@ fn show(what:&str,t:&Tally){println!("TALLY {what} bodies {} pinched {} over-1um
   let truth=|p:Point3|{let d=(-p.x).max(p.x-a).max((-p.y).max(p.y-b)).max((-p.z).max(p.z-c));let(u,v)=(r-p.x,p.z-(c-r));let round=u.hypot(v)-r;let d=if u>0.&&v>0.{d.max(round)}else{d};let hd=(p.x-hx).hypot(p.y-hy)-h;(d<0.&&hd>0.,d.abs().min(hd.abs()).min(round.abs()).min(p.x.abs()).min((p.z-c).abs()))};
   again(&format!("fillet{seed} gap {gap:.1e}"),&x,&truth,Rigid::translation(Vector3::new(r,hy,c)),0.7*r,a,more,&mut w,&mut t);}
  show(&format!("fillets {from}..{to}/{step} not filleted {} not cut {} made {}",made[0],made[1],made[2]),&t);}
+
+// tools and targets tens of nanometres wide: cut once, both ways
+#[test] fn tiny(){let e=|k:&str,d:u64|std::env::var(k).map_or(d,|x|x.parse().unwrap());let(from,to,step)=(e("FROM",0),e("TO",600),e("STEP",1));let mut rows=std::collections::BTreeMap::<String,usize>::new();let mut s=from;
+ while s<to{let seed=s;s+=step;let mut w=G(Lcg::new(seed*131+11));let big=w.l(1e-6,0.02);let a=match w.k(5){0=>K::Sph(big),1=>K::Cyl(big,2.*big),2=>K::Cone(big,2.*big),3=>K::Tor(big,0.3*big),_=>K::Box(big,1.3*big,0.7*big)};
+  let r=w.l(1e-8,5e-7);let l=if w.k(2)==0{r*w.u(1.,40.)}else{big*w.u(0.1,3.)};let k=match w.k(6){0=>K::Sph(r),1|2=>K::Cyl(r,l),3=>K::Cone(r,l),_=>K::Box(2.*r,l,big*w.u(0.05,2.))};
+  let(p,n,t)=if let K::Box(x,y,z)=a{(Point3::new(x/2.,w.u(-0.4,0.4)*y,w.u(-0.4,0.4)*z),Vector3::new(1.,0.,0.),Vector3::new(0.,1.,0.))}else{a.at(w.u(0.,6.28),w.u(0.1,0.9))};
+  let lean=w.l(0.003,1.5);let z=t*lean.cos()+n*lean.sin();let q=p+n*(r*w.u(-1.5,1.5));let x=w.v(1.);let Some(pl)=frame(q,z,x)else{continue};let(ab,kb)=(a.body(1),k.body(50));let inv=pl.inverse();
+  for op in [Subtract,Intersect,Unite]{let([o,m],_)=both(op,&ab,&kb,pl);let h=|r:&Option<Body>|r.as_ref().map(|b|format!("{b:?}"));
+   let all=|p:Point3|{let(d,f)=(a.d(p),k.d(inv.apply_point(p)));(put(op,d<0.,f<0.),d.abs().min(f.abs()))};let pts:Vec<Point3>=(0..300).map(|i|pl.apply_point(Point3::ORIGIN+w.v([1.5*r,6.*r,k.size()][i%3]))).collect();
+   let say=|r:&Option<Body>|match r{None=>"refused",Some(y)=>if wrong(y,&all,&pts)>0{"WRONG"}else{"right"}};
+   let row=if h(&o)==h(&m){if o.is_some(){"same, built"}else{"same, refused"}.to_string()}else{let r=format!("{} -> {}",say(&o),say(&m));println!("D tiny {seed} {op:?} {a:?} {k:?} {r}");r};*rows.entry(row).or_default()+=1;}}
+ println!("TALLY tiny {from}..{to}/{step} {rows:?}");}
