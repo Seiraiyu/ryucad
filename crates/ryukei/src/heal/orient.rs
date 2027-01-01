@@ -74,6 +74,8 @@ fn unwrap(x: f64, near: f64, period: Option<f64>) -> f64 {
 /// sample by sample, and how many periods it winds each way.
 struct Polygon {
     points: Vec<Point2>,
+    /// The index of each use's first sample.
+    starts: Vec<usize>,
     /// The index of a sample inside each use, for tests at a point off
     /// the loop's vertices.
     inner: Vec<usize>,
@@ -83,8 +85,9 @@ struct Polygon {
 fn polygon(s: &Shape, surface: &Surface, uses: &[Use], samples: usize) -> Polygon {
     let (pu, pv) = surface.periods();
     let mut points: Vec<Point2> = Vec::new();
-    let mut inner = Vec::new();
+    let (mut starts, mut inner) = (Vec::new(), Vec::new());
     for u in uses {
+        starts.push(points.len());
         let e = &s.edges[u.edge];
         let curve = &s.curves[e.curve];
         let [t0, t1] = e.interval;
@@ -143,6 +146,7 @@ fn polygon(s: &Shape, surface: &Surface, uses: &[Use], samples: usize) -> Polygo
     ];
     Polygon {
         points,
+        starts,
         inner,
         winds,
     }
@@ -230,11 +234,22 @@ fn shifts(period: Option<f64>) -> Vec<f64> {
     }
 }
 
-/// Whether `q`, moved by any whole number of periods, lies inside `p`.
-fn encloses(p: &Polygon, q: Point2, periods: (Option<f64>, Option<f64>)) -> Option<bool> {
+/// Whether `q`, moved by any whole number of periods, lies inside `p`,
+/// whose box is `[lo, hi]`.
+fn encloses(
+    p: &Polygon,
+    [lo, hi]: [Point2; 2],
+    q: Point2,
+    periods: (Option<f64>, Option<f64>),
+) -> Option<bool> {
     for du in shifts(periods.0) {
         for dv in shifts(periods.1) {
-            if winding(p, Point2::new(q.x + du, q.y + dv))? != 0 {
+            let q = Point2::new(q.x + du, q.y + dv);
+            // Off its box the polygon doesn't wind round it.
+            if q.x < lo.x || q.x > hi.x || q.y < lo.y || q.y > hi.y {
+                continue;
+            }
+            if winding(p, q)? != 0 {
                 return Some(true);
             }
         }
@@ -354,14 +369,17 @@ fn band_runs_against(surface: &Surface, polygons: &[Polygon], sense: Sense) -> b
 ///
 /// A smooth curve through evenly stepped samples leaves each side by an
 /// eighth of the second difference at its ends, doubled here for what
-/// lies between. It is measured with the polygon's box scaled to a
+/// lies between; only an edge's own samples count, since a corner between
+/// two edges bends neither. It is measured with the polygon's box scaled to a
 /// square, since the two parameters may be in different units.
 struct Bulge {
-    lo: Point2,
+    /// The polygon's box, and its size.
+    bounds: [Point2; 2],
     size: Vector2,
-    /// The polygon's points in its scaled box, and the bulge at each.
+    /// The polygon's points in its scaled box, and how far the loop can
+    /// bulge off the side from each to the next.
     points: Vec<Point2>,
-    at: Vec<f64>,
+    off: Vec<f64>,
     most: f64,
 }
 
@@ -381,18 +399,22 @@ impl Bulge {
             .iter()
             .map(|x| Point2::new((x.x - lo.x) / size.x, (x.y - lo.y) / size.y))
             .collect();
-        let at: Vec<f64> = (0..n)
-            .map(|i| {
-                let (a, b, c) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
-                ((c - b) - (b - a)).length() / 4.0
-            })
-            .collect();
-        let most = at.iter().copied().fold(0.0, f64::max);
+        let mut off = vec![0.0f64; n];
+        let ends = p.starts.iter().skip(1).copied().chain([n]);
+        for (&start, end) in p.starts.iter().zip(ends) {
+            for i in start + 1..end {
+                let (a, b, c) = (points[i - 1], points[i], points[(i + 1) % n]);
+                let bend = ((c - b) - (b - a)).length() / 4.0;
+                off[i - 1] = off[i - 1].max(bend);
+                off[i] = off[i].max(bend);
+            }
+        }
+        let most = off.iter().copied().fold(0.0, f64::max);
         Self {
-            lo,
+            bounds: [lo, hi],
             size,
             points,
-            at,
+            off,
             most,
         }
     }
@@ -408,8 +430,8 @@ impl Bulge {
         shifts(periods.0).into_iter().all(|du| {
             shifts(periods.1).into_iter().all(|dv| {
                 self.clears_one(Point2::new(
-                    (q.x + du - self.lo.x) / self.size.x,
-                    (q.y + dv - self.lo.y) / self.size.y,
+                    (q.x + du - self.bounds[0].x) / self.size.x,
+                    (q.y + dv - self.bounds[0].y) / self.size.y,
                 ))
             })
         })
@@ -430,7 +452,7 @@ impl Bulge {
             } else {
                 0.0
             };
-            (a + d * t).length() > self.at[i].max(self.at[j])
+            (a + d * t).length() > self.off[i]
         })
     }
 }
@@ -447,10 +469,7 @@ fn wrong_loops(
     let periods = surface.periods();
     let mut wrong: BTreeSet<usize> = BTreeSet::new();
     let mut coarse: BTreeSet<usize> = BTreeSet::new();
-    let bulges: Vec<Bulge> = match polygons {
-        [_] => vec![],
-        _ => polygons.iter().map(Bulge::of).collect(),
-    };
+    let bulges: Vec<Bulge> = polygons.iter().map(Bulge::of).collect();
     for (i, p) in polygons.iter().enumerate() {
         let mut depth = 0;
         for (j, q) in polygons.iter().enumerate() {
@@ -458,11 +477,9 @@ fn wrong_loops(
                 continue;
             }
             // At a point inside one of its edges, off the others.
-            let (at, inside) = p
-                .inner
-                .iter()
-                .map(|&x| p.points[x])
-                .find_map(|x| encloses(q, x, periods).map(|inside| (x, inside)))?;
+            let (at, inside) = p.inner.iter().map(|&x| p.points[x]).find_map(|x| {
+                encloses(q, bulges[j].bounds, x, periods).map(|inside| (x, inside))
+            })?;
             depth += usize::from(inside);
             if !bulges[j].clears(at, periods) {
                 coarse.insert(j);
@@ -535,28 +552,29 @@ pub(super) fn loops(s: &mut Shape, names: &Names) -> Result<Vec<Name>, Error> {
         }
         let uncertain = || -> Error { HealError::Uncertain { at: names.faces[k] }.into() };
         // Loops whose samples cross may only lie closer together than the
-        // samples' sagitta (a ring 39 µm wide round 2.8 mm circles), and a
-        // loop within it of another may be taken for outside it (a hole
-        // near a disc's rim, issue #2829): they are judged again on
-        // samples four times as dense, up to 1,024 a use, before they are
-        // taken to cross or a loop is turned; past that only the loops
-        // others lie too near, up to 16,384, where a circle's sagitta is
-        // 2e-8 of its radius. One still too close to tell is turned for no
-        // guess: the face is uncertain, or stays as the file has it where
-        // the first samples already read it so.
-        let mut samples = SAMPLES;
+        // samples' sagitta (a ring 39 µm wide round 2.8 mm circles): they
+        // are judged again on samples four times as dense, up to 1,024 a
+        // use, before they are taken to cross. And a loop within it of
+        // another may be taken for outside it (a hole near a disc's rim,
+        // issue #2829): the loops others lie so near are read more finely,
+        // up to 16,384, where a circle's sagitta is 2e-8 of its radius. One
+        // still too close to tell is turned for no guess: the face is
+        // uncertain, or stays as the file has it where the first samples
+        // already read it so. Every other face is judged at 16 samples.
         let mut polygons = polygons;
-        let mut agreed = false;
+        let mut samples = vec![SAMPLES; polygons.len()];
+        let mut agreed = None;
         let wrong = loop {
             let Some([wrong, coarse]) = wrong_loops(&polygons, &surface, face.sense) else {
-                if agreed {
+                if agreed == Some(true) {
                     break BTreeSet::new();
                 }
                 return Err(uncertain());
             };
-            agreed |= samples == SAMPLES && wrong.is_empty();
-            let (fine, finest) = (samples >= FINEST_SAMPLES, samples >= MAX_SAMPLES);
-            if coarse.is_empty() || finest {
+            let agreed = *agreed.get_or_insert(wrong.is_empty());
+            let mut finer: Vec<usize> = coarse.iter().copied().collect();
+            finer.retain(|&j| samples[j] < MAX_SAMPLES);
+            if finer.is_empty() {
                 if wrong.is_empty() {
                     break wrong;
                 }
@@ -564,25 +582,25 @@ pub(super) fn loops(s: &mut Shape, names: &Names) -> Result<Vec<Name>, Error> {
                 if coarse.is_empty() && !crossed {
                     break wrong;
                 }
-                if coarse.is_empty() && fine || finest {
-                    if agreed {
-                        break BTreeSet::new();
+                let least = samples.iter().copied().min().unwrap_or(FINEST_SAMPLES);
+                if crossed && least < FINEST_SAMPLES {
+                    finer = (0..samples.len())
+                        .filter(|&j| samples[j] == least)
+                        .collect();
+                } else if agreed {
+                    break BTreeSet::new();
+                } else if crossed {
+                    return Err(HealError::SelfCrossingLoop {
+                        face: names.faces[k],
                     }
-                    return Err(if crossed {
-                        HealError::SelfCrossingLoop {
-                            face: names.faces[k],
-                        }
-                        .into()
-                    } else {
-                        uncertain()
-                    });
+                    .into());
+                } else {
+                    return Err(uncertain());
                 }
             }
-            samples *= 4;
-            for (j, u) in lists.iter().enumerate() {
-                if !fine || coarse.contains(&j) {
-                    polygons[j] = polygon(s, &surface, u, samples);
-                }
+            for j in finer {
+                samples[j] *= 4;
+                polygons[j] = polygon(s, &surface, lists[j], samples[j]);
             }
         };
         if wrong.is_empty() {
