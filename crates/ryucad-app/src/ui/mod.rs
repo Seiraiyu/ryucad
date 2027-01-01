@@ -24,6 +24,7 @@ pub mod modes;
 pub mod opened;
 pub mod palette;
 pub mod panels;
+pub mod path;
 pub mod platform;
 pub mod scene;
 pub mod shell;

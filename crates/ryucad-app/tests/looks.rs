@@ -628,6 +628,140 @@ fn tile_looks_so(
     looks_as_it_did(lavapipe, &tile, name);
 }
 
+/// The strip over the model (ryucad 60.A) in each of its states, one under
+/// another, light, dark and both high contrasts. The whole windows are kept
+/// by `RYUCAD_PICTURES_KEEP` alone, to look at.
+#[test]
+fn the_strip_looks_as_it_did() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((adapter, _, _)) = gpu() else {
+        return;
+    };
+    let info = adapter.get_info();
+    let lavapipe = format!("{} {}", info.name, info.driver).contains("llvmpipe");
+    // SAFETY: set before any window reads it, the tests one at a time.
+    unsafe { std::env::set_var("USER", "dana") };
+    // A desk lamp: a base and a post, an arm, and a head whose bulb the arm
+    // has a spare of; and a shim nothing uses.
+    let p = Project::named("desk-lamp");
+    for (part, kind, params, colour) in [
+        (
+            "base",
+            "cylinder",
+            &["radius=60", "height=12"][..],
+            "#5b6470",
+        ),
+        ("post", "cylinder", &["radius=6", "height=220"], "#aeb6c0"),
+        ("tube", "box", &["x=160", "y=10", "z=10"], "#aeb6c0"),
+        (
+            "shade",
+            "cone",
+            &["radius=50", "top_radius=16", "height=60"],
+            "#2f7f86",
+        ),
+        ("bulb", "sphere", &["radius=18"], "#f2d06b"),
+        ("shim", "box", &["x=20", "y=20", "z=1"], "#aeb6c0"),
+    ] {
+        p.ok(&["part", "create", part]);
+        let mut add = vec!["feature", "add", part, kind, "--id", "body"];
+        for v in params {
+            add.extend(["--param", v]);
+        }
+        p.ok(&add);
+        p.ok(&["colour", part, "--colour", colour]);
+    }
+    for (asm, places) in [
+        ("head", &[("shade", "0,0,0"), ("bulb", "0,0,-6")][..]),
+        (
+            "arm",
+            &[
+                ("tube", "0,-5,0"),
+                ("bulb", "0,0,28"),
+                ("head", "160,0,-40"),
+            ],
+        ),
+        (
+            "lamp",
+            &[("base", "0,0,0"), ("post", "0,0,12"), ("arm", "0,0,232")],
+        ),
+    ] {
+        p.ok(&["part", "create", asm, "--assembly"]);
+        for (of, at) in places {
+            p.ok(&[
+                "feature", "add", asm, "instance", "--id", of, "--of", of, "--origin", at,
+            ]);
+        }
+    }
+    for (look, theme, contrast, name) in VARIANTS {
+        if look != "drafting" {
+            continue;
+        }
+        for (key, value) in [
+            ("ui.style", look),
+            ("ui.theme", theme),
+            ("ui.contrast", contrast),
+            ("ui.scale", "1"),
+            ("ui.layout", "{}"),
+        ] {
+            p.ok(&["config", "set", key, value]);
+        }
+        p.ok(&["focus", "--project"]);
+        let root = p.root.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .wgpu()
+            .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()));
+        settled(&mut h, |a| {
+            let o = a.opened();
+            o.ws.model.parts.len() == 9 && o.ws.session.settings.text("ui.contrast", "") == contrast
+        });
+        let mut strips = Vec::new();
+        for (state, open, by) in [
+            ("top", "lamp", None),
+            ("part", "tube", None),
+            ("several", "bulb", None),
+            ("unused", "shim", None),
+            ("agent", "head", Some("agent")),
+        ] {
+            match by {
+                Some(by) => drop(p.ok(&["--as", by, "focus", open])),
+                None => (h.state_mut().opened_mut().ws).open_part(Some(open.into()), None),
+            }
+            settled(&mut h, |a| a.opened().ws.model.open_name() == Some(open));
+            h.event(egui::Event::PointerGone);
+            for _ in 0..20 {
+                h.step();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            settled(&mut h, |_| true);
+            h.state_mut().opened_mut().ws.toasts = Default::default();
+            h.step();
+            let img = drawn_afresh(&mut h);
+            if let Some(dir) = std::env::var_os("RYUCAD_PICTURES_KEEP") {
+                std::fs::create_dir_all(&dir).unwrap();
+                img.save(Path::new(&dir).join(format!("open-{state}-{name}.png")))
+                    .unwrap();
+            }
+            let view = h.state().opened().view.rect;
+            let high = ryu_app::panel::path::HEIGHT as u32;
+            let strip = image::imageops::crop_imm(
+                &img,
+                view.left().ceil() as u32,
+                view.top() as u32 - high,
+                view.width() as u32,
+                high,
+            );
+            strips.push(strip.to_image());
+        }
+        let (wide, high) = strips[0].dimensions();
+        let mut all = image::RgbaImage::new(wide, high * strips.len() as u32);
+        for (i, s) in strips.iter().enumerate() {
+            image::imageops::replace(&mut all, s, 0, i64::from(high) * i as i64);
+        }
+        looks_as_it_did(lavapipe, &all, &format!("strip-{name}"));
+    }
+}
+
 /// The right-hand panels of ryucad 59.D, each with all it can hold, in
 /// Direct edit, Drafting light. Only the tile is the picture.
 #[test]

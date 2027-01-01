@@ -518,3 +518,54 @@ fn the_benchmark_project_measured() {
     run.ok(&["daemon", "stop"]);
     bars.assert();
 }
+
+/// SCRATCH (ryucad 60.A): `part.uses` at the benchmark's size.
+#[test]
+#[ignore = "a measurement: run by name"]
+fn part_uses_measured() {
+    let spec = spec();
+    let dir = tempfile::tempdir().unwrap();
+    let (at, root) = (dir.path().to_path_buf(), dir.path().join("p"));
+    // SAFETY: the one test this run names.
+    unsafe {
+        std::env::set_var("RYUCAD_RUNTIME_DIR", at.join("run"));
+        std::env::set_var("RYUCAD_CONFIG_DIR", at.join("config"));
+        std::env::set_var("RYUCAD_CACHE_DIR", at.join("cache"));
+        std::env::set_var("RYUCAD_IDLE_TIMEOUT", "3600");
+    }
+    let summary = write(&root, &spec, &race(spec.imports()));
+    println!("{} parts, {} assemblies, {}", summary.parts, summary.assemblies, machine());
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        (v[v.len() / 2], v[v.len() - 1])
+    };
+    let (mut cold, mut kept, mut list) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..5 {
+        let mut conn = ryucad::client::Daemon::at(&ryucad_exe()).unwrap().connect(&root).unwrap();
+        let mut ask = |r: ryucad::proto::Request| {
+            let t = Instant::now();
+            let v = conn.call(&r).unwrap().unwrap();
+            (t.elapsed().as_secs_f64() * 1e3, v.to_string().len())
+        };
+        // The project read first: cold is the counting alone.
+        for _ in 0..3 {
+            ask(ryucad::proto::Request::PartList {});
+        }
+        let (ms, bytes) = ask(ryucad::proto::Request::PartUses {});
+        cold.push(ms);
+        for _ in 0..20 {
+            kept.push(ask(ryucad::proto::Request::PartUses {}).0);
+            list.push(ask(ryucad::proto::Request::PartList {}).0);
+        }
+        let l = ask(ryucad::proto::Request::PartList {}).1;
+        say(&format!("part.uses {bytes} bytes, part.list {l} bytes"));
+        drop(conn);
+        let out = std::process::Command::new(ryucad_exe())
+            .args(["daemon", "stop"]).current_dir(&root).output().unwrap();
+        assert!(out.status.success());
+    }
+    for (n, v) in [("uses cold", &mut cold), ("uses kept", &mut kept), ("part.list", &mut list)] {
+        let (m, w) = median(v);
+        say(&format!("{n}: {m:.2} ms median, {w:.2} worst of {}", v.len()));
+    }
+}

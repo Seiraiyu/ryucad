@@ -1,0 +1,17 @@
+name: scratch uses measured
+on:
+  push:
+    branches: ['scratch/ryucad-60a-uses-alone']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryucad --features bench --release --test scale_bar --no-run
+      - run: |
+          lscpu | grep 'Model name'; uptime
+          for k in 1 2; do echo "== run $k"; cargo test -p ryucad --features bench --release --test scale_bar part_uses_measured -- --ignored --nocapture --test-threads=1; done

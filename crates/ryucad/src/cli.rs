@@ -1612,6 +1612,10 @@ enum PartCmd {
         expect: Expect,
     },
     List,
+    /// How many of each of this project's parts every assembly places itself,
+    /// and every part that inserts another (`bom where-used` the other way
+    /// round, for the whole project at once).
+    Uses,
     /// Make the part exactly as FILE declares it, writing only what
     /// differs (design 603). FILE (or - for stdin) holds {"kind"?: "part"
     /// | "assembly", "params"?: {NAME: EXPRESSION}, "features": [{"id":
@@ -5981,6 +5985,7 @@ fn request(cmd: &Command) -> Option<Request> {
             expected_revision: expect.revision.clone(),
         },
         Command::Part(PartCmd::List) => Request::PartList {},
+        Command::Part(PartCmd::Uses) => Request::PartUses {},
         Command::Assembly(AssemblyCmd::Move {
             part,
             instance,

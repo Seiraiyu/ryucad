@@ -668,6 +668,8 @@ impl Workspace {
 pub(crate) enum Asked {
     Info,
     Parts,
+    /// Who uses what (`part.uses`).
+    Uses,
     /// A part's report, asked for at this revision (the draft, or the
     /// working files).
     Rebuild(String, Option<String>),
@@ -728,6 +730,12 @@ impl Model {
         match (why, answer) {
             (Asked::Info, Ok(a)) => {
                 self.default_unit = a.result["default_unit"].as_str().unwrap_or("mm").into();
+            }
+            // An older daemon doesn't know it: the strip shows no path.
+            (Asked::Uses, Err(_)) => {}
+            (Asked::Uses, Ok(mut a)) => {
+                self.placing = serde_json::from_value(a.result["uses"].take()).ok();
+                self.uses_moved = true;
             }
             (Asked::Parts, Ok(a)) => {
                 let listed: BTreeMap<String, Listed> = a.result["parts"]
@@ -792,6 +800,7 @@ impl Model {
                 }
                 self.lost_answers = false;
                 self.listed = listed;
+                self.uses_moved = true;
                 self.generation += 1;
             }
             // One rebuild of the project for several parts: each part's

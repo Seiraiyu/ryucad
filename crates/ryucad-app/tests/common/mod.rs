@@ -255,6 +255,42 @@ pub fn ryucad_cmd(path: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// `lamp` places `head` and `arm`, each a `bulb`; and nothing places `pad`,
+/// nor `pads` more empty parts (`LOAD_WHOLE` of them make a window load
+/// only what it shows).
+pub fn lamp(pads: usize) -> Project {
+    let p = Project::named("lamp");
+    p.ok(&["part", "create", "bulb"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "bulb",
+        "sphere",
+        "--id",
+        "glass",
+        "--param",
+        "radius=20",
+    ]);
+    for (asm, places) in [
+        ("head", &["bulb"][..]),
+        ("arm", &["bulb"]),
+        ("lamp", &["head", "arm"]),
+    ] {
+        p.ok(&["part", "create", asm, "--assembly"]);
+        for of in places {
+            p.ok(&["feature", "add", asm, "instance", "--id", of, "--of", of]);
+        }
+    }
+    p.ok(&["part", "create", "pad"]);
+    let parts = p.root.join("parts");
+    for i in 0..pads {
+        let copy = parts.join(format!("pad-{i:03}"));
+        std::fs::create_dir(&copy).unwrap();
+        assert!(copy_project(&parts.join("pad"), &copy) > 0);
+    }
+    p
+}
+
 /// A graphics adapter to draw with, software ones included. Without one
 /// the tests that draw pass with a note, unless `RYUCAD_REQUIRE_GPU` is
 /// set (CI sets it where lavapipe or WARP is installed).

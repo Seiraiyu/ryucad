@@ -41,7 +41,7 @@ pub fn motion(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View, kept: &mut
         .map(|s| s.part.clone())
         .or_else(|| ws.shown_assembly())
     else {
-        let how = "Show an assembly to play its motions (View > Show).";
+        let how = "Open an assembly to play its motions (View > Open).";
         panel::empty(
             ui,
             Icon::ARROWS_LEFT_RIGHT,
