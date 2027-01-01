@@ -512,6 +512,195 @@ fn a_project_below_the_repository_root_merges_too() {
     );
 }
 
+/// `r` with its project at `sub`.
+fn at(r: &Repo, sub: &str) -> Repo {
+    Repo {
+        dir: r.dir.clone(),
+        top: r.top.clone(),
+        root: r.top.join(sub),
+    }
+}
+
+/// A part `pin` numbered 100-1 in a project in `cad`; on branch `move` the
+/// project moved to `mech`, and on `main` the number changed.
+fn moved() -> Repo {
+    let r = Repo::new("cad");
+    r.ryucad(&["part", "create", "pin"]);
+    r.ryucad(&["props", "set", "pin", "number=100-1"]);
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "move"]);
+    r.git(&["mv", "cad", "mech"]);
+    r.commit("move the project");
+    r.git(&["checkout", "-q", "main"]);
+    r.ryucad(&["props", "set", "pin", "number=100-2"]);
+    r.commit("edit pin");
+    r
+}
+
+const PROPERTIES: &str = "parts/pin/properties.json";
+
+/// Merges `branch` following no renames, which `merge.renames=false` does
+/// from Git 2.50 on; before it only the older strategy, named here, can be
+/// told so (from 2.50 on its name is the usual one's). It must stop.
+fn merge_following_nothing(r: &Repo, branch: &str) {
+    let (code, text) = r.git_status(&[
+        "merge",
+        "--no-edit",
+        "-s",
+        "recursive",
+        "-X",
+        "no-renames",
+        branch,
+    ]);
+    assert_eq!(code, 1, "{text}");
+}
+
+/// #2886: one side moved the project's folder and the other changed a file
+/// in it. Git leaves that file unmerged in the old folder, and the status of
+/// the project names it, whichever side is merged into which, until the
+/// change is made in the project and Git has the old file settled.
+#[test]
+fn a_file_left_in_the_folder_a_project_moved_from_is_a_conflict() {
+    for (onto, branch, by) in [("main", "move", "theirs"), ("move", "main", "ours")] {
+        let r = moved();
+        r.git(&["checkout", "-q", onto]);
+        merge_following_nothing(&r, branch);
+        let mech = at(&r, "mech");
+        let v = mech.ryucad(&["merge", "status"]);
+        assert_eq!(v["clean"], false, "{onto}: {v}");
+        let list = v["conflicts"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "{onto}: {v}");
+        let c = &list[0];
+        let path = format!("../cad/{PROPERTIES}");
+        assert_eq!(c["id"], format!("{path}#"));
+        assert_eq!(c["kind"], "modify_delete");
+        assert_eq!(c["files"], json!([path]));
+        assert_eq!(c["concerns"], json!({"part": "pin"}));
+        assert_eq!(c["deleted_by"], by);
+        let other = if by == "ours" { "theirs" } else { "ours" };
+        assert_eq!(c[other]["number"], "100-2", "{c}");
+        assert!(c.get(by).is_none(), "{c}");
+        // It can't be settled from here, and trying writes nothing.
+        let id = c["id"].as_str().unwrap();
+        for choice in ["--ours", "--theirs"] {
+            let (code, e) = mech.ryucad_status(&["merge", "resolve", choice, id]);
+            assert_eq!(e["error"]["code"], "invalid_param", "{code}: {e}");
+        }
+        let text = fs::read_to_string(r.top.join("cad").join(PROPERTIES)).unwrap();
+        assert!(text.contains("100-2"), "{text}");
+        assert_eq!(mech.json(PROPERTIES)["number"], "100-1");
+        // Gone from the work tree alone, it is listed still.
+        let left = r.top.join("cad").join(PROPERTIES);
+        fs::remove_file(&left).unwrap();
+        assert_eq!(mech.ryucad(&["merge", "status"])["clean"], false);
+        mech.ryucad(&["props", "set", "pin", "number=100-2"]);
+        r.git(&["rm", "-q", &format!("cad/{PROPERTIES}")]);
+        r.git(&["add", "-A"]);
+        let v = mech.ryucad(&["merge", "status"]);
+        assert_eq!(v["clean"], true, "{onto}: {v}");
+        r.git(&["commit", "-q", "--no-edit"]);
+        assert_eq!(mech.json(PROPERTIES)["number"], "100-2");
+    }
+}
+
+/// #2886: the same through the clone's own setup, as people merge: Git
+/// 2.50 and later stop, and the status says so; an earlier Git follows the
+/// move, and the edit is in the project.
+#[test]
+fn a_set_up_clone_merges_a_moved_project_or_names_what_it_left() {
+    let r = moved();
+    r.ryucad(&["git", "install"]);
+    let (code, text) = r.git_status(&["merge", "--no-edit", "move"]);
+    let mech = at(&r, "mech");
+    if git_version() < (2, 50) {
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(mech.json(PROPERTIES)["number"], "100-2");
+    } else {
+        assert_eq!(code, 1, "{text}");
+        let ids: Vec<_> = conflicts(&mech).into_iter().map(|c| c.0).collect();
+        assert_eq!(ids, [format!("../cad/{PROPERTIES}#")]);
+    }
+}
+
+/// #2886: only a folder the project was moved from is looked in. Another
+/// project beside it, which didn't move, has nothing to settle. Of two
+/// folders with one ID, or none and the same files, both moved, both are
+/// named, since either may be it; one that stayed isn't, nor one without an
+/// ID that holds something else.
+#[test]
+fn only_a_folder_the_project_moved_from_is_looked_in() {
+    // (the second project, where it moves to, its ID, what `mech` names)
+    for (to, id, named) in [
+        ("still", "own", &["cad"][..]),
+        ("gone", "same", &["cad", "two"]),
+        ("two", "same", &["cad"]),
+        ("gone", "none", &["cad", "two"]),
+        ("two", "none", &["cad"]),
+        ("gone", "none, another number", &["cad"]),
+    ] {
+        let r = Repo::new("cad");
+        r.ryucad(&["part", "create", "pin"]);
+        r.ryucad(&["props", "set", "pin", "number=100-1"]);
+        let two = at(&r, if to == "still" { "still" } else { "two" });
+        fs::create_dir_all(two.root.join("parts/pin")).unwrap();
+        let manifest = |f: &dyn Fn(&mut Value)| {
+            let mut v = r.json("ryucad.json");
+            f(&mut v);
+            serde_json::to_string_pretty(&v).unwrap() + "\n"
+        };
+        let (mine, other) = match id {
+            "own" => (
+                manifest(&|_| {}),
+                manifest(&|v| v["project"] = json!("0".repeat(32))),
+            ),
+            "same" => (manifest(&|_| {}), manifest(&|_| {})),
+            _ => {
+                let bare = manifest(&|v| {
+                    v.as_object_mut().unwrap().remove("project");
+                    v["format"] = json!(1);
+                });
+                (bare.clone(), bare)
+            }
+        };
+        fs::write(r.root.join("ryucad.json"), mine).unwrap();
+        fs::write(two.root.join("ryucad.json"), other).unwrap();
+        for f in ["parts/pin/part.json", PROPERTIES, ".gitattributes"] {
+            fs::copy(r.root.join(f), two.root.join(f)).unwrap();
+        }
+        if id.ends_with("number") {
+            let text = fs::read_to_string(r.root.join(PROPERTIES)).unwrap();
+            fs::write(two.root.join(PROPERTIES), text.replace("100-", "900-")).unwrap();
+        }
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "move"]);
+        r.git(&["mv", "cad", "mech"]);
+        if to == "gone" {
+            r.git(&["mv", "two", "gone"]);
+        }
+        r.commit("move");
+        r.git(&["checkout", "-q", "main"]);
+        for p in [&r, &two] {
+            let text = fs::read_to_string(p.root.join(PROPERTIES)).unwrap();
+            fs::write(p.root.join(PROPERTIES), text.replace("00-1", "00-2")).unwrap();
+        }
+        r.commit("edit both");
+        merge_following_nothing(&r, "move");
+        let ids: Vec<_> = conflicts(&at(&r, "mech"))
+            .into_iter()
+            .map(|c| c.0)
+            .collect();
+        let want: Vec<_> = named
+            .iter()
+            .map(|f| format!("../{f}/{PROPERTIES}#"))
+            .collect();
+        assert_eq!(ids, want, "{to}, {id}");
+        if to != "gone" {
+            let v = two.ryucad(&["merge", "status"]);
+            assert_eq!(v["conflicts"], json!([]), "{to}, {id}");
+        }
+    }
+}
+
 #[test]
 fn the_hooks_refuse_a_merge_commit_until_it_is_settled() {
     let r = boxed("");
