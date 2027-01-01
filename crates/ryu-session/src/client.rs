@@ -492,7 +492,9 @@ pub fn request_noting<P: Serve>(
         // A refused hello (a bad name) is the agent's to fix; nothing else ran.
         Err(e) => return Ok(Err(e)),
     };
-    Ok(conn.call_noting(req, ask, note).unwrap_or_else(|e| {
+    let answer = conn.call_noting(req, ask, note);
+    crate::interrupt::answered();
+    Ok(answer.unwrap_or_else(|e| {
         Err(Error::new(
             Code::Daemon,
             format!("the daemon stopped answering ({e}); the request may have been applied"),

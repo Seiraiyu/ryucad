@@ -531,7 +531,28 @@ pub enum Shape {
         /// (#2191): a board drawing's only, absent where each is centred.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         justify: Option<Justify>,
+        /// What it looks like in the font its designer chose (#2331): a
+        /// board drawing's only, from an import.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline: Option<Box<Outline>>,
     },
+}
+
+/// A text's own outline (#2331), kept from the file it was imported from:
+/// its filled polygons, and the words and sizes they were drawn for. A text
+/// that no longer says so is drawn in ryueda's own font.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Outline {
+    pub text: String,
+    pub size_nm: [i64; 2],
+    #[serde(default)]
+    pub thickness_nm: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justify: Option<Justify>,
+    /// Each a boundary and then its holes, in the text's own frame: as it
+    /// reads, about its place, before it is turned or mirrored.
+    pub polygons: Vec<Vec<Vec<Point>>>,
 }
 
 /// The edge a text's lines align to, as the text reads: a mirrored one's
@@ -582,6 +603,35 @@ impl Shape {
         }
     }
 
+    /// The outline it is drawn by: its own, while it still has the words,
+    /// sizes and alignment the outline was drawn for (#2331).
+    pub fn outline(&self) -> Option<&Outline> {
+        match self {
+            Shape::Text {
+                text,
+                size_nm,
+                thickness_nm,
+                justify,
+                outline: Some(o),
+                ..
+            } => ((&o.text, &o.size_nm, &o.thickness_nm, &o.justify)
+                == (text, size_nm, thickness_nm, justify))
+                .then_some(&**o),
+            _ => None,
+        }
+    }
+
+    /// Whether it holds an outline, drawn by it or not.
+    pub fn has_outline(&self) -> bool {
+        matches!(
+            self,
+            Shape::Text {
+                outline: Some(_),
+                ..
+            }
+        )
+    }
+
     /// Its sizes: widths, radii, text sizes.
     fn sizes(&self) -> Vec<i64> {
         match self {
@@ -605,6 +655,7 @@ impl Shape {
 }
 
 const ONLY_DRAWINGS_JUSTIFY: &str = "only a board drawing's text takes `justify`";
+const ONLY_DRAWINGS_OUTLINE: &str = "only a board drawing's text takes `outline`";
 
 /// A shape on a layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -854,6 +905,9 @@ fn unmakeable(p: &Pad) -> Option<String> {
                 if s.justify().is_some() {
                     return Some(format!("a primitive: {ONLY_DRAWINGS_JUSTIFY}"));
                 }
+                if s.has_outline() {
+                    return Some(format!("a primitive: {ONLY_DRAWINGS_OUTLINE}"));
+                }
                 if let Shape::Polygon { points, .. } = s
                     && !simple(points)
                 {
@@ -1022,6 +1076,15 @@ impl Footprint {
                         format!("{id}: {ONLY_DRAWINGS_JUSTIFY}"),
                     )
                     .with("pointer", format!("{ptr}/justify")),
+                );
+            }
+            if g.shape.has_outline() {
+                out.push(
+                    Fault::error(
+                        Code::LibraryGraphicInvalid,
+                        format!("{id}: {ONLY_DRAWINGS_OUTLINE}"),
+                    )
+                    .with("pointer", format!("{ptr}/outline")),
                 );
             }
             if let Shape::Text { rotation_mdeg, .. } = &g.shape
@@ -1375,6 +1438,7 @@ pub(crate) mod tests {
             hidden: false,
             mirrored: None,
             justify: Some(Justify::Left),
+            outline: None,
         };
         let mut f = r0402();
         f.graphics.insert(
@@ -1433,6 +1497,7 @@ pub(crate) mod tests {
                             hidden: false,
                             mirrored: Some(false),
                             justify: None,
+                            outline: None,
                         },
                     },
                 );

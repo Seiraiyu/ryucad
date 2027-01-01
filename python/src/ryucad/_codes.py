@@ -562,6 +562,7 @@ class Code(str, Enum):
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
     BOARD_STACKUP_UNOFFERED = "board_stackup_unoffered"
+    BOARD_OUTLINE_MARK_STALE = "board_outline_mark_stale"
     STACKUP_ROLE = "stackup_role"
     STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_SCOPE_UNRELIABLE = "rule_scope_unreliable"
@@ -1354,6 +1355,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
     Code.BOARD_STACKUP_UNOFFERED: 1,
+    Code.BOARD_OUTLINE_MARK_STALE: 1,
     Code.STACKUP_ROLE: 1,
     Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_SCOPE_UNRELIABLE: 1,
