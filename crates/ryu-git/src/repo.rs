@@ -191,6 +191,27 @@ impl<L: Layout> Repo<L> {
             .map(|e| e.object_id()))
     }
 
+    /// The file or folder at `path` (relative to the work tree) in `tree`:
+    /// `None` too for a submodule and for what is below one, whose objects
+    /// are another repository's.
+    fn held(&self, tree: &gix::Tree<'_>, path: &str) -> Result<Option<gix::ObjectId>> {
+        let mut tree = tree.clone();
+        let mut names = path.split('/').filter(|s| !s.is_empty()).peekable();
+        while let Some(name) = names.next() {
+            let Some(e) = tree.lookup_entry([name]).map_err(git_error)? else {
+                return Ok(None);
+            };
+            if names.peek().is_none() {
+                return Ok((!e.mode().is_commit()).then(|| e.object_id()));
+            }
+            if !e.mode().is_tree() {
+                return Ok(None);
+            }
+            tree = e.object().map_err(git_error)?.into_tree();
+        }
+        Ok(Some(tree.id))
+    }
+
     /// Every blob under the tree `id`, by path below it.
     fn blobs(
         &self,
@@ -253,7 +274,7 @@ impl<L: Layout> Repo<L> {
     /// folder.
     pub fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
-        let Some(id) = self.entry(&tree, path)? else {
+        let Some(id) = self.held(&tree, path)? else {
             return Ok(None);
         };
         let obj = self.repo.find_object(id).map_err(git_error)?;
@@ -269,7 +290,7 @@ impl<L: Layout> Repo<L> {
     pub fn files_at(&self, commit: &str, path: &str) -> Result<BTreeMap<String, Vec<u8>>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
         let mut ids = BTreeMap::new();
-        if let Some(id) = self.entry(&tree, path)?
+        if let Some(id) = self.held(&tree, path)?
             && self.repo.find_object(id).map_err(git_error)?.kind == gix::object::Kind::Tree
         {
             self.blobs(id, "", &mut ids)?;
@@ -283,7 +304,7 @@ impl<L: Layout> Repo<L> {
     /// the commit `commit`, in hex; `None` when it isn't a folder there.
     pub fn tree_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
-        let Some(id) = self.entry(&tree, path)? else {
+        let Some(id) = self.held(&tree, path)? else {
             return Ok(None);
         };
         let kind = self.repo.find_object(id).map_err(git_error)?.kind;
@@ -300,15 +321,29 @@ impl<L: Layout> Repo<L> {
     /// (hex; `None` before the first commit, when every file is new):
     /// another worktree's uncommitted changes, from its head.
     pub fn changed_since(&self, id: Option<&str>, files: &Files) -> Result<Vec<Value>> {
-        let head = match id {
-            Some(c) => self.project_blobs(&self.commit(c)?.tree().map_err(git_error)?)?,
-            None => BTreeMap::new(),
-        };
+        self.changed_with(id, files, BTreeMap::new())
+    }
+
+    /// [`Repo::changed_since`], where `files` also hold files from beside
+    /// the project (`../lib/…`): `beside` is what the commit has of those,
+    /// by the same paths.
+    pub fn changed_with(
+        &self,
+        id: Option<&str>,
+        files: &Files,
+        beside: BTreeMap<String, Vec<u8>>,
+    ) -> Result<Vec<Value>> {
+        let mut head = beside;
+        if let Some(c) = id {
+            for (p, id) in self.project_blobs(&self.commit(c)?.tree().map_err(git_error)?)? {
+                head.insert(p, self.read(id)?);
+            }
+        }
         let mut out = Vec::new();
         for (path, bytes) in files {
             match head.get(path) {
                 None => out.push(json!({"path": path, "change": "created"})),
-                Some(id) if !same_text(&self.read(*id)?, bytes) => {
+                Some(was) if !same_text(was, bytes) => {
                     out.push(json!({"path": path, "change": "modified"}));
                 }
                 Some(_) => {}
