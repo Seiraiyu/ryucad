@@ -1,8 +1,10 @@
 name: Bars
 
-# Scratch, never merged: #2783 (F) against its base (B): two corners closing, then every tenth layout of the repeated-tools set. One machine.
+# Scratch, never merged: #2783 (F) against its base (B), the nine tenths of the repeated-tools set the first run left out. One machine at a time, about an hour a part.
 on:
   workflow_dispatch:
+    inputs:
+      parallel: { description: machines at once, default: "1" }
 
 permissions:
   contents: read
@@ -11,10 +13,10 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  compare:
-    name: closing corners and a tenth of the repeated tools
+  build:
+    name: build both
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
@@ -22,31 +24,34 @@ jobs:
         with: { path: B, ref: a186942519d6451f374c1c0788486141a69577d2 }
       - uses: actions/checkout@v4
         with: { path: F, ref: a35ad65e8a7f241de153a66d514f5c21e5d7693e }
-      - name: build both
-        run: |
+      - run: |
           mkdir -p bins
           for k in B F; do
-            cp -r s/sets/j2 s/sets/turns s/sets/zz_close.rs s/sets/zz_mt.rs $k/crates/ryukei/tests/
-            (cd $k; git log --oneline -1; rustup toolchain install; cargo test -p ryukei --release --test zz_close --test zz_mt --no-run)
-            for t in close mt; do cp $(ls -t $k/target/release/deps/zz_$t-* | grep -v '\.d$' | head -1) bins/${k}_$t; done
+            cp -r s/sets/turns s/sets/zz_mt.rs $k/crates/ryukei/tests/
+            (cd $k; rustup toolchain install; cargo test -p ryukei --release --test zz_mt --no-run)
+            cp $(ls -t $k/target/release/deps/zz_mt-* | grep -v '\.d$' | head -1) bins/${k}_mt
           done
           sha256sum bins/*
-      - name: closing corners, 2,400 layouts
-        timeout-minutes: 120
+      - uses: actions/upload-artifact@v4
+        with: { name: bins, path: bins, retention-days: 3 }
+  sets:
+    name: ninths ${{ matrix.rest }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel) }}
+      matrix: { rest: [1, 2, 3, 4, 5, 6, 7, 8, 9] }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: bins }
+      - name: layouts that leave ${{ matrix.rest }} when divided by ten
+        timeout-minutes: 105
         run: |
-          mkdir -p out; export RAYON_NUM_THREADS=1 PARTS=16 N=2400
-          for p in $(seq 0 15); do echo $p; done | xargs -P4 -I{} sh -c 'for k in B F; do PART={} bins/${k}_close --nocapture > out/close-$k-{} 2>&1 || echo "nonzero close $k {}"; done'
-          cat out/close-B-* | grep -c "^CL "; cat out/close-F-* | grep -c "^CL "
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: out-close, path: out, retention-days: 7 }
-      - name: every tenth layout of the repeated tools
-        timeout-minutes: 200
-        if: ${{ !cancelled() }}
-        run: |
-          export RAYON_NUM_THREADS=1 PARTS=360 N=90000
-          for p in $(seq 0 10 350); do echo $p; done | xargs -P4 -I{} sh -c 'for k in B F; do PART={} bins/${k}_mt --nocapture > out/mt-$k-{} 2>&1 || echo "nonzero mt $k {}"; done'
+          chmod +x bins/*; mkdir -p out; export RAYON_NUM_THREADS=1 PARTS=360 N=90000
+          seq ${{ matrix.rest }} 10 359 | xargs -P4 -I{} sh -c 'for k in B F; do PART={} bins/${k}_mt --nocapture > out/mt-$k-{} 2>&1 || echo "nonzero mt $k {}"; done'
           cat out/mt-B-* | grep -c "^MT"; cat out/mt-F-* | grep -c "^MT"
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: out-all, path: out, retention-days: 7 }
+        with: { name: "out-${{ matrix.rest }}", path: out, retention-days: 7 }
