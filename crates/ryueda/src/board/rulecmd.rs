@@ -1551,19 +1551,13 @@ struct Facts {
 fn facts_of(s: &super::shapes::BoardShapes, board: &str, full: &str) -> Facts {
     use crate::query::Kind;
     if let Some(pd) = s.pads.iter().find(|p| p.reference == full) {
-        let through = s.holes.iter().any(|h| {
-            h.of == super::shapes::HoleOf::Pad {
-                occ: pd.occurrence.clone(),
-                pad: pd.pad.clone(),
-            }
-        });
         let layer = match (pd.top, pd.bottom, pd.inner) {
             (true, false, false) => Some("top".to_owned()),
             (false, true, false) => Some("bottom".to_owned()),
             _ => None,
         };
         return Facts {
-            kind: Some(if through { Kind::ThPad } else { Kind::SmdPad }),
+            kind: Some(pd.kind()),
             layer,
             occ: Some(pd.occurrence.clone()),
         };

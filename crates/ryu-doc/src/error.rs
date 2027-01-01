@@ -743,6 +743,9 @@ pub enum Code {
     /// Fetching a dependency failed (its URL and Git's reason in the
     /// details; credentials are never shown).
     DependencyFetchFailed,
+    /// A warning: a dependency's or library's address, in a committed
+    /// file, holds a password, or a user name that may be a token (#2687).
+    DependencyUrlCredential,
     /// A dependency's folder holds no project, or one with another ID, or
     /// a record there names another project.
     DependencyProjectMismatch,
@@ -2727,6 +2730,7 @@ impl Code {
         Code::DependencyMissing,
         Code::DependencyNotFetched,
         Code::DependencyFetchFailed,
+        Code::DependencyUrlCredential,
         Code::DependencyProjectMismatch,
         Code::DependencyRewritten,
         Code::DependencyUnlocked,

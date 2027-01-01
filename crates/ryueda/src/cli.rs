@@ -2,6 +2,7 @@
 //! meaningful exit code, as ryucad's is.
 
 use clap::{Args, Parser, Subcommand};
+use ryu_doc::address::redact;
 use ryu_session::live::SelectMode;
 use ryueda::error::{Code, Error, Result};
 use ryueda::project::find_root;
@@ -10869,8 +10870,8 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
             let mut fell_back = false;
+            ryu_session::client::say_waits();
             if !no_daemon(cli) {
-                ryu_session::client::say_waits();
                 // Ctrl+C sends `request.cancel` on a connection of its own.
                 if let Some(token) = long.as_ref().and_then(|ask| ask.token.clone()) {
                     let root = root.clone();
@@ -11987,7 +11988,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
     let projects = match ryu_git::merging_projects::<ryueda::Eda>(here) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("ryueda: checking the merge: {}", e.message);
+            eprintln!("ryueda: checking the merge: {}", redact(&e.message));
             return ExitCode::from(1);
         }
     };
@@ -12004,13 +12005,16 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     root.display()
                 );
                 for f in &list {
-                    eprintln!("  {}: {}", f.code, f.message);
+                    eprintln!("  {}: {}", f.code, redact(&f.message));
                 }
             }
         }
         Err(e) => {
             failed = true;
-            eprintln!("ryueda: checking the release records staged: {}", e.message);
+            eprintln!(
+                "ryueda: checking the release records staged: {}",
+                redact(&e.message)
+            );
         }
     }
     for root in projects {
@@ -12035,7 +12039,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     let id = w["id"].as_str().unwrap_or_default();
                     eprintln!(
                         "ryueda: note: {id}: {} (a warning; `ryueda merge resolve {id} --repair drop_ours|drop_theirs` drops one side's)",
-                        w["message"].as_str().unwrap_or_default()
+                        redact(w["message"].as_str().unwrap_or_default())
                     );
                 }
                 // Two new library components of one part (#1616): its
@@ -12049,7 +12053,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     eprintln!(
                         "ryueda: note: {}: {}",
                         w["id"].as_str().unwrap_or_default(),
-                        w["message"].as_str().unwrap_or_default()
+                        redact(w["message"].as_str().unwrap_or_default())
                     );
                 }
                 if a.result["clean"] != true {
@@ -12068,7 +12072,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                             c["id"].as_str().unwrap_or_default(),
                             c["kind"].as_str().unwrap_or_default(),
                             c["cause"].as_str().unwrap_or_default(),
-                            c["message"].as_str().unwrap_or_default()
+                            redact(c["message"].as_str().unwrap_or_default())
                         );
                     }
                     if let Some(next) = a.result["next"].as_str() {
@@ -12079,7 +12083,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
             Err(e) if e.code == Code::NotMerging => {}
             Err(e) => {
                 failed = true;
-                eprintln!("ryueda: checking the merge in {at}: {}", e.message);
+                eprintln!("ryueda: checking the merge in {at}: {}", redact(&e.message));
             }
         }
         // The check read the work tree; the commit takes the index.
@@ -12101,7 +12105,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
             }
             Err(e) => {
                 failed = true;
-                eprintln!("ryueda: reading the index in {at}: {}", e.message);
+                eprintln!("ryueda: reading the index in {at}: {}", redact(&e.message));
             }
         }
     }
@@ -12136,7 +12140,7 @@ fn finish(outcome: Result<Value>, warnings: Vec<String>, pretty: bool) -> ExitCo
     let _ = writeln!(
         std::io::stdout().lock(),
         "{}",
-        s.expect("JSON values always serialize")
+        redact(&s.expect("JSON values always serialize"))
     );
     ExitCode::from(code)
 }

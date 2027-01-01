@@ -266,6 +266,7 @@ class Code(str, Enum):
     DEPENDENCY_MISSING = "dependency_missing"
     DEPENDENCY_NOT_FETCHED = "dependency_not_fetched"
     DEPENDENCY_FETCH_FAILED = "dependency_fetch_failed"
+    DEPENDENCY_URL_CREDENTIAL = "dependency_url_credential"
     DEPENDENCY_PROJECT_MISMATCH = "dependency_project_mismatch"
     DEPENDENCY_REWRITTEN = "dependency_rewritten"
     DEPENDENCY_UNLOCKED = "dependency_unlocked"
@@ -1061,6 +1062,7 @@ EXIT: dict[Code, int] = {
     Code.DEPENDENCY_MISSING: 1,
     Code.DEPENDENCY_NOT_FETCHED: 1,
     Code.DEPENDENCY_FETCH_FAILED: 4,
+    Code.DEPENDENCY_URL_CREDENTIAL: 1,
     Code.DEPENDENCY_PROJECT_MISMATCH: 1,
     Code.DEPENDENCY_REWRITTEN: 1,
     Code.DEPENDENCY_UNLOCKED: 1,

@@ -31,9 +31,16 @@ fn depends_on_no_product_and_no_kernel() {
             "ryu-doc",
             "ryu-math",
             "ryu-session",
-            "serde_json"
+            "serde_json",
+            "egui_kittest",
+            "image"
         ]
     );
+    // The last two only behind `testing`, which only tests turn on.
+    for name in ["egui_kittest", "image"] {
+        let line = (MANIFEST.lines()).find(|l| l.starts_with(&format!("{name} = ")));
+        assert!(line.unwrap().contains("optional = true"), "{name}");
+    }
     for section in ["[dependencies]", "[dev-dependencies]"] {
         for name in names(MANIFEST, section) {
             assert!(
