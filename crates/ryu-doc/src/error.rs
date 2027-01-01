@@ -1195,6 +1195,8 @@ pub enum Code {
     PcbRightAngle,
     /// Board lint (ryueda 16.H, a warning): A track entering an SMD pad off its axis where the entry rule allows it.
     PcbOffaxisEntry,
+    /// Board lint (ryueda 16.K, a warning): A via near a surface pad of its own net, where DRC's rules let it be.
+    PcbViaNearPad,
     /// Board lint (ryueda 16.H, a warning): A track under a part, from DRC's `drc_under_part`, priced.
     PcbUnderPart,
     /// Board lint (ryueda 16.H, a warning): A net with more vias than its lint limit per connection.
@@ -1644,6 +1646,9 @@ pub enum Code {
     /// honour one yet (#2214): a warning, as the rule may not apply where
     /// it says.
     RuleScopeUnreliable,
+    /// A scoped rule names a net, pair, part, footprint or room the board
+    /// doesn't have (#2837): a warning, as the rule applies to nothing.
+    RuleScopeEmpty,
     /// An export's check from scratch said otherwise than the check the
     /// session kept (ryueda 27.A): a warning, and a fault of ryueda's to
     /// report. The files are written from the one from scratch.
@@ -1695,6 +1700,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via spanning two layers that the
     /// board's layer pairs don't list (ryueda 16.D).
     DrcLayerPair,
+    /// ryueda DRC finding (an error): a track necked down narrower or for
+    /// longer than its neck rule allows (ryueda 16.K).
+    DrcNeck,
     /// ryueda DRC finding (an error): a track on a copper layer its net's
     /// routing layers don't allow (ryueda 16.F).
     RouteLayer,
@@ -1704,6 +1712,9 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a net holding more vias than its
     /// rule's `vias_max` (ryueda 16.F).
     RouteViaCount,
+    /// ryueda DRC finding (a warning): the nets of a match group or class
+    /// held to one via count hold different numbers (ryueda 16.K).
+    RouteViaMatch,
     /// ryueda DRC finding (a warning): a track turning in a way its
     /// corners rule doesn't allow (ryueda 16.F).
     RouteCorner,
@@ -1732,6 +1743,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): two nets' copper nearer over an outer layer's
     /// surface, round the board's cut-outs, than their creepage_nm (ryueda 16.F).
     DrcCreepage,
+    /// ryueda DRC finding (an error): two nets' copper on two layers nearer
+    /// through the board than their layer_clearance_nm (ryueda 16.K, #2383).
+    DrcLayerClearance,
     /// ryueda DRC finding (an error): a test point breaking its testpoint
     /// style: its size, side, grid, distance to the edge or another part,
     /// sitting under a part, or two too close (ryueda 16.G).
@@ -2863,6 +2877,7 @@ impl Code {
         Code::PcbJog,
         Code::PcbRightAngle,
         Code::PcbOffaxisEntry,
+        Code::PcbViaNearPad,
         Code::PcbUnderPart,
         Code::PcbViasPerNet,
         Code::PcbSplitCrossing,
@@ -3022,6 +3037,7 @@ impl Code {
         Code::StackupRole,
         Code::StackupPlaneEmpty,
         Code::RuleScopeUnreliable,
+        Code::RuleScopeEmpty,
         Code::KeptCheckDiffered,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
@@ -3039,9 +3055,11 @@ impl Code {
         Code::CopperAcuteAngle,
         Code::CopperSliver,
         Code::DrcLayerPair,
+        Code::DrcNeck,
         Code::RouteLayer,
         Code::DrcViaStyle,
         Code::RouteViaCount,
+        Code::RouteViaMatch,
         Code::RouteCorner,
         Code::RouteTopology,
         Code::RouteStub,
@@ -3051,6 +3069,7 @@ impl Code {
         Code::DrcDelay,
         Code::DrcPairPhase,
         Code::DrcCreepage,
+        Code::DrcLayerClearance,
         Code::TestpointStyle,
         Code::TestpointMissing,
         Code::TestpointExtra,
@@ -3880,9 +3899,11 @@ mod tests {
             (Code::CopperAcuteAngle, "copper_acute_angle"),
             (Code::CopperSliver, "copper_sliver"),
             (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::DrcNeck, "drc_neck"),
             (Code::RouteLayer, "route_layer"),
             (Code::DrcViaStyle, "drc_via_style"),
             (Code::RouteViaCount, "route_via_count"),
+            (Code::RouteViaMatch, "route_via_match"),
             (Code::RouteCorner, "route_corner"),
             (Code::RouteTopology, "route_topology"),
             (Code::RouteStub, "route_stub"),
@@ -3892,6 +3913,7 @@ mod tests {
             (Code::DrcDelay, "drc_delay"),
             (Code::DrcPairPhase, "drc_pair_phase"),
             (Code::DrcCreepage, "drc_creepage"),
+            (Code::DrcLayerClearance, "drc_layer_clearance"),
             (Code::TestpointStyle, "testpoint_style"),
             (Code::TestpointMissing, "testpoint_missing"),
             (Code::TestpointExtra, "testpoint_extra"),
@@ -3986,6 +4008,7 @@ mod tests {
             (Code::StackupRole, "stackup_role"),
             (Code::StackupPlaneEmpty, "stackup_plane_empty"),
             (Code::RuleScopeUnreliable, "rule_scope_unreliable"),
+            (Code::RuleScopeEmpty, "rule_scope_empty"),
             (Code::KeptCheckDiffered, "kept_check_differed"),
         ] {
             assert_eq!(json!(c), json!(s));
@@ -4356,6 +4379,7 @@ mod tests {
             (Code::PcbJog, "pcb_jog"),
             (Code::PcbRightAngle, "pcb_right_angle"),
             (Code::PcbOffaxisEntry, "pcb_offaxis_entry"),
+            (Code::PcbViaNearPad, "pcb_via_near_pad"),
             (Code::PcbUnderPart, "pcb_under_part"),
             (Code::PcbViasPerNet, "pcb_vias_per_net"),
             (Code::PcbSplitCrossing, "pcb_split_crossing"),

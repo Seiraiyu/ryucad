@@ -97,7 +97,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         wall: (&K, &Body),
     ) -> Option<(Distance, Nm)> {
         let uncut = (self.is_resolved(piece.0))
-            .then(|| self.uncut(layer, self.bodies.body(piece.0)?, wall.1, Some(wall.0)))
+            .then(|| self.uncut([layer; 2], self.bodies.body(piece.0)?, wall.1, Some(wall.0)))
             .flatten();
         self.settled_at_wall(layer, piece, wall, uncut.as_ref(), measure::MAX_REACH)
             .map(|(d, least, _)| (d, least))
@@ -119,7 +119,8 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 && (self.bodies.body(key)).is_some_and(|b| measure::contains(b, p) == Verdict::Yes)
         };
         if self.is_resolved(key) && d.bound > 0 && d.nm <= d.bound && reaches(d.b) {
-            (d.nm, d.exact, d.bound, verdict) = (0, true, 0, Verdict::Yes);
+            (d.nm, d.pm, d.exact, d.bound) = (0, 0, true, 0);
+            verdict = Verdict::Yes;
         }
         Some((d, least, verdict))
     }
@@ -142,7 +143,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 for near in self.bodies.near_body(layer, &wall, below) {
                     let made;
                     let uncut = (self.is_resolved(&near.key))
-                        .then(|| self.uncut(layer, self.bodies.body(&near.key)?, &wall, Some(hk)))
+                        .then(|| {
+                            self.uncut([layer; 2], self.bodies.body(&near.key)?, &wall, Some(hk))
+                        })
                         .flatten();
                     let pieces: Vec<(u32, &Body)> = if self.is_resolved(&near.key) {
                         made = self.piece_bodies(&near.key);

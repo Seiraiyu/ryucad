@@ -146,7 +146,7 @@ pub fn answer_live(
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
     let writes = mutates && refused.is_none();
     let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
-    let mut first = rerun::Check::new(&method, writes && !logs_itself);
+    let mut first = rerun::check(&method, writes && !logs_itself);
     let mut tries = 1;
     let (result, files_before, found) = loop {
         if !writes {
@@ -162,13 +162,13 @@ pub fn answer_live(
         rerun::expect(session);
         let ask = (req.clone(), session.prefetched_mut().clone());
         let result = answer_once(session, live.as_deref_mut(), me, req);
-        let Some(met) = rerun::changed(session, &mut first, &files_before, &result) else {
+        let Some(met) = rerun::changed(session, &mut first, &method, &files_before, &result) else {
             let found = activity::take_found(session.root());
             break (result, Some(files_before), found);
         };
         // Somebody saved a file since it was read: theirs is kept, what
         // this try wrote is taken back, and the request runs again on top.
-        let external = rerun::take_back(session, &files_before)?;
+        let external = rerun::take_back(session, &files_before, met.is_some())?;
         if !external.is_empty() {
             changed = true;
             if let Some(l) = live.as_deref_mut() {
@@ -184,6 +184,11 @@ pub fn answer_live(
                 );
             }
             tries += 1;
+            // It has written nothing now, so a cancel stops it.
+            session.job().starts_again();
+            if let Err(e) = session.job().check() {
+                break (Err(e), None, Default::default());
+            }
         }
         req = ask.0;
         *session.prefetched_mut() = ask.1;
@@ -793,6 +798,11 @@ fn answer_once(
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))
         }),
+        Request::AppearanceGet {
+            part,
+            participant,
+            rev,
+        } => view::appearance_get(session, live, part, participant, rev),
         req => dispatch(session, live, me, req).map(Answer::json),
     }
 }
@@ -830,7 +840,7 @@ fn noted_and_measured(
     result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
-        // A raw answer (rebuild's) is judged as its text reads.
+        // A raw answer (rebuild's, appearance's) is judged as its text reads.
         #[cfg(debug_assertions)]
         {
             let text = match &a.raw {

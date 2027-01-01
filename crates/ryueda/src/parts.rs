@@ -795,6 +795,9 @@ fn default_sources(p: &Project) -> Vec<String> {
 
 /// UTC seconds now; `RYUEDA_NOW` sets it, for tests.
 pub fn now() -> u64 {
+    if let Some(n) = crate::rerun::now() {
+        return n;
+    }
     if let Some(n) = std::env::var("RYUEDA_NOW")
         .ok()
         .and_then(|v| v.parse().ok())

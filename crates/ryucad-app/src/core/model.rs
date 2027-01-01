@@ -14,6 +14,7 @@ use ryucad::mesh::{Quality, WireBody};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// A feature as the last rebuild left it.
@@ -1094,6 +1095,16 @@ pub struct Model {
     pub flat: Option<(BodyKey, Arc<WireBody>)>,
     /// Bumped whenever anything here changes, so views know to redraw.
     pub generation: u64,
+    /// How many of its bumps were meshes the tree's rows say nothing of
+    /// ([`Model::tree_rev`]).
+    quiet: u64,
+    /// The latest bumps in a row that were only bodies' meshes coming
+    /// ([`Model::take_mesh`]), oldest first: each generation, and the keys
+    /// that show the body ([`Model::arrived`]).
+    arrivals: Vec<(u64, Vec<BodyKey>)>,
+    /// The latest generation [`Model::arrived`] was asked from: what came
+    /// by then has been taken, and goes when the next mesh comes.
+    taken: AtomicU64,
     /// Bumped whenever only where occurrences sit changed (an explode, a
     /// playing motion): the picker follows it, the tree doesn't (#1515).
     pub poses: u64,
@@ -1635,11 +1646,48 @@ impl Model {
             .get(&body.hash)
             .map(|k| k.iter().cloned().collect())
             .unwrap_or_default();
-        for key in showing {
-            self.meshes.insert(key, Arc::clone(&body));
+        let faults = |b: &WireBody| b.mesh.as_ref().map_or(0, |m| m.faults.len());
+        let mut quiet = true;
+        for key in &showing {
+            let was = self.meshes.insert(key.clone(), Arc::clone(&body));
+            quiet &= was.map_or(0, |b| faults(&b)) == faults(&body);
         }
+        if self.arrivals.last().is_some_and(|a| a.0 != self.generation) {
+            self.arrivals.clear();
+        }
+        let taken = *self.taken.get_mut();
+        let gone = self.arrivals.partition_point(|a| a.0 <= taken);
+        self.arrivals.drain(..gone);
         self.generation += 1;
+        self.quiet += u64::from(quiet);
+        self.arrivals.push((self.generation, showing));
         true
+    }
+
+    /// The bodies whose meshes came since `generation`, when nothing else
+    /// moved it: what a picker made then takes
+    /// ([`crate::core::pick::Picker::take_arrived`]). `None` when
+    /// something else did, or nothing came, or what came first was let go:
+    /// what comes by a generation goes once it is asked from that one or a
+    /// later one, so that not every key that ever came is kept.
+    pub fn arrived(&self, generation: u64) -> Option<impl Iterator<Item = &BodyKey>> {
+        self.taken.fetch_max(generation, Ordering::Relaxed);
+        let n = usize::try_from(self.generation.checked_sub(generation)?).ok()?;
+        let since = self.arrivals.get(self.arrivals.len().checked_sub(n)?..)?;
+        // Generations only rise, so these two being in place the rest are.
+        if since.first()?.0 != generation + 1 || since.last()?.0 != self.generation {
+            return None;
+        }
+        Some(since.iter().flat_map(|(_, keys)| keys))
+    }
+
+    /// Moves whenever something the tree's rows are built from may have
+    /// changed: the generation, less the meshes that came. Of a mesh the
+    /// rows say only how many faces it left out, so one that leaves out as
+    /// many as what it replaces (none, for the first) isn't counted, and
+    /// the rows aren't built again for every batch that comes (#2474).
+    pub fn tree_rev(&self) -> u64 {
+        self.generation - self.quiet
     }
 
     /// The solids whose meshes left faces out, which draw as holes, and
@@ -2274,6 +2322,16 @@ impl Model {
     /// Shift+Tab may show again.
     pub fn hidden_drawn(&self) -> impl Iterator<Item = (&BodyKey, &Arc<WireBody>, Pose)> {
         self.shown_meshes(true)
+    }
+
+    /// Those of [`Model::drawn`] whose keys are `keys`, in their order.
+    pub fn drawn_of<'a>(
+        &'a self,
+        keys: impl Iterator<Item = &'a BodyKey>,
+    ) -> impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)> {
+        let shown = self.shown();
+        keys.filter(move |k| shown.contains(&k.0.as_str()) && !self.is_hidden(k))
+            .filter_map(|k| Some((k, self.indexed(self.mesh_of(k)?), self.pose(k))))
     }
 
     fn shown_meshes(&self, hidden: bool) -> impl Iterator<Item = (&BodyKey, &Arc<WireBody>, Pose)> {
@@ -3331,8 +3389,22 @@ mod tests {
         };
         // Asked for once, for all three keys showing body 1.
         assert_eq!(m.ask(want).len(), 1);
+        let (rev, generation) = (m.tree_rev(), m.generation);
         assert!(m.take_mesh("frame", wire.clone()));
         let key = |p: &str, s: &str| (p.to_owned(), s.to_owned());
+        // A first mesh, whole, changes no row of the tree (#2474); it is
+        // what came since.
+        assert_eq!((m.tree_rev(), m.generation), (rev, generation + 1));
+        let came: Vec<_> = m.arrived(generation).unwrap().collect();
+        let shows = [
+            key("bolt", "s"),
+            key("frame", "b1/s"),
+            key("frame", "b2/s"),
+            key("p", "s"),
+        ];
+        assert_eq!(came, shows.iter().collect::<Vec<_>>());
+        assert!(m.arrived(generation + 1).is_none(), "nothing since");
+        assert!(m.arrived(generation - 1).is_none(), "more than meshes");
         let shared = &m.meshes[&key("frame", "b2/s")];
         assert!(Arc::ptr_eq(shared, &m.meshes[&key("frame", "b1/s")]));
         assert!(Arc::ptr_eq(shared, &m.meshes[&key("p", "s")]));
@@ -3349,8 +3421,11 @@ mod tests {
         holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
         assert!(m.take_mesh("frame", holed.clone()));
         assert_eq!(m.missing_faces(), [(&key("bolt", "s"), 2)]);
+        // The tree's rows say what was left out, and that it came back.
+        assert_eq!(m.tree_rev(), rev + 1);
         assert!(m.take_mesh("frame", wire.clone()));
         assert!(m.missing_faces().is_empty());
+        assert_eq!(m.tree_rev(), rev + 2);
         // So does dropping every mesh.
         assert!(m.take_mesh("frame", holed.clone()));
         m.clear_meshes();
@@ -3386,6 +3461,36 @@ mod tests {
         assert_eq!(m.missing_faces(), [(&key("frame", "b1/s"), 2)]);
         m.remove_part("frame");
         assert!(m.missing_faces().is_empty());
+    }
+
+    #[test]
+    fn what_came_and_was_taken_is_let_go() {
+        // #2474: the keys of the meshes a picker took aren't kept for the
+        // rest of the session.
+        let mut m = Model::default();
+        m.apply_part(&report(&[("s", Some("1"))]));
+        let body = || WireBody {
+            feature: "s".into(),
+            hash: "1".into(),
+            mesh: Err("none".into()),
+        };
+        let mut seen = m.generation;
+        for batch in 1..=4 {
+            for _ in 0..batch {
+                assert!(m.take_mesh("p", body()));
+            }
+            // All that came since, and no more than one batch before it.
+            assert_eq!(m.arrived(seen).unwrap().count(), batch);
+            assert!(m.arrivals.len() < 2 * batch, "{}", m.arrivals.len());
+            // Asked again from before, it is still there.
+            assert_eq!(m.arrived(seen).unwrap().count(), batch);
+            seen = m.generation;
+            assert!(m.arrived(seen).is_none(), "nothing since");
+        }
+        // What was let go isn't said to have come: a new picker is made.
+        assert!(m.take_mesh("p", body()));
+        assert_eq!(m.arrivals.len(), 1);
+        assert!(m.arrived(seen - 1).is_none());
     }
 
     #[test]

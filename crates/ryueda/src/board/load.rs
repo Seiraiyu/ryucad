@@ -945,19 +945,43 @@ fn placement_faults(p: &Placement) -> Vec<Fault> {
 }
 
 impl BoardFiles {
+    /// Why each of the board's files that can't be read can't be (#2746).
+    /// What such a file holds is missing from the board's shapes, or its
+    /// rules from DRC, so DRC reports each and nothing is made from it.
+    pub fn unreadable(&self) -> Vec<&Error> {
+        let mut out: Vec<&Error> = Vec::new();
+        out.extend(self.board.item.as_ref().err());
+        out.extend(self.rules.iter().filter_map(|x| x.item.as_ref().err()));
+        out.extend(self.lint.iter().filter_map(|x| x.item.as_ref().err()));
+        macro_rules! each {
+            ($($of:ident)*) => {
+                $(out.extend(self.$of.values().filter_map(|x| x.item.as_ref().err()));)*
+            };
+        }
+        each!(placements tracks vias holes keepouts rooms drawings pours channels documents);
+        out
+    }
+
     /// Whether a drawing of it holds a text's own outline, which
-    /// `outlined_texts` says (#2331).
-    pub fn outlined(&self) -> bool {
-        (self.drawings.values())
-            .filter_map(|d| d.item.as_ref().ok())
-            .any(|g| g.shape.has_outline())
+    /// `outlined_texts` says (#2331); `None` while none that can be read
+    /// does and one can't be (#2814).
+    pub fn outlined(&self) -> Option<bool> {
+        let mut unread = false;
+        for d in self.drawings.values() {
+            match &d.item {
+                Ok(g) if g.shape.has_outline() => return Some(true),
+                Ok(_) => {}
+                Err(_) => unread = true,
+            }
+        }
+        (!unread).then_some(false)
     }
 
     /// `board.json`'s mark of an outlined text, where a merge left it
     /// behind the drawings.
     fn mark_fault(&self) -> Option<Fault> {
         let file = self.board.item.as_ref().ok()?;
-        let outlined = self.outlined();
+        let outlined = self.outlined()?;
         if file.outlined_texts == outlined {
             return None;
         }

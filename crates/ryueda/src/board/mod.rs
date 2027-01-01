@@ -71,6 +71,7 @@ pub mod routeworld;
 pub mod rulecmd;
 pub mod rules;
 pub mod scene;
+pub mod scopes;
 pub mod select;
 pub mod shapes;
 pub(crate) mod silkguard;
@@ -88,6 +89,7 @@ pub mod topology;
 pub mod tunecmd;
 pub mod under;
 pub mod unroute;
+pub mod zclear;
 pub mod zcmd;
 
 pub use file::{

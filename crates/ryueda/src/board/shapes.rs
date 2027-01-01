@@ -1257,6 +1257,10 @@ fn one(
                 });
                 s.part = o.refdes.as_deref();
                 s.footprint = o.footprint_ref.as_deref();
+                if let Some(f) = r.parts.get(&o.reference) {
+                    s.category = f.category.as_deref();
+                    s.part_classes = Some(&f.classes);
+                }
                 in_rooms(&mut s, rooms.as_ref());
                 s
             });
@@ -1573,7 +1577,7 @@ pub(crate) fn part(
 }
 
 /// A shape moved by `d`: exact, as a placement adds its offset last.
-fn moved_shape(s: &Shape, d: Point) -> Shape {
+pub(crate) fn moved_shape(s: &Shape, d: Point) -> Shape {
     s.placed(&Place::at(d), Polarity::Positive)
 }
 
@@ -1620,8 +1624,18 @@ impl DesignatorInfo {
     }
 }
 
-/// [`part`] and its designator as drawn, if it shows one on silk (ryueda
-/// 26.B, #1813: the legaliser judges a candidate's own designator).
+/// [`part`] as drawn, its designator with it.
+pub(crate) struct PartDrawn {
+    pub pads: Vec<PadInfo>,
+    pub courtyard: Option<CourtyardInfo>,
+    /// Its designator, if it shows one on silk (ryueda 26.B, #1813: the
+    /// legaliser judges a candidate's own designator).
+    pub designator: Option<DesignatorInfo>,
+    /// The rest of its silk on the designator's layer (#2753).
+    pub silk: Vec<Shape>,
+}
+
+/// [`part`] and its designator as drawn, with the silk it is held to.
 pub(crate) fn part_drawn(
     board: &str,
     o: &Occ,
@@ -1630,13 +1644,20 @@ pub(crate) fn part_drawn(
     preset: &preset::Preset,
     n: usize,
     fields: &super::file::PartFields,
-) -> (Vec<PadInfo>, Option<CourtyardInfo>, Option<DesignatorInfo>) {
+) -> PartDrawn {
     let one = one(board, o, f, place, preset, n, fields, None);
-    (
-        one.pads,
-        one.courtyards.into_iter().next(),
-        one.designators.into_iter().next(),
-    )
+    let designator = one.designators.into_iter().next();
+    let silk = designator.iter().flat_map(|d| {
+        (one.layers.iter())
+            .filter(|(layer, _, s)| *layer == d.layer && **s != d.shape)
+            .map(|(.., s)| Shape::clone(s))
+    });
+    PartDrawn {
+        silk: silk.collect(),
+        pads: one.pads,
+        courtyard: one.courtyards.into_iter().next(),
+        designator,
+    }
 }
 
 /// A footprint alone (ryueda 7.F), as a two-layer board draws it placed
@@ -1835,6 +1856,11 @@ fn placement_hash(
             })
             .collect()
     });
+    // And what they ask of the part (#2664).
+    let part = open.map(|r| {
+        let f = r.parts.get(&o.reference);
+        format!("{:?}", f.map(|f| (&f.category, &f.classes)))
+    });
     hash_of(&[
         b"placement",
         base,
@@ -1848,6 +1874,7 @@ fn placement_hash(
         .as_bytes(),
         o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
         nets.as_bytes(),
+        part.unwrap_or_default().as_bytes(),
     ])
 }
 
@@ -1869,13 +1896,11 @@ fn openings_json(b: &BoardFiles) -> String {
         String::new()
     };
     let pick = |s: &super::rules::RuleSet| {
-        let styles: Option<Vec<_>> = s
-            .via_styles
-            .as_ref()
-            .map(|v| v.iter().filter(|x| x.mask.is_some()).collect());
-        serde_json::json!([s.mask, s.paste, s.via_mask, styles])
+        // Every style, as a scope may ask which a via is of (#2664).
+        serde_json::json!([s.mask, s.paste, s.via_mask, s.via_styles])
     };
     serde_json::json!({
+        "part_classes": f.part_classes,
         "defaults": pick(&f.defaults),
         "classes": f
             .classes
@@ -1926,14 +1951,19 @@ fn in_rooms<'a>(s: &mut crate::query::Subject<'a>, rooms: Option<&'a super::room
 /// when its rules file says anything of openings, so other boards build
 /// exactly as before.
 fn opening_rules(
+    p: &Project,
     b: &BoardFiles,
+    design: &crate::id::Id,
     preset: &std::sync::Arc<preset::Preset>,
     netlist: &crate::netlist::Netlist,
+    occs: &[Occ],
 ) -> Option<Openings> {
     let f = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     f.filter(|f| super::rules::has_openings(f))
         .map(|f| Openings {
-            rules: super::rules::Rules::new(preset.clone(), Some(f), netlist),
+            // Its parts' categories and classes too (#2664).
+            rules: super::rules::Rules::new(preset.clone(), Some(f), netlist)
+                .with_parts(occs, &super::rules::part_categories(p, design, netlist)),
             rooms: super::rules::openings_ask_rooms(f)
                 .then(|| super::room::Areas::of(rooms_of(b).into_values().collect())),
         })
@@ -2053,8 +2083,14 @@ fn file_entry(
             let shape = disc(at, via.diameter_nm);
             let rooms = open.and_then(|r| r.rooms(&shape, super::room::via_sides(from, to, n)));
             let mask = open.map_or(super::rules::ViaMask::Tented, |r| {
+                // Its layers and styles too (#2664).
+                let span = super::rules::positions(n);
+                let size = (via.drill_nm, via.diameter_nm);
+                let styles = super::facts::via_styles(&r.file, size, (from, to), n);
                 let mut s = r.subject_net(Some(&via.net));
                 s.kind = Some(crate::query::Kind::Via);
+                s.layers = span.get(from..=to);
+                s.via_styles = Some(&styles);
                 in_rooms(&mut s, rooms.as_ref());
                 r.via_styles_of(&s)
                     .and_then(|(styles, _)| {
@@ -2310,7 +2346,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     }
     let _st = crate::profile::stage("pieces.all");
     let (nl, occs) = occ::occurrences(p, &file.design)?;
-    let open = opening_rules(b, &preset, &nl);
+    let open = opening_rules(p, b, &file.design, &preset, &nl, &occs);
     let net_names = std::sync::Arc::new(crate::netref::Index::of(&nl).names());
     let mut key = String::new();
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
@@ -2445,8 +2481,9 @@ fn carried(
             open = Some(match file_rules.filter(|f| super::rules::has_openings(f)) {
                 Some(_) => {
                     let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
-                    let (netlist, _) = occ::occurrences(p, design)?;
-                    opening_rules(b, &std::sync::Arc::new(preset.clone()), &netlist)
+                    let (netlist, occs) = occ::occurrences(p, design)?;
+                    let preset = std::sync::Arc::new(preset.clone());
+                    opening_rules(p, b, design, &preset, &netlist, &occs)
                 }
                 None => None,
             });
@@ -5152,14 +5189,20 @@ pub(crate) mod tests {
                 mirror,
                 scale: None,
             };
-            let (pads0, court0, des0) =
-                part_drawn("b", o, f, place(Point::ORIGIN), preset::DEFAULT, 2, &fields);
-            let (pads, court, des) = part_drawn("b", o, f, place(d), preset::DEFAULT, 2, &fields);
-            assert!(!pads.is_empty() && des.is_some(), "rot {rot}");
-            let moved: Vec<PadInfo> = pads0.iter().map(|x| x.moved(d)).collect();
-            assert_eq!(moved, pads, "pads, rot {rot} mirror {mirror}");
-            assert_eq!(court0.map(|c| c.moved(d)), court, "courtyard, rot {rot}");
-            assert_eq!(des0.map(|x| x.moved(d)), des, "designator, rot {rot}");
+            let was = part_drawn("b", o, f, place(Point::ORIGIN), preset::DEFAULT, 2, &fields);
+            let now = part_drawn("b", o, f, place(d), preset::DEFAULT, 2, &fields);
+            assert!(
+                !now.pads.is_empty() && now.designator.is_some(),
+                "rot {rot}"
+            );
+            let moved: Vec<PadInfo> = was.pads.iter().map(|x| x.moved(d)).collect();
+            assert_eq!(moved, now.pads, "pads, rot {rot} mirror {mirror}");
+            let court = was.courtyard.map(|c| c.moved(d));
+            assert_eq!(court, now.courtyard, "courtyard, rot {rot}");
+            let designator = was.designator.map(|x| x.moved(d));
+            assert_eq!(designator, now.designator, "designator, rot {rot}");
+            let silk: Vec<Shape> = was.silk.iter().map(|x| moved_shape(x, d)).collect();
+            assert_eq!(silk, now.silk, "silk, rot {rot}");
         }
     }
 
@@ -5406,6 +5449,35 @@ pub(crate) mod tests {
         assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Tented);
     }
 
+    /// #2664: a via's mask follows a rule scoped by its style or a layer.
+    #[test]
+    fn a_vias_mask_follows_a_rule_by_its_style_or_layer() {
+        use serde_json::json;
+        let (_d0, p0, id) = placed();
+        let net = a_net(&p0);
+        let via = json!({"at": [30_000_000, 30_000_000], "diameter_nm": 600_000,
+            "drill_nm": 300_000, "format": 1, "kind": "ryueda.via", "net": net});
+        let mask = |scope: serde_json::Value| {
+            let rules = json!({"format": 3, "kind": "ryueda.board-rules",
+                "defaults": {"via_styles": [
+                    {"id": "small", "diameter_nm": 600_000, "drill_nm": 300_000},
+                    {"id": "big", "diameter_nm": 900_000, "drill_nm": 300_000}]},
+                "scoped": {"open": {"priority": 1, "scope": scope,
+                    "set": {"via_mask": "untented"}}}});
+            let (_d, p, _) = placed_with(&[
+                ("boards/b/vias/v1.json".into(), via.to_string()),
+                ("boards/b/rules.json".into(), rules.to_string()),
+            ]);
+            build(&p, &p.boards[&id]).unwrap().vias[0].mask
+        };
+        use crate::board::rules::ViaMask::{Tented, Untented};
+        assert_eq!(mask(json!({"via_style": "small"})), Untented);
+        assert_eq!(mask(json!({"via_style": "big"})), Tented);
+        assert_eq!(mask(json!({"layer": ["bottom"]})), Untented);
+        // Which via is the rule's is asked, not guessed: `not` holds too.
+        assert_eq!(mask(json!({"not": {"via_style": "big"}})), Untented);
+    }
+
     #[test]
     fn an_untented_via_opens_the_mask_on_both_sides_and_others_dont() {
         let (_d0, p0, _) = placed();
@@ -5499,6 +5571,50 @@ pub(crate) mod tests {
         // Rules that say nothing of openings leave it the preset's.
         let other = r#""defaults":{"clearance_nm":150000}"#;
         assert_eq!(with(false, other), with(false, ""));
+    }
+
+    /// #2664: a rule scoped by a part class or a category opens what one
+    /// naming the part does; only the part's own name did.
+    #[test]
+    fn openings_follow_a_rule_scoped_by_what_its_part_is() {
+        let (_d0, p0, id) = placed();
+        let b0 = &p0.boards[&id];
+        let design = &b0.board.item.as_ref().unwrap().design;
+        let (nl, occs) = occ::occurrences(&p0, design).unwrap();
+        let categories = crate::board::rules::part_categories(&p0, design, &nl);
+        let o = (occs.iter())
+            .find(|o| categories.contains_key(&o.reference))
+            .expect("a part of a library component");
+        let part = o.refdes.clone().unwrap();
+        let category = &categories[&o.reference];
+        // Every pad the rule opens, by the scope given.
+        let opened = |scope: serde_json::Value, class: serde_json::Value| -> Vec<String> {
+            let rules = serde_json::json!({"format": 3, "kind": "ryueda.board-rules",
+                "part_classes": {"c": class},
+                "scoped": {"grow": {"priority": 2, "scope": scope,
+                    "set": {"mask": {"expansion_nm": 50_000}, "paste": {"margin_nm": -20_000}}}}});
+            let (_d, p, _) = placed_with(&[("boards/b/rules.json".into(), rules.to_string())]);
+            let s = build(&p, &p.boards[&id]).unwrap();
+            let by = |c: &Option<super::super::opening::Change>| {
+                c.as_ref().is_some_and(|c| c.source == "rule:grow")
+            };
+            (s.pads.iter())
+                .filter(|x| x.openings.mask.iter().chain(&x.openings.paste).any(by))
+                .map(|x| x.reference.clone())
+                .collect()
+        };
+        use serde_json::json;
+        let one = json!({"part": part});
+        let want = opened(one.clone(), one.clone());
+        assert!(!want.is_empty());
+        assert_eq!(opened(json!({"part_class": "c"}), one.clone()), want);
+        let of = json!({"category": category});
+        let all = opened(of.clone(), one.clone());
+        assert!(want.iter().all(|x| all.contains(x)), "{category}: {all:?}");
+        // A class by category, and one whose members are others.
+        assert_eq!(opened(json!({"part_class": "c"}), of), all);
+        let others = opened(json!({"part_class": "c"}), json!({"not": one}));
+        assert!(want.iter().all(|x| !others.contains(x)), "{others:?}");
     }
 
     /// ryueda 16.B: a scoped mask rule grows one part's openings,

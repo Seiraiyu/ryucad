@@ -19,7 +19,7 @@ merge.breakout.clashes.files ab7f619fc4760de5db1bd7666e9c33f1
 merge.breakout.layout c1d7f6e9b845d2bf80694701a5116e80
 merge.breakout.status a10fdecc61b0d8287c5f8e4f3f75a081
 parts.digikey.records 22ee956abb9ece594e25dd55164199c9
-parts.erc 2ff58524a6d1db3950b280aa911f6dcb
+parts.erc ef5c424aa025153936840c3e8d56e302
 parts.jlc.search 89035579682f3f880b534a9c10a8223e
 parts.jlc.show 276be3419d839140017e4d8d0b58a28c
 parts.jlc.sources f6a212ff41eea197c73e4909773920c3

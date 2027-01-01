@@ -1,4 +1,5 @@
-"""Checks fixture.py turns a round's call log into the committed fixture.
+"""Checks fixture.py turns a round's call log into the committed fixture, and
+outside-check.py finds each fault in shapes made by hand.
 
 Run: python3 -I scripts/board-round/test-fixture.py
 """
@@ -6,14 +7,21 @@ Run: python3 -I scripts/board-round/test-fixture.py
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import unittest
 
-path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixture.py")
-loader = importlib.machinery.SourceFileLoader("board_fixture", path)
-spec = importlib.util.spec_from_loader("board_fixture", loader)
-fx = importlib.util.module_from_spec(spec)
-loader.exec_module(fx)
+
+def load(name, file):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), file)
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+fx = load("board_fixture", "fixture.py")
+oc = load("outside_check", "outside-check.py")
 
 
 def call(args, exit=0, result=None):
@@ -565,6 +573,75 @@ class Stage17(unittest.TestCase):
         self.assertNotIn("pub const BOARD", text)
         self.assertIn("agent round `rp2040-searched-1`", text)
         self.assertIn("tag_connect_placed", text)
+
+
+def rect(x0, y0, x1, y1):
+    return [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]]
+
+
+def track(a, b, w):
+    """A track's outline from `a` to `b`: two sides and two round ends."""
+    d = math.atan2(b[1] - a[1], b[0] - a[0])
+    arc = lambda c, start: [[c[0] + w / 2 * math.cos(start + math.pi * i / 16),
+                             c[1] + w / 2 * math.sin(start + math.pi * i / 16)]
+                            for i in range(17)]
+    return [arc(b, d - math.pi / 2) + arc(a, d + math.pi / 2)]
+
+
+class Outside(unittest.TestCase):
+    """Two pads 4 mm apart, a third between them of a part of its own."""
+
+    def said(self, *owners):
+        pads = [("R1/1", "a", 0), ("R1/2", "b", 4_000_000)]
+        scene = {"copper": ["copper.top", "copper.in1", "copper.bottom"], "owners": [
+            {"kind": "pad", "net": net, "ref": "b:" + name, "layers": {
+                "copper.top": [rect(x - 500_000, -500_000, x + 500_000, 500_000)]}}
+            for name, net, x in pads]}
+        for kind, name, net, layer, poly in owners:
+            scene["owners"].append({"kind": kind, "net": net, "ref": "b:" + name,
+                                    "layers": {layer: [poly]}})
+        return [" ".join(s) for s in oc.Board(scene).check()]
+
+    def test_a_via_by_a_pad_of_its_net(self):
+        via = lambda x, net="a": ("via", "v", net, "copper.top",
+                                  rect(x, -100_000, x + 200_000, 100_000))
+        self.assertEqual(self.said(via(600_000)), ["via-pad v R1/1"])
+        self.assertEqual(self.said(via(400_000)), ["via-pad v R1/1"])
+        self.assertEqual(self.said(via(760_000)), [])
+        # At the limit, as the scene draws a round: a corner 122 nm outside.
+        self.assertEqual(self.said(via(749_878)), [])
+        self.assertEqual(self.said(via(748_000)), ["via-pad v R1/1"])
+        self.assertEqual(self.said(via(600_000, "c")), [])
+
+    def test_a_tracks_ends(self):
+        t = lambda a, b: ("track", "t", "a", "copper.top", track(a, b, 200_000))
+        self.assertEqual(self.said(t((0, 0), (0, 2_000_000))), ["open-end t"])
+        self.assertEqual(self.said(t((0, 0), (0, 2_000_000)),
+                                   ("via", "v", "a", "copper.top",
+                                    rect(-300_000, 1_800_000, 300_000, 2_300_000))), [])
+        # Slantwise at the corner, and through a side.
+        end = ("via", "v", "a", "copper.top", rect(-3_300_000, -3_300_000, -1_700_000, -700_000))
+        self.assertEqual(self.said(t((0, 0), (-2_000_000, -2_000_000)), end),
+                         ["corner-entry t R1/1"])
+        self.assertEqual(self.said(t((-200_000, 200_000), (-2_000_000, -1_600_000)), end), [])
+
+    def test_a_track_between_pins(self):
+        joined = [("via", n, "c", "copper.top", rect(1_800_000, y, 2_200_000, y + 400_000))
+                  for n, y in (("v1", -2_200_000), ("v2", 1_800_000))]
+        t = ("track", "t", "c", "copper.top", track((2_000_000, -2e6), (2_000_000, 2e6), 2e5))
+        self.assertEqual(self.said(t, *joined), ["between-pins t R1"])
+
+    def test_a_track_over_a_split(self):
+        ends = [("via", n, "c", "copper.top", rect(x, 2_800_000, x + 400_000, 3_200_000))
+                for n, x in (("v1", -200_000), ("v2", 3_800_000))]
+        t = ("track", "t", "c", "copper.top", track((0, 3e6), (4e6, 3e6), 2e5))
+        half = lambda name, net, x: ("pour", name, net, "copper.in1",
+                                     rect(x, 0, x + 2_900_000, 5_000_000))
+        self.assertEqual(self.said(t, *ends, half("p", "x", -1_000_000), half("q", "x", 2_000_000)),
+                         [])
+        self.assertEqual(self.said(t, *ends, half("p", "x", -1_000_000), half("q", "y", 2_000_000)),
+                         ["over-split t"])
+
 
 if __name__ == "__main__":
     unittest.main()
