@@ -6492,7 +6492,8 @@ fn ref_hash(s: &str) -> u64 {
 impl BoardCheck {
     /// Its findings, listed and past the cap (#1358): `out`, then each
     /// finding of a truncated code that `out` leaves out, from `raw`, made
-    /// as `out`'s are (folded, severities, waivers). What a write's delta
+    /// as `out`'s are (folded, severities, board lint's mandatory errors,
+    /// waivers). What a write's delta
     /// is judged against, so a finding the cap cut before and lists now
     /// isn't one the write added (v0.13.0-pre.3: deleting limesdr-usb's
     /// pours listed 420 such errors, and the guard refused it). Without
@@ -6548,15 +6549,34 @@ impl BoardCheck {
         // finding past the cap is waived here too, so no caller counts
         // it an error).
         let file = &self.rules.file;
+        let board = self.conn.built.board.as_str();
         let extra = unique_arcs(&extra);
-        if file.severity.is_empty() && !extra.iter().any(|f| file.waivers.contains_key(&f.id)) {
+        // Board lint's mandatory errors are never in `raw`, only the lint
+        // findings they are made from, all of them (#2913's review).
+        let must = if cut.contains(&Code::LintMandatory) {
+            let rules = &self.rules;
+            let mut made =
+                super::lint::mandatory(&self.raw, &rules.lint_mandatory, &rules.lint_must, board);
+            made.retain(|f| !listed.contains(f.id.as_str()));
+            made
+        } else {
+            Vec::new()
+        };
+        let waived = |id: &String| file.waivers.contains_key(id);
+        if file.severity.is_empty()
+            && !(extra.iter().map(|f| &f.id))
+                .chain(must.iter().map(|f| &f.id))
+                .any(waived)
+        {
             all.extend(extra);
+            all.extend(must.into_iter().map(Arc::new));
             return all;
         }
         let mut extra: Vec<Finding> = extra.iter().map(|f| (**f).clone()).collect();
         super::rules::apply_severity(&mut extra, &file.severity);
-        let _unused =
-            super::rules::apply_waivers(&mut extra, &file.waivers, self.conn.built.board.as_str());
+        // After the severities, which can't turn a mandatory rule down.
+        extra.extend(must);
+        let _unused = super::rules::apply_waivers(&mut extra, &file.waivers, board);
         all.extend(extra.into_iter().map(Arc::new));
         all
     }

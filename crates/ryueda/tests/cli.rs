@@ -31476,6 +31476,86 @@ fn a_route_is_refused_an_error_past_the_cap() {
     p.ok(&route("0.2"));
 }
 
+/// An error a mandatory lint rule makes is judged past the limit as below
+/// it: a new one is refused, and deleting a bad track isn't, though an
+/// older error is listed in the freed place (#2913's review).
+#[test]
+fn a_mandatory_rules_errors_are_judged_past_the_cap() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    p.ok(&[
+        "board",
+        "lint",
+        "configure",
+        "--project",
+        "--mandatory",
+        "pcb_right_angle",
+    ]);
+    // 1,030 tracks with one right angle each, off the board.
+    let ops: Vec<Value> = (0..1_030_i64)
+        .map(|i| {
+            let (x, y) = (-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000);
+            let bend = x - 500_000;
+            json!({
+                "net": "sda", "layer": "top", "width": "0.2", "id": format!("t{i:04}"),
+                "path": [[x, y], [bend, y], [bend, y + 500_000]],
+            })
+        })
+        .collect();
+    p.write("board/tracks.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--ops",
+        "@tracks.json",
+        "--allow-errors",
+        "--brief",
+    ]);
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let cut = &e["details"]["report"]["truncated"]["lint_mandatory"];
+    assert_eq!(*cut, json!(30), "{cut}");
+    let mandatory = |v: &Value| -> Vec<Value> {
+        (v.as_array().unwrap().iter())
+            .filter(|f| f["code"] == "lint_mandatory")
+            .map(|f| f["refs"].clone())
+            .collect()
+    };
+    let bent = |id: &'static str| {
+        [
+            "board", "track", "add", "main", "--net", "sda", "--layer", "top", "--width", "0.2",
+            "--path", "5,5", "7,5", "7,7", "--id", id,
+        ]
+    };
+    for id in ["a0000", "z0000"] {
+        let e = p.fails(&bent(id), "route_blocked", 1);
+        let named = mandatory(&e["details"]["findings"]);
+        assert_eq!(named, [json!([format!("main:track/{id}")])], "{e}");
+    }
+    // One listed error gone and one added past the limit, as one change.
+    let batch = json!([
+        {"method": "board.track.delete", "params": {"board": "main", "tracks": ["t0001"]}},
+        {"method": "board.track.add", "params": {"board": "main", "ops": [{
+            "net": "sda", "layer": "top", "width": "0.2", "id": "z0000",
+            "path": [["5", "5"], ["7", "5"], ["7", "7"]],
+        }]}},
+    ]);
+    p.write("board/swap.json", &batch.to_string());
+    p.fails(&["batch", "swap.json"], "route_blocked", 1);
+    // Deleting a bad track adds nothing.
+    let v = p.ok(&["board", "track", "delete", "main", "t0001"]);
+    assert_eq!(mandatory(&v["drc"]["added"]), Vec::<Value>::new(), "{v}");
+    // Written anyway, the new error is named.
+    let mut args = bent("z0000").to_vec();
+    args.push("--allow-errors");
+    let v = p.ok(&args);
+    let z = json!(["main:track/z0000"]);
+    assert_eq!(mandatory(&v["drc"]["added"]), [z], "{v}");
+}
+
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
 /// through the direct path and the daemon alike.
 #[test]
