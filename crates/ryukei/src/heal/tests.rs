@@ -1315,10 +1315,14 @@ fn near_rim(radius: f64, hole: f64, inset: f64, angle: f64) -> Shape {
 #[test]
 fn a_hole_near_a_round_rim_keeps_its_loop() {
     let step = core::f64::consts::TAU / 16.0;
-    let radius = 0.1;
-    for inset in [1e-2, 2.1e-3, 1.5e-3, 1e-3, 3e-4, 5e-5, 1e-5, 3e-7, 3e-8] {
+    let insets = [1e-2, 2.1e-3, 1.5e-3, 1e-3, 3e-4, 5e-5, 1e-5, 3e-7, 3e-8];
+    let small = insets.map(|inset| (0.1, inset * 0.4, inset));
+    // The last a micrometre of wall left by a 3 mm hole, where the loops
+    // seem to cross long after the hole's place is told.
+    let close = (1.1, 1.5e-3, 1.501e-3);
+    for (radius, hole, inset) in small.into_iter().chain([close]) {
         for turn in [0.0, 0.1, 0.3, 0.5, 0.8] {
-            let s = near_rim(radius, inset * 0.4, inset, (3.0 + turn) * step);
+            let s = near_rim(radius, hole, inset, (3.0 + turn) * step);
             let names = names::names(OpKey(7), &s);
             let mut t = s.clone();
             let what = format!("{inset} in, {turn} of a step round");
@@ -1337,7 +1341,7 @@ fn a_hole_near_a_round_rim_keeps_its_loop() {
             }
         }
     }
-    let b = disc_with_hole(radius, 5e-4, 1.2e-3, 0.5 * step);
+    let b = disc_with_hole(0.1, 5e-4, 1.2e-3, 0.5 * step);
     let (h, _, report) = heal_ok(&plain(&b));
     assert_eq!((report.reversed, report.turned), (vec![], vec![]));
     assert_eq!(check::check_intersections(&h), []);
