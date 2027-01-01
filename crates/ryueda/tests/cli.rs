@@ -31711,6 +31711,21 @@ fn a_short_loses_a_track_but_a_moved_one_is_judged() {
         "route_blocked",
         1,
     );
+    // Ground's own track drawn clear leaves the other two as they were.
+    p.ok(&[
+        "board", "track", "edit", "main", "t3", "--path", "30,5", "30,15",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "edit",
+        "main",
+        "t3",
+        "--path",
+        "17,5",
+        "17,15",
+        "--allow-errors",
+    ]);
     p.ok(&["board", "track", "delete", "main", "t3"]);
     // The last two nets come apart.
     p.ok(&["board", "track", "delete", "main", "t2"]);
