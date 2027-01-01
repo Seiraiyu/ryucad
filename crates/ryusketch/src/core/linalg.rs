@@ -1,5 +1,6 @@
-//! Dense linear algebra for the solver: Cholesky for its steps, and
-//! Householder QR with column pivoting for ranks and null spaces. Plain
+//! Dense linear algebra for the solver: matrices, and Householder QR with
+//! column pivoting for ranks and null spaces ([`super::cholesky`] is its
+//! steps'). Plain
 //! loops in a fixed order, so the same matrix gives the same bits
 //! everywhere.
 
@@ -54,6 +55,18 @@ impl Mat {
             .collect()
     }
 
+    /// `selfᵀ * y`, read row by row; each entry sums its products in row
+    /// order, from what an empty sum is.
+    pub fn transposed_mul_vec(&self, y: &[f64]) -> Vec<f64> {
+        let mut out = vec![std::iter::empty::<f64>().sum(); self.cols];
+        for (i, y) in y.iter().enumerate() {
+            for (s, a) in out.iter_mut().zip(self.row(i)) {
+                *s += a * y;
+            }
+        }
+        out
+    }
+
     /// `self * selfᵀ`. A sketch's Jacobian has a dozen entries a row at
     /// most, so this goes column by column over the nonzero entries only.
     /// Each entry still sums its products in column order, as the dense
@@ -76,11 +89,7 @@ impl Mat {
                 }
             }
         }
-        for i in 0..self.rows {
-            for j in 0..i {
-                *g.at_mut(j, i) = g.at(i, j);
-            }
-        }
+        super::cholesky::mirror(&mut g.data, self.rows);
         g
     }
 
@@ -92,46 +101,6 @@ impl Mat {
         }
         m
     }
-}
-
-/// Solves `a x = b` for symmetric positive definite `a`; `None` if a pivot
-/// isn't positive.
-pub fn cholesky_solve(a: &Mat, b: &[f64]) -> Option<Vec<f64>> {
-    let n = a.rows;
-    let mut l = Mat::zeros(n, n);
-    for i in 0..n {
-        for j in 0..=i {
-            let mut s = a.at(i, j);
-            for k in 0..j {
-                s -= l.at(i, k) * l.at(j, k);
-            }
-            if i == j {
-                if s.is_nan() || s <= 0.0 {
-                    return None;
-                }
-                *l.at_mut(i, i) = math::sqrt(s);
-            } else {
-                *l.at_mut(i, j) = s / l.at(j, j);
-            }
-        }
-    }
-    let mut y = vec![0.0; n];
-    for i in 0..n {
-        let mut s = b[i];
-        for k in 0..i {
-            s -= l.at(i, k) * y[k];
-        }
-        y[i] = s / l.at(i, i);
-    }
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        let mut s = y[i];
-        for k in i + 1..n {
-            s -= l.at(k, i) * x[k];
-        }
-        x[i] = s / l.at(i, i);
-    }
-    Some(x)
 }
 
 /// `a P = Q R`, with `P` choosing at each step the remaining column of
@@ -295,20 +264,23 @@ mod tests {
     }
 
     #[test]
-    fn cholesky_solves() {
-        let mut g = Lcg::new(1);
-        for n in 1..8 {
-            let a = random(&mut g, n, n + 2).gram();
-            let x: Vec<f64> = (0..n).map(|_| g.next_f64(-1.0, 1.0)).collect();
-            let b = a.mul_vec(&x);
-            let got = cholesky_solve(&a, &b).unwrap();
-            for (u, v) in got.iter().zip(&x) {
-                assert!((u - v).abs() < 1e-9, "{u} vs {v}");
+    fn a_transposed_product_sums_as_by_columns() {
+        let mut g = Lcg::new(5);
+        for (m, n) in [(0, 3), (1, 1), (7, 4), (40, 46)] {
+            let mut a = random(&mut g, m, n);
+            // A zero column, where the sign of an empty sum would show.
+            for i in 0..m {
+                *a.at_mut(i, 0) = -0.0;
             }
+            let y: Vec<f64> = (0..m).map(|_| g.next_f64(-1.0, 1.0)).collect();
+            let by_columns = (0..n).map(|j| (0..m).map(|i| a.at(i, j) * y[i]).sum::<f64>());
+            let got = a.transposed_mul_vec(&y);
+            assert!(
+                by_columns
+                    .map(f64::to_bits)
+                    .eq(got.iter().map(|v| v.to_bits()))
+            );
         }
-        // Singular: refused.
-        let a = random(&mut g, 3, 2).gram();
-        assert!(cholesky_solve(&a, &[1.0, 1.0, 1.0]).is_none());
     }
 
     #[test]

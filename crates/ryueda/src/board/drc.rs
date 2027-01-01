@@ -1252,6 +1252,7 @@ fn clearance_by(
                 "b_at": [g.distance.b.x, g.distance.b.y],
                 "rule_nm": need.value,
             });
+            finer(&mut details, &g.distance, need.value);
             if rules.has_clearance_rules() || by_subject {
                 details["rule"] = json!(need.source);
                 details["rule_kind"] = json!(kind);
@@ -1263,7 +1264,7 @@ fn clearance_by(
                 vec![ra.clone(), rb.clone()],
                 format!(
                     "{ra} and {rb} are {} nm apart on {}, under the {} nm clearance",
-                    g.distance.nm,
+                    figure(&g.distance, need.value),
                     c.built.layer_name(g.layer),
                     need.value
                 ),
@@ -1394,6 +1395,16 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
             }
             let (ra, rb) = if ra <= rb { (ra, rb) } else { (rb, ra) };
             let kinds = super::rules::kinds_key(sa.kind, sb.kind).unwrap_or_default();
+            let mut details = json!({
+                "layer": c.built.layer_name(layer),
+                "distance_nm": d.nm,
+                "rule_nm": need.value,
+                "kinds": kinds,
+                "rule": need.source,
+                "rule_kind": "same_net",
+                "uncertain": verdict == Verdict::Uncertain,
+            });
+            finer(&mut details, &d, need.value);
             let f = finding(
                 Code::DrcSameNetSpacing,
                 Severity::Error,
@@ -1401,20 +1412,12 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
                 vec![ra.clone(), rb.clone()],
                 format!(
                     "{ra} and {rb}, both on {na}, are {} nm apart on {}, under the {} nm {kinds} spacing ({})",
-                    d.nm,
+                    figure(&d, need.value),
                     c.built.layer_name(layer),
                     need.value,
                     need.source
                 ),
-                json!({
-                    "layer": c.built.layer_name(layer),
-                    "distance_nm": d.nm,
-                    "rule_nm": need.value,
-                    "kinds": kinds,
-                    "rule": need.source,
-                    "rule_kind": "same_net",
-                    "uncertain": verdict == Verdict::Uncertain,
-                }),
+                details,
             );
             let key = (ra, rb);
             if best.get(&key).is_none_or(|(_, x)| d.nm < *x) {
@@ -2051,6 +2054,15 @@ fn mask_hit(
         Key::Via(id, _) => format!("via {id}"),
         _ => kref.to_owned(),
     };
+    let mut details = json!({
+        "layer": c.built.layer_name(layer),
+        "distance_nm": d.map(|d| d.nm),
+        "uncertain": v == Verdict::Uncertain,
+        "rule_nm": rule,
+    });
+    if let Some(d) = &d {
+        finer(&mut details, d, rule);
+    }
     Some(finding(
         Code::DrcMaskClearance,
         Severity::Error,
@@ -2060,12 +2072,7 @@ fn mask_hit(
             "{what} is under {rule} nm from {}'s mask opening",
             o.reference
         ),
-        json!({
-            "layer": c.built.layer_name(layer),
-            "distance_nm": d.map(|d| d.nm),
-            "uncertain": v == Verdict::Uncertain,
-            "rule_nm": rule,
-        }),
+        details,
     ))
 }
 
@@ -3418,8 +3425,13 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
     let pair = |a: &super::shapes::HoleInfo,
                 b: &super::shapes::HoleInfo,
                 rule: Nm,
-                d: Option<Nm>,
+                d: Option<measure::Distance>,
                 uncertain: bool| {
+        let mut details =
+            json!({"distance_nm": d.map(|d| d.nm), "uncertain": uncertain, "rule_nm": rule});
+        if let Some(d) = &d {
+            finer(&mut details, d, rule);
+        }
         finding(
             Code::DrcHoleSpacing,
             Severity::Error,
@@ -3429,7 +3441,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
                 "{} and {}'s holes are under {rule} nm apart",
                 a.owner, b.owner
             ),
-            json!({"distance_nm": d, "uncertain": uncertain, "rule_nm": rule}),
+            details,
         )
     };
     // First the overlaps, joined: each hole against its neighbours of
@@ -3481,7 +3493,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
                     if v == Verdict::No {
                         return None;
                     }
-                    let d = measure::distance(&ba, &bb).map(|d| d.nm);
+                    let d = measure::distance(&ba, &bb);
                     Some(pair(a, b, rule, d, v == Verdict::Uncertain))
                 })
                 .collect::<Vec<_>>()
@@ -3503,7 +3515,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             } else {
                 preset.hole_spacing_nm
             };
-            let d = measure::distance(&a.shape.body(), &b.shape.body()).map(|d| d.nm);
+            let d = measure::distance(&a.shape.body(), &b.shape.body());
             out.push(pair(a, b, rule, d, false));
             continue;
         }
@@ -3613,7 +3625,7 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 return None;
             }
             let reference = r.clone();
-            let d = measure::distance(b, &edge).map(|d| d.nm);
+            let d = measure::distance(b, &edge);
             Some(finding(
                 Code::DrcEdgeClearance,
                 Severity::Error,
@@ -3625,7 +3637,10 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                     format!("{reference} is under {rule} nm from the board's edge")
                 },
                 {
-                    let mut x = json!({"distance_nm": d, "outside": outside, "hole": r.ends_with("#hole"), "uncertain": v == Verdict::Uncertain, "rule_nm": rule});
+                    let mut x = json!({"distance_nm": d.map(|d| d.nm), "outside": outside, "hole": r.ends_with("#hole"), "uncertain": v == Verdict::Uncertain, "rule_nm": rule});
+                    if let Some(d) = d.filter(|_| !outside) {
+                        finer(&mut x, &d, rule);
+                    }
                     if has_rules {
                         // `<level> edge_clearance_by.<kind>` where the entry
                         // decided (ryueda 16.D).
@@ -3786,6 +3801,7 @@ pub fn courtyards(
             "rule_kind": "component_spacing",
             "uncertain": verdict == Verdict::Uncertain,
         });
+        finer(&mut details, &d, need.value);
         if let Some(v) = vertical {
             details["vertical_nm"] = json!(v);
         }
@@ -3796,7 +3812,7 @@ pub fn courtyards(
             vec![na.to_owned(), nb.to_owned()],
             format!(
                 "{na} and {nb} are {} nm apart facing {}, under the {} nm spacing ({})",
-                d.nm,
+                figure(&d, need.value),
                 facing.as_str(),
                 need.value,
                 need.source
@@ -4589,7 +4605,9 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                     if v == Verdict::No {
                         continue;
                     }
-                    let d = measure::distance(&body, tb).map_or(0, |d| d.nm);
+                    let far = measure::distance(&body, tb);
+                    let d = far.map_or(0, |d| d.nm);
+                    let said = far.map_or_else(|| "0".to_owned(), |d| figure(&d, need.value));
                     // A footprint's own art by its own openings (ryueda
                     // 16.B, the coxswain's ruling): the fabricator clips
                     // it, harmlessly, so a warning; KiCad's stock 0402 draws
@@ -4611,6 +4629,9 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                         "designator": it.designator,
                         "uncertain": v == Verdict::Uncertain,
                     });
+                    if let Some(d) = &far {
+                        finer(&mut details, d, need.value);
+                    }
                     if own_art {
                         details["own_art"] = json!(true);
                     }
@@ -4621,7 +4642,7 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                             board,
                             refs.clone(),
                             format!(
-                                "{}'s silk on {silk_layer} is {d} nm from {what} {target}, under the {} nm rule ({}); the fabricator {}",
+                                "{}'s silk on {silk_layer} is {said} nm from {what} {target}, under the {} nm rule ({}); the fabricator {}",
                                 it.owner,
                                 need.value,
                                 need.source,
@@ -4797,7 +4818,10 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                 if v == Verdict::No {
                     return None;
                 }
-                let d = measure::distance(body(p.a), body(p.b)).map_or(0, |d| d.nm);
+                let far = measure::distance(body(p.a), body(p.b));
+                let d = far.map_or(0, |d| d.nm);
+                let said =
+                    far.map_or_else(|| crate::textconv::mm(0), |d| figure_mm(&d, need.value));
                 // By owner; of one part's, its designator second.
                 let first = if own {
                     b.designator
@@ -4840,6 +4864,9 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                     "designators": [a.designator, b.designator],
                     "uncertain": v == Verdict::Uncertain,
                 });
+                if let Some(far) = &far {
+                    finer(&mut details, far, need.value);
+                }
                 if own {
                     details["own_part"] = json!(true);
                 }
@@ -4868,9 +4895,8 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                                     // Near, not touching, and by whose rule
                                     // (#2753).
                                     format!(
-                                        "don't touch but are {} apart, nearer than the {} \
+                                        "don't touch but are {said} apart, nearer than the {} \
                                          that silk_to_silk asks (set by {})",
-                                        crate::textconv::mm(d),
                                         crate::textconv::mm(need.value),
                                         match need.source.as_str() {
                                             "board" => "the board's rules",
@@ -6592,6 +6618,47 @@ impl BoardCheck {
     }
 }
 
+/// Whether `d`, under `rule` nm, reads as the rule or more once rounded to
+/// whole nanometres (#2791).
+fn reads_as_kept(d: &measure::Distance, rule: Nm) -> bool {
+    d.bound == 0 && d.nm >= rule && d.pm < rule * 1000
+}
+
+/// A gap under `rule` in nanometres, for a message: whole ones, with
+/// decimals where whole ones would read as the rule (#2791: "149999.915
+/// nm apart, under the 150000 nm clearance"), and with how far off it may
+/// be where that is what puts it under.
+fn figure(d: &measure::Distance, rule: Nm) -> String {
+    if reads_as_kept(d, rule) {
+        format!("{}.{:03}", d.pm / 1000, d.pm % 1000)
+    } else if d.bound > 0 && d.nm >= rule {
+        format!("{} (give or take {})", d.nm, d.bound)
+    } else {
+        d.nm.to_string()
+    }
+}
+
+/// [`figure`] in millimetres, with its unit: "0.098994949 mm".
+fn figure_mm(d: &measure::Distance, rule: Nm) -> String {
+    let whole = crate::textconv::mm(d.nm);
+    if reads_as_kept(d, rule) {
+        let under = format!("{}.{:09}", d.pm / 1_000_000_000, d.pm % 1_000_000_000);
+        format!("{} mm", under.trim_end_matches('0'))
+    } else if d.bound > 0 && d.nm >= rule {
+        format!("{whole} (give or take {} nm)", d.bound)
+    } else {
+        whole
+    }
+}
+
+/// A finding's `distance_pm`, in picometres, where its `distance_nm` reads
+/// as its rule or more (#2791); nowhere else.
+pub(crate) fn finer(details: &mut Value, d: &measure::Distance, rule: Nm) {
+    if reads_as_kept(d, rule) {
+        details["distance_pm"] = json!(d.pm);
+    }
+}
+
 /// Copper closer to a hole's wall than the preset's rule for that kind of
 /// hole (a via's, a plated pad's, an unplated hole's), on a layer where
 /// the hole doesn't join it: once per hole and item, the closest layer
@@ -6825,7 +6892,7 @@ fn hole_clearance_by(
                 vec![hole.clone(), item.clone()],
                 format!(
                     "{item} is {} nm from {owner}'s hole wall on {}, under the {rule} nm hole clearance",
-                    g.distance.nm,
+                    figure(&g.distance, rule),
                     c.built.layer_name(g.layer)
                 ),
                 {
@@ -6839,6 +6906,7 @@ fn hole_clearance_by(
                         "plated": plated,
                         "rule_nm": rule,
                     });
+                    finer(&mut d, &g.distance, rule);
                     if rules.has_hole_rules() {
                         d["rule"] = json!(need.source);
                     }
@@ -11055,6 +11123,35 @@ mod tests {
         assert_eq!(f.len(), 2, "{f:#?}");
     }
 
+    /// #2791: two silks corner to corner, 70 µm each way, are 98,994.949 nm
+    /// apart: under a 98,995 nm rule, in the message and the details.
+    #[test]
+    fn a_silk_gap_that_rounds_to_its_rule_says_its_decimals() {
+        let mut s = board(30 * MM, 10 * MM);
+        let to = MM + 70 * UM;
+        s.silk("b:R3", (15 * MM, 5 * MM), (MM, MM), "silk.top")
+            .silk("b:R4", (15 * MM + to, 5 * MM + to), (MM, MM), "silk.top");
+        let at = |rule: i64| {
+            let file: crate::board::rules::RulesFile =
+                serde_json::from_value(json!({"defaults": {"silk_to_silk_nm": rule}})).unwrap();
+            silk_overlap(&s, "b", &rules_with(file, &[]), Scope::All)
+        };
+        assert!(at(98_994).is_empty());
+        let f = at(98_995);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert!(
+            f[0].message
+                .contains("are 0.098994949 mm apart, nearer than the 0.098995 mm"),
+            "{}",
+            f[0].message
+        );
+        assert_eq!(f[0].details["distance_nm"], json!(98_995));
+        assert_eq!(f[0].details["distance_pm"], json!(98_994_949));
+        let f = at(98_996);
+        assert!(f[0].message.contains("are 0.098995 mm apart"), "{f:#?}");
+        assert!(f[0].details["distance_pm"].is_null(), "{f:#?}");
+    }
+
     /// #2753: a designator is held to its own part's silk by
     /// `silk_to_silk`, touching alone unless it is set, to the nanometre.
     #[test]
@@ -12601,6 +12698,55 @@ mod tests {
         assert_eq!(f[0].details["layer"], "copper.top");
         // Two islands of one net are its open, not a clearance finding.
         assert!(at(P.clearance_nm - 1, "a").is_empty());
+    }
+
+    /// #2791: a gap half a nanometre under its rule rounds to the rule, and
+    /// its message and details still tell them apart; one a whole
+    /// nanometre under reads as it did.
+    #[test]
+    fn a_gap_that_rounds_to_its_rule_says_its_decimals() {
+        // An odd width reaches half a nanometre further.
+        let at = |width: i64| {
+            let mut s = board(20 * MM, 10 * MM);
+            let y = 2 * MM + 125 * UM + P.clearance_nm + 125 * UM;
+            s.track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                width,
+                &[(2 * MM, 2 * MM), (8 * MM, 2 * MM)],
+            )
+            .track(
+                "t2",
+                "b",
+                CopperLayer::Top,
+                250 * UM,
+                &[(2 * MM, y), (8 * MM, y)],
+            );
+            let c = connect::connect("b", &s);
+            let rules = Rules::plain(P);
+            let f = clearance(&c, &rules, Scope::All);
+            let m = crate::board::measure::measure(&c, &s, &rules, "track/t1", "track/t2", None);
+            (f, m.unwrap()["layers"][0].clone())
+        };
+        let (f, m) = at(250 * UM);
+        assert!(f.is_empty() && m["distance_pm"].is_null(), "{m}");
+        let rule = P.clearance_nm;
+        let (f, m) = at(250 * UM + 1);
+        let words = format!(
+            "are {}.500 nm apart on copper.top, under the {rule} nm",
+            rule - 1
+        );
+        assert!(f[0].message.contains(&words), "{}", f[0].message);
+        for v in [&f[0].details, &m] {
+            assert_eq!(v["distance_nm"], json!(rule), "{v}");
+            assert_eq!(v["distance_pm"], json!(rule * 1000 - 500), "{v}");
+        }
+        assert_eq!(m["under"], true);
+        let (f, m) = at(250 * UM + 2);
+        let words = format!("are {} nm apart", rule - 1);
+        assert!(f[0].message.contains(&words), "{}", f[0].message);
+        assert!(f[0].details["distance_pm"].is_null() && m["distance_pm"].is_null());
     }
 
     #[test]
