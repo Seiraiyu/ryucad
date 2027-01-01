@@ -862,24 +862,40 @@ impl<'a> Side<'a> {
     }
 }
 
+/// Which way a branch's samples run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// As the surfaces' normals' cross product tells ([`Branch::initial`]).
+    Told,
+    /// As each step to the next traced point runs, nothing checked against
+    /// the normals: the curve may turn back within resolution where the
+    /// points are far apart round a tight turn (#2583). For a branch that
+    /// can't be fitted the first way, whose edges may not use that
+    /// stretch; only where the edges are asked after (#2727).
+    Steps,
+}
+
 /// Fits a traced branch where surfaces `a` and `b` meet.
 pub(crate) fn fit_branch(
     surfaces: [&Surface; 2],
     traced: &Traced,
+    way: Way,
     m: &Meter,
 ) -> Result<Fitted, Failure> {
-    m.capped(Scope::Fit, || fit_branch_capped(surfaces, traced, m))
+    m.capped(Scope::Fit, || fit_branch_capped(surfaces, traced, way, m))
 }
 
 fn fit_branch_capped(
     surfaces: [&Surface; 2],
     traced: &Traced,
+    way: Way,
     meter: &Meter,
 ) -> Result<Fitted, Failure> {
     let imps = [Side::of(surfaces[0]), Side::of(surfaces[1])];
     let branch = Branch {
         surfaces,
         imps,
+        told: way == Way::Told,
         meter,
     };
     let mut points = traced.points.clone();
@@ -945,6 +961,8 @@ fn rechord(samples: &mut [Sample]) {
 struct Branch<'a> {
     surfaces: [&'a Surface; 2],
     imps: [Side<'a>; 2],
+    /// [`Way::Told`]: samples say which way they run.
+    told: bool,
     meter: &'a Meter<'a>,
 }
 
@@ -1004,6 +1022,9 @@ impl Branch<'_> {
         let n = pts.len();
         if n < 2 {
             return Err(Failure::Uncertain);
+        }
+        if !self.told {
+            return Ok((self.chain(&pts, None)?, false));
         }
         if let Ok(samples) = self.chain(&pts, None) {
             let mut ways = samples.iter().filter_map(|s| s.way);
@@ -1131,7 +1152,10 @@ impl Branch<'_> {
                     Some(way) if clear => !way,
                     _ => t.dot(along) < 0.0,
                 };
-                (if back { -t } else { t }, clear.then_some(!back))
+                (
+                    if back { -t } else { t },
+                    (clear && self.told).then_some(!back),
+                )
             }
             _ => (along.normalize().ok_or(Failure::Uncertain)?.get(), None),
         };
@@ -2270,6 +2294,7 @@ mod tests {
         let f = fit_branch(
             [&ps, &plane],
             &topo.branches[0],
+            Way::Told,
             // unmetered: a test
             &crate::work::Meter::free(),
         )
@@ -2318,6 +2343,7 @@ mod tests {
         let branch = Branch {
             surfaces,
             imps: surfaces.map(Side::of),
+            told: true,
             meter: &meter,
         };
         let sample = |s: f64| Sample {
@@ -2364,7 +2390,7 @@ mod tests {
             assert!(!topo.branches.is_empty());
             for br in &topo.branches {
                 // unmetered: a test
-                let f = fit_branch([&a, &b], br, &crate::work::Meter::free()).unwrap();
+                let f = fit_branch([&a, &b], br, Way::Told, &crate::work::Meter::free()).unwrap();
                 sound(&a, &b, &f);
                 if br.closed {
                     let [s0, s1] = f.curve.domain();
@@ -2654,7 +2680,7 @@ mod tests {
         assert!(!topo.branches.is_empty());
         for br in &topo.branches {
             // unmetered: a test
-            let f = fit_branch([&cyl, &cone], br, &crate::work::Meter::free()).unwrap();
+            let f = fit_branch([&cyl, &cone], br, Way::Told, &crate::work::Meter::free()).unwrap();
             sound(&cyl, &cone, &f);
         }
     }
@@ -2682,8 +2708,13 @@ mod tests {
             params: Vec::new(),
         };
         assert_eq!(
-            // unmetered: a test
-            fit_branch([&cyl, &sphere], &folded, &crate::work::Meter::free()).err(),
+            fit_branch(
+                [&cyl, &sphere],
+                &folded,
+                Way::Told,
+                &crate::work::Meter::free() // unmetered: a test
+            )
+            .err(),
             Some(Failure::Uncertain)
         );
         // The branch as traced still fits.
@@ -2692,7 +2723,7 @@ mod tests {
             &cyl,
             &sphere,
             // unmetered: a test
-            &fit_branch([&cyl, &sphere], br, &crate::work::Meter::free()).unwrap(),
+            &fit_branch([&cyl, &sphere], br, Way::Told, &crate::work::Meter::free()).unwrap(),
         );
     }
 

@@ -285,11 +285,12 @@ fn boolean_neutral_in(
 }
 
 /// Whether a second look's body is one to give in place of a refusal: it
-/// passes the whole check, and every face of it meshes. A corner a few
-/// tolerances off a cone's tip can leave the cone's loop no region of the
-/// parameter plane, which only the mesh tells (#2337).
+/// passes the whole check, no edge of it runs back along itself, and every
+/// face of it meshes. A corner a few tolerances off a cone's tip can leave
+/// the cone's loop no region of the parameter plane, which only the mesh
+/// tells (#2337).
 fn usable(body: &Body, m: &Meter) -> bool {
-    if !crate::check::check(body).is_empty() {
+    if !crate::check::check(body).is_empty() || body.edges().any(|e| runs_back(body, e)) {
         return false;
     }
     let bbox = body
@@ -301,6 +302,55 @@ fn usable(body: &Body, m: &Meter) -> bool {
     let chord = (bbox.max() - bbox.min()).length() * 1e-3;
     let params = crate::mesh::MeshParams::new(chord.max(10.0 * crate::tol::LINEAR_RESOLUTION), 0.5);
     crate::mesh::tessellate_in(body, &params, m).is_ok_and(|mesh| mesh.faults.is_empty())
+}
+
+/// Whether a fitted edge runs back along itself somewhere on its own stretch
+/// of its curve, within resolution, where no other check sees it (#2583).
+/// Where two faces cross, their edge runs one way along the cross product
+/// of their normals all along. A curve fitted as its traced points step
+/// ([`crate::intersect`]'s `Way::Steps`, #2727) can have a traced point's
+/// tangent turned about, which its knots show; eight places a span are
+/// asked. Nothing is told within a millionth of the faces touching, nor at a
+/// pole.
+fn runs_back(body: &Body, e: EdgeId) -> bool {
+    let edge = &body.edges[e];
+    let crate::geom::Curve::Nurbs(c) = &body.curves[edge.curve] else {
+        return false;
+    };
+    let faces: Vec<FaceId> = body
+        .edge_fins(e)
+        .map(|f| body.loops[body.fins[f].loop_].face)
+        .collect();
+    let [one, other] = faces[..] else {
+        return false;
+    };
+    let normal = |f: FaceId, p: crate::geom::Point3| {
+        let s = &body.surfaces[body.faces[f].surface];
+        let (u, v) = s.project(p).param;
+        s.normal(u, v).map(|n| n.get())
+    };
+    let [t0, t1] = edge.interval;
+    let turns = c.period().map_or(vec![0.0], |p| vec![-p, 0.0, p]);
+    let mut knots = vec![t0, t1];
+    for k in c.knots().flat() {
+        knots.extend(turns.iter().map(|t| k + t).filter(|&k| k > t0 && k < t1));
+    }
+    knots.sort_by(f64::total_cmp);
+    knots.dedup();
+    let mut way = None;
+    knots.windows(2).any(|w| {
+        (0..=8).any(|k| {
+            let at = c.eval(w[0] + (w[1] - w[0]) * f64::from(k) / 8.0);
+            let (Some(a), Some(b)) = (normal(one, at.point), normal(other, at.point)) else {
+                return false;
+            };
+            let along = a.cross(b).dot(at.d1);
+            if along.abs() <= 1e-6 * at.d1.length() {
+                return false;
+            }
+            *way.get_or_insert(along > 0.0) != (along > 0.0)
+        })
+    })
 }
 
 /// One look of [`boolean_neutral_in`]'s.
@@ -876,5 +926,79 @@ mod wrap_tests {
         .unwrap();
         assert_eq!(encode_journal(&wj), encode_journal(&dj));
         assert_eq!(encode_body(&wb), encode_body(&db));
+    }
+}
+
+#[cfg(test)]
+mod back_tests {
+    use super::*;
+    use crate::geom::{Curve, KnotVector, NurbsCurve, Vector3};
+
+    /// A curve through 17 points of `c`'s stretch along their tangents, as
+    /// a fit's Hermite pieces are, the tangent at `flipped` turned about.
+    fn refitted(c: &NurbsCurve, [t0, t1]: [f64; 2], flipped: Option<usize>) -> NurbsCurve {
+        let n = 16;
+        let step = (t1 - t0) / f64::from(n);
+        let at = |k: i32| c.eval(t0 + step * f64::from(k));
+        let tangent = |k: i32| {
+            let way = if flipped == Some(k as usize) {
+                -1.0
+            } else {
+                1.0
+            };
+            at(k).d1 * (way * step / 3.0)
+        };
+        let mut points = vec![at(0).point];
+        for k in 0..n {
+            points.push(at(k).point + tangent(k));
+            points.push(at(k + 1).point - tangent(k + 1));
+            points.push(at(k + 1).point);
+        }
+        let knots: Vec<f64> = (0..=n).map(|k| t0 + step * f64::from(k)).collect();
+        let mut mults = vec![3; knots.len()];
+        mults[0] = 4;
+        mults[n as usize] = 4;
+        let knots = KnotVector::clamped(3, &knots, &mults).unwrap();
+        NurbsCurve::new(knots, points, None).unwrap()
+    }
+
+    /// A second look's body is refused where an edge runs back along itself,
+    /// which neither the check nor the mesh need tell (#2727): a cylinder
+    /// bored across, its oval drawn again through its own points, and then
+    /// with one point's tangent turned about.
+    #[test]
+    fn an_edge_that_runs_back_is_told() {
+        let (a, _) = crate::primitive::cylinder(OpKey(1), 0.01, 0.04, &Rigid::IDENTITY).unwrap();
+        let across = crate::geom::Frame::new(
+            crate::geom::Point3::new(0.0, 0.0, 0.02),
+            Vector3::new(1.0, 0.2, 0.4),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let (b, _) =
+            crate::primitive::cylinder(OpKey(2), 0.004, 0.03, &Rigid::from_frame(&across)).unwrap();
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &b,
+            place: Rigid::IDENTITY,
+        };
+        let (body, _) = boolean(OpKey(3), BooleanOp::Subtract, &a, &[tool]).unwrap();
+        let ovals: Vec<(EdgeId, NurbsCurve)> = body
+            .edges()
+            .filter_map(|e| match &body.curves[body.edges[e].curve] {
+                Curve::Nurbs(c) => Some((e, NurbsCurve::clone(c))),
+                _ => None,
+            })
+            .collect();
+        assert!(!ovals.is_empty());
+        for (e, c) in ovals {
+            assert!(!runs_back(&body, e));
+            let (curve, interval) = (body.edges[e].curve, body.edges[e].interval);
+            for flipped in [None, Some(1), Some(7), Some(15)] {
+                let mut drawn = body.clone();
+                drawn.curves[curve] = Curve::Nurbs(refitted(&c, interval, flipped).into());
+                assert_eq!(runs_back(&drawn, e), flipped.is_some(), "{flipped:?}");
+            }
+        }
     }
 }

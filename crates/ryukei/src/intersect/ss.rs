@@ -18,7 +18,7 @@
 
 use super::Failure;
 use super::coincide::coincident;
-use super::fit::{fit_along, fit_branch, fit_pcurve, fit_pcurve_within};
+use super::fit::{Way, fit_along, fit_branch, fit_pcurve, fit_pcurve_within};
 use super::general;
 use super::implicit::Implicit;
 use super::sheet_trace;
@@ -203,7 +203,7 @@ fn traced_analytic(
         }
     }
     let mut points = topo.points;
-    let branches = match fitted(&chains, order, swapped, &mut points, m) {
+    let branches = match fitted(&chains, order, swapped, &mut points, Way::Told, m) {
         Ok(branches) => branches,
         // A cylinder grazing a cone (#658, FTC 07 AP242's pin through its
         // bore's wall; plan 22.D, census VII) or a cylinder of another
@@ -215,11 +215,20 @@ fn traced_analytic(
         // fails the trace (the suites, 3,000 seeded grazes), so it is
         // tried at the fit's failure, and a failed trace refuses as
         // before.
+        // Where that has no answer either, a refused boolean's second look
+        // takes the branches as their points step (#2727).
         Err(Failure::Uncertain) if !m.in_first_build() => {
-            return match ss_exact::ruled(a, b, region, m)? {
-                Some((raws, points)) => exact_hit(raws, points, [a, b], m),
-                None => Err(Failure::Uncertain),
+            let exact = match ss_exact::ruled(a, b, region, m) {
+                Ok(Some((raws, points))) => exact_hit(raws, points, [a, b], m),
+                Ok(None) => Err(Failure::Uncertain),
+                Err(e) => Err(e),
             };
+            match exact {
+                Err(Failure::Uncertain) if m.may_look_again() => {
+                    fitted(&chains, order, swapped, &mut points, Way::Steps, m)?
+                }
+                exact => return exact,
+            }
         }
         Err(e) => return Err(e),
     };
@@ -675,9 +684,11 @@ fn fitted(
     order: [&Surface; 2],
     swapped: bool,
     points: &mut Vec<Point3>,
+    way: Way,
     m: &Meter,
 ) -> Result<Vec<Branch>, Failure> {
     let mut branches = Vec::with_capacity(chains.len());
+    let mut lone = Vec::new();
     for traced in chains {
         let first = traced.points[0];
         if traced
@@ -685,10 +696,10 @@ fn fitted(
             .iter()
             .all(|p| p.distance(first) <= 10.0 * LINEAR_RESOLUTION)
         {
-            points.push(first);
+            lone.push(first);
             continue;
         }
-        let fitted = fit_branch(order, traced, m)?;
+        let fitted = fit_branch(order, traced, way, m)?;
         let [p0, p1] = fitted.pcurves;
         let identity = [0.0, 1.0];
         let (p0, p1) = (
@@ -705,7 +716,27 @@ fn fitted(
             unsampled: false,
         });
     }
+    points.append(&mut lone);
     Ok(branches)
+}
+
+/// [`fitted`], each branch as its surfaces tell its way, or where that
+/// can't be fitted, in a refused boolean's second look, as its traced
+/// points step: such a curve may run back on a stretch, and only a boolean
+/// looks whether an edge keeps it (`boolean::runs_back`, #2727).
+fn fitted_either(
+    chains: &[Traced],
+    order: [&Surface; 2],
+    swapped: bool,
+    points: &mut Vec<Point3>,
+    m: &Meter,
+) -> Result<Vec<Branch>, Failure> {
+    fitted(chains, order, swapped, points, Way::Told, m).or_else(|e| match e {
+        Failure::Uncertain if m.may_look_again() => {
+            fitted(chains, order, swapped, points, Way::Steps, m)
+        }
+        e => Err(e),
+    })
 }
 
 /// Where a pipe meets an analytic surface inside `region`: one of `a`
@@ -760,7 +791,7 @@ fn sheet_surface(
         }
     }
     let mut points = topo.points;
-    let branches = fitted(&chains, [sheet, other], swapped, &mut points, m)?;
+    let branches = fitted_either(&chains, [sheet, other], swapped, &mut points, m)?;
     Ok(SurfaceHit::Meet { branches, points })
 }
 
@@ -781,7 +812,7 @@ fn general_surface(
         }
     }
     let mut points = topo.points;
-    let mut branches = fitted(&chains, [a, b], false, &mut points, m)?;
+    let mut branches = fitted_either(&chains, [a, b], false, &mut points, m)?;
     for t in &topo.tangents {
         branches.push(tangent_branch(t, [a, b], m)?);
     }
@@ -1239,7 +1270,7 @@ fn double_step(
     let swapped = rank(a) > rank(b);
     let order = if swapped { [b, a] } else { [a, b] };
     let mut lone = Vec::new();
-    Ok(fitted(&[traced], order, swapped, &mut lone, m)?
+    Ok(fitted_either(&[traced], order, swapped, &mut lone, m)?
         .into_iter()
         .next())
 }
