@@ -61,6 +61,7 @@ fn no_frame_builds_a_picking_tree() {
     let t = Instant::now();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     let mut loading = Vec::new();
+    let (mut seen, mut zz_said) = ((0, 0, 0, 0), Instant::now());
     let mut all_frames: Vec<[f64; 4]> = Vec::new();
     loop {
         assert!(t.elapsed() < WAIT, "not loaded");
@@ -71,6 +72,15 @@ fn no_frame_builds_a_picking_tree() {
         {
             let f = clock::last();
             let m = &h.state().opened().ws.model;
+            // When finer meshes are asked for, and come, as the first ones do.
+            let now = (m.meshes.len(), m.level_requests, m.reindexed.len(), m.mesh_requests);
+            if now != seen {
+                if zz_said.elapsed() > Duration::from_secs(3) || seen.1 == 0 && now.1 > 0 {
+                    println!("SEEN {:.1} s: {} bodies, {} first requests, {} finer requests, {} finer came", t.elapsed().as_secs_f64(), now.0, now.3, now.1, now.2);
+                    zz_said = Instant::now();
+                }
+                seen = now;
+            }
             all_frames.push([
                 zz,
                 ms(f.own("picker")),
