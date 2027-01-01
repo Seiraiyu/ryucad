@@ -1247,11 +1247,12 @@ fn a_large_library_scrolls() {
             assert!(Instant::now() < end, "never idle");
             h.step();
         }
+        let categories = ["capacitor", "connector", "resistor"];
         let comps: Vec<_> = (0..n)
             .map(|k| {
                 json!({"id": format!("c{k}"), "reference": format!("lib/self/libcomp/c{k}"),
                        "value": format!("part {k}"), "mpn": format!("MPN{k}"),
-                       "category": ["capacitor", "connector", "resistor"][k * 3 / n]})
+                       "category": categories[k * 3 / n]})
             })
             .collect();
         let w = h.state_mut().opened_mut().unwrap();
