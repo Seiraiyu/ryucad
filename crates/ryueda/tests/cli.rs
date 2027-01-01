@@ -31378,6 +31378,211 @@ fn every_answer_the_cap_cuts_says_so() {
     assert_eq!(b["truncated"], full["truncated"], "{b}");
 }
 
+/// A board with more errors of a code than DRC lists: 1,030 holes under the
+/// least drill, `h0000` to `h1029`, off the board. Answers a finding past
+/// the limit, the last hole's.
+fn past_the_cap(p: &Pair) -> String {
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let add = |ids: std::ops::Range<i64>| {
+        let ops: Vec<Value> = ids
+            .map(|i| {
+                json!({
+                    "at": [-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000],
+                    "drill": "0.3",
+                    "id": format!("h{i:04}"),
+                })
+            })
+            .collect();
+        p.write("board/holes.json", &json!(ops).to_string());
+        p.ok(&[
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--ops",
+            "@holes.json",
+            "--allow-errors",
+            "--brief",
+        ]);
+    };
+    // The last hole first, so its finding is listed and its ID known.
+    add(1_029..1_030);
+    let drill = |v: &Value| -> Vec<Value> {
+        (v["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter())
+        .filter(|f| f["code"] == "drc_drill")
+        .cloned()
+        .collect()
+    };
+    let one = drill(&p.fails(&["board", "drc", "main"], "check_failed", 1));
+    assert_eq!(one.len(), 1);
+    let last = one[0]["id"].as_str().unwrap().to_owned();
+    add(0..1_029);
+    let all = drill(&p.fails(&["board", "drc", "main"], "check_failed", 1));
+    assert_eq!(all.len(), 1_000);
+    assert!(all.iter().all(|f| f["id"] != last.as_str()));
+    last
+}
+
+/// A write that adds an error is refused though DRC's list, full of older
+/// ones, leaves its error out.
+#[test]
+fn a_write_is_refused_an_error_past_the_cap() {
+    let p = Pair::breakout();
+    past_the_cap(&p);
+    // `a0000` is listed, before the others.
+    for id in ["a0000", "z0000"] {
+        p.fails(
+            &[
+                "board", "hole", "add", "main", "--at", "5,5", "--drill", "0.3", "--id", id,
+            ],
+            "route_blocked",
+            1,
+        );
+    }
+}
+
+/// So is a route, which the router's own check judges: one narrower than
+/// the board's rule for its net, where 1,030 tracks already are. (A width
+/// under the least of a board with no scoped rule is refused before DRC.)
+#[test]
+fn a_route_is_refused_an_error_past_the_cap() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let scope = json!({"net": "sda"}).to_string();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        "main",
+        "wide",
+        "track_width=0.2",
+        "--scope",
+        &scope,
+        "--priority",
+        "1",
+    ]);
+    let ops: Vec<Value> = (0..1_030_i64)
+        .map(|i| {
+            let (x, y) = (-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000);
+            json!({
+                "net": "sda", "layer": "top", "width": "0.15",
+                "path": [[x, y], [x - 500_000, y]], "id": format!("t{i:04}"),
+            })
+        })
+        .collect();
+    p.write("board/tracks.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--ops",
+        "@tracks.json",
+        "--allow-errors",
+        "--brief",
+    ]);
+    let route = |width: &'static str| {
+        [
+            "board", "route", "main", "--net", "sda", "--from", "10,10", "--to", "20,10",
+            "--layer", "top", "--id", "z0000", "--search", "off", "--width", width,
+        ]
+    };
+    let e = p.fails(&route("0.15"), "route_blocked", 1);
+    assert!(
+        e["message"].to_string().contains("200000 nm minimum"),
+        "{e}"
+    );
+    // As wide as the board asks, it is written.
+    p.ok(&route("0.2"));
+}
+
+/// An error a mandatory lint rule makes is judged past the limit as below
+/// it: a new one is refused, and deleting a bad track isn't, though an
+/// older error is listed in the freed place (#2913's review).
+#[test]
+fn a_mandatory_rules_errors_are_judged_past_the_cap() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    p.ok(&[
+        "board",
+        "lint",
+        "configure",
+        "--project",
+        "--mandatory",
+        "pcb_right_angle",
+    ]);
+    // 1,030 tracks with one right angle each, off the board.
+    let ops: Vec<Value> = (0..1_030_i64)
+        .map(|i| {
+            let (x, y) = (-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000);
+            let bend = x - 500_000;
+            json!({
+                "net": "sda", "layer": "top", "width": "0.2", "id": format!("t{i:04}"),
+                "path": [[x, y], [bend, y], [bend, y + 500_000]],
+            })
+        })
+        .collect();
+    p.write("board/tracks.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--ops",
+        "@tracks.json",
+        "--allow-errors",
+        "--brief",
+    ]);
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let cut = &e["details"]["report"]["truncated"]["lint_mandatory"];
+    assert_eq!(*cut, json!(30), "{cut}");
+    let mandatory = |v: &Value| -> Vec<Value> {
+        (v.as_array().unwrap().iter())
+            .filter(|f| f["code"] == "lint_mandatory")
+            .map(|f| f["refs"].clone())
+            .collect()
+    };
+    let bent = |id: &'static str| {
+        [
+            "board", "track", "add", "main", "--net", "sda", "--layer", "top", "--width", "0.2",
+            "--path", "5,5", "7,5", "7,7", "--id", id,
+        ]
+    };
+    for id in ["a0000", "z0000"] {
+        let e = p.fails(&bent(id), "route_blocked", 1);
+        let named = mandatory(&e["details"]["findings"]);
+        assert_eq!(named, [json!([format!("main:track/{id}")])], "{e}");
+    }
+    // One listed error gone and one added past the limit, as one change.
+    let batch = json!([
+        {"method": "board.track.delete", "params": {"board": "main", "tracks": ["t0001"]}},
+        {"method": "board.track.add", "params": {"board": "main", "ops": [{
+            "net": "sda", "layer": "top", "width": "0.2", "id": "z0000",
+            "path": [["5", "5"], ["7", "5"], ["7", "7"]],
+        }]}},
+    ]);
+    p.write("board/swap.json", &batch.to_string());
+    p.fails(&["batch", "swap.json"], "route_blocked", 1);
+    // Deleting a bad track adds nothing.
+    let v = p.ok(&["board", "track", "delete", "main", "t0001"]);
+    assert_eq!(mandatory(&v["drc"]["added"]), Vec::<Value>::new(), "{v}");
+    // Written anyway, the new error is named.
+    let mut args = bent("z0000").to_vec();
+    args.push("--allow-errors");
+    let v = p.ok(&args);
+    let z = json!(["main:track/z0000"]);
+    assert_eq!(mandatory(&v["drc"]["added"]), [z], "{v}");
+}
+
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
 /// through the direct path and the daemon alike.
 #[test]

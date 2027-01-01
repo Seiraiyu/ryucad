@@ -1646,7 +1646,7 @@ fn choose(session: &mut Session, id: &Id, places: Vec<(Chosen, Writes)>) -> Resu
     let mut first: Option<(usize, i64, [i64; 2])> = None;
     for (c, w) in places {
         let (errors, n) = super::routecmd::as_if_nested(session, id, w, |p, after| {
-            let errors = (after.findings.iter())
+            let errors = (after.every().iter())
                 .filter(|f| f.severity == crate::fault::Severity::Error && !old.contains(&f.id))
                 .count();
             points.on(p, &p.boards[id], after).map(|n| (errors, n))

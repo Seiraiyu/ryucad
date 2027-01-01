@@ -534,7 +534,7 @@ pub fn swap(
         let r = t.reference(built);
         g.reaches(t, &mine)
             && !after
-                .findings
+                .every()
                 .iter()
                 .any(|f| f.is_error() && !old.contains(f.id.as_str()) && f.refs.contains(&r))
     });

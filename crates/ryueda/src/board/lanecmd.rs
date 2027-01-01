@@ -569,10 +569,10 @@ impl Band<'_> {
         // judged once more, as one write.
         let check = session.board_check(self.id)?;
         let old = before.as_deref().unwrap_or(&[]);
-        if let Some(e) = void_refusal(&voids_of(&check.findings, &ours, before), &ours) {
+        if let Some(e) = void_refusal(&voids_of(check.every(), &ours, before), &ours) {
             return Err(e);
         }
-        if let Some(first) = added_errors(old, &check.findings, &ours).first() {
+        if let Some(first) = added_errors(old, check.every(), &ours).first() {
             let by = first.refs.iter().find(|r| !ours.contains(*r)).cloned();
             return Err(Error::new(
                 Code::RouteBlocked,
