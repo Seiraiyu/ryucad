@@ -34,6 +34,7 @@
 | `invalid_json` | a JSON flag that doesn't parse | quote it in single quotes in the shell, or put it in a file and pass `@file.json` |
 | `duplicate_id` | that `--id` is taken | pick another, or edit the existing one |
 | `conflict` | the files changed since the revision you gave `--expect` | read again (the answer's `revision`), check that your change still makes sense, and retry with the new revision |
+| `conflict`, with `details.tries` | somebody kept saving the file in `details.path` while your command ran; their file is kept and nothing of your command was written | ask again once nobody is saving the project's files |
 | `project_not_found` | no ryueda.json here or above | `cd` into the project, use `-C path`, or `ryueda init` |
 | `project_exists` | `init` in a folder that has a project | use it; don't init again |
 | `check_failed` | a release, an import or a board command refused for the errors a check found | its `details` list them; fix each, then try again |

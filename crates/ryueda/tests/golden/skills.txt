@@ -1,2 +1,2 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-skills 30 b60b40f0f8d6
+skills 30 3fc39df45b65

@@ -392,8 +392,11 @@ pub fn keep(session: &mut Session) -> Result<()> {
     if let Err(e) = put {
         // Part way (ryueda 15.B): the session takes in what is on disk, so
         // the log sees the files that did change and undo takes them back;
-        // the failure is the answer.
-        let _ = session.reload();
+        // the failure is the answer. A file somebody saved meanwhile
+        // (#2747) is the server's to take in, once it has taken this back.
+        if ryu_doc::source::changed_under(&root).is_none() {
+            let _ = session.reread();
+        }
         return Err(e);
     }
     session.phase("write.files", t.elapsed());

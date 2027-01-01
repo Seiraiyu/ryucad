@@ -1284,6 +1284,7 @@ details! {
     DrcSameNetSpacing => [
         key("layer", Str, "The copper layer of the closest gap."),
         key("distance_nm", Num, "The copper distance, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The same-net spacing the pair's kinds need, in nanometres."),
         key("kinds", Str, "The pair's kinds, the lesser first (`smd_pad/via`)."),
         key("rule", Str, "Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
@@ -1292,6 +1293,7 @@ details! {
     ],
     DrcHoleSpacing => [
         key("distance_nm", Num, "The gap between the holes' walls, in nanometres: 0 when they overlap."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The hole spacing asked for, in nanometres."),
         key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
         key("overlapping", Num, "How many holes overlap, when it is three or more."),
@@ -1301,6 +1303,7 @@ details! {
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
         key("distance_nm", Num, "The gap to the hole wall, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("exact", Bool, "Whether the distance is exact."),
         key("bound_nm", Any, "The distance's bound, in nanometres, when it isn't exact."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
@@ -1475,6 +1478,7 @@ details! {
         key("parts", Arr, "The two parts, as `<board>:<designator>`."),
         key("facing", Str, "`side`, `end` or `side_end`: how the two bodies face."),
         key("distance_nm", Num, "The bodies' distance, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The spacing the rule asks for this facing, in nanometres."),
         key("vertical_nm", Num, "The height gap the rule asks, when it sets one."),
         key("rule", Str, "The rule's source (`rule:<id>`, `class:<id>`, `board`)."),
@@ -1552,6 +1556,7 @@ details! {
     SilkOverPad => [
         key("layer", Str, "The silk layer."),
         key("distance_nm", Num, "The silk's distance from the opening, 0 where it touches or overlaps, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The silk to mask clearance asked, in nanometres."),
         key("rule", Str, "Where that came from."),
         key("rule_kind", Str, "`silk_to_mask`."),
@@ -1563,6 +1568,7 @@ details! {
     SilkOverVia => [
         key("layer", Str, "The silk layer."),
         key("distance_nm", Num, "The silk's distance from the via's disc, 0 where it touches, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The silk to via clearance asked, in nanometres."),
         key("rule", Str, "Where that came from."),
         key("rule_kind", Str, "`silk_to_via`."),
@@ -1574,6 +1580,7 @@ details! {
     SilkOverlap => [
         key("layer", Str, "The silk layer."),
         key("distance_nm", Num, "The two silks' distance, 0 where they touch, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The silk to silk clearance asked, in nanometres."),
         key("rule", Str, "Where that came from."),
         key("rule_kind", Str, "`silk_to_silk`."),
