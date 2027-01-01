@@ -349,7 +349,7 @@ pub fn answer(
     let refreshing = std::time::Instant::now();
     let external = {
         let _s = crate::profile::stage("refresh");
-        session.refresh_changes()?
+        ryu_session::fresh::before_request(|| session.refresh_changes())?
     };
     // The freshness scan apart from the request's own work, in the
     // daemon's timings (#981: `daemon status --timings`).
@@ -5408,7 +5408,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
 pub fn settle(slot: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {
     let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
-        let external = s.refresh_changes()?;
+        let external = ryu_session::fresh::before_request(|| s.refresh_changes())?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
             let mut kept = Kept::default();
