@@ -45,6 +45,7 @@ pub mod drawings;
 pub mod exchange;
 pub mod forms;
 pub mod model;
+pub mod opening;
 pub mod parameters;
 pub mod pdm;
 mod route;
@@ -417,6 +418,8 @@ pub struct Workspace {
     /// The tree's rows, kept while what they are built from is unchanged
     /// (`ui::tiles::tree::rows`, #1503).
     pub(crate) tree_rows: std::sync::Mutex<crate::core::tree::Cached>,
+    /// What the window opens and had open.
+    pub opening: opening::Opening,
 }
 
 impl Workspace {
@@ -470,7 +473,9 @@ impl Workspace {
             retry: None,
             hover: Default::default(),
             tree_rows: Default::default(),
+            opening: Default::default(),
         };
+        ws.opening.found = ws.myself().and_then(|m| m.focus.clone());
         ws.load();
         Ok(ws)
     }
@@ -481,6 +486,7 @@ impl Workspace {
         self.model.loading.clear();
         self.model.again.clear();
         self.model.asked_at.clear();
+        self.opening.asked_uses = false;
         self.send(Request::ProjectInfo {}, Route::Model(model::Asked::Info));
         self.send(Request::PartList {}, Route::Model(model::Asked::Parts));
         self.read_drawn();
@@ -532,9 +538,10 @@ impl Workspace {
         self.model.unit()
     }
 
-    /// Shows `part` in this window, or (with `None`) the project's model,
+    /// Shows `part` in this window, or (with `None`) the whole project,
     /// through `view.focus`: the window follows when the session says so,
-    /// as it does when an agent sets it.
+    /// as it does when an agent sets it. What the person opens goes by
+    /// [`Workspace::open_part`], which remembers the way.
     pub fn set_focus(&mut self, part: Option<String>) {
         let req = Request::ViewFocus {
             project: part.is_none(),
@@ -595,7 +602,7 @@ impl Workspace {
     /// not shown: choosing its feature shows the part itself.
     pub fn show_part(&mut self, part: &str) {
         if !self.model.shown().contains(&part) {
-            self.set_focus(Some(part.to_owned()));
+            self.open_part(Some(part.to_owned()), None);
         }
     }
 
@@ -728,8 +735,9 @@ impl Workspace {
         }
         let want = self.myself().and_then(|m| m.focus.clone());
         let waited = self.model.opening.clone();
+        let was = self.model.focus.clone();
         match self.model.open(want) {
-            Opened::Already => {}
+            Opened::Already => self.arrived(was, false),
             Opened::Waits => {
                 if self.model.opening != waited
                     && let Some(f) = self.model.opening.clone()
@@ -739,6 +747,7 @@ impl Workspace {
             }
             Opened::Now => {
                 self.view.refocused = true;
+                self.arrived(was, true);
                 // The BOM tab shows what the window shows, and so does the
                 // appearance.
                 self.reload_bom();
@@ -1245,12 +1254,23 @@ impl Workspace {
     /// not one per notification. In the order `model.changed` asked
     /// before.
     fn flush_stale(&mut self) {
+        self.model.follow_uses();
         let s = std::mem::take(&mut self.stale);
         if self.lost {
             return; // reconnecting asks for everything
         }
         if s.part_list {
             self.send(Request::PartList {}, Route::Model(model::Asked::Parts));
+        }
+        // Who uses what, for the strip: first once something is drawn, so
+        // the window's first picture waits for nothing, then whenever it
+        // moved.
+        let first = !self.opening.asked_uses
+            && !self.model.listed.is_empty()
+            && (self.model.drawn().next().is_some() || self.idle());
+        if first || (s.uses && self.opening.asked_uses) {
+            self.opening.asked_uses = true;
+            self.send(Request::PartUses {}, Route::Model(model::Asked::Uses));
         }
         if s.pdm_config {
             self.send(Request::PdmConfig {}, Route::Pdm(pdm::Asked::PdmConfig));
@@ -1617,7 +1637,9 @@ impl Workspace {
                     };
                     let mut l = Listed::from_json(report);
                     l.features = report["features"].as_array().map_or(0, Vec::len);
-                    self.model.listed.insert(id.to_owned(), l);
+                    if self.model.listed.insert(id.to_owned(), l).is_none() {
+                        self.model.uses_moved = true;
+                    }
                     // What the window hasn't loaded and doesn't show stays
                     // a line in the tree.
                     let shown = self.model.shown().contains(&id);
@@ -1643,6 +1665,9 @@ impl Workspace {
                     if self.model.gone.is_some() && self.model.gone.as_deref() == id.as_str() {
                         self.view.refocused = true;
                     }
+                }
+                if params["uses_changed"] == true {
+                    self.stale.uses = true;
                 }
                 // What the working files differ by changed with them, and
                 // so may their damage (a conflict record comes and goes
