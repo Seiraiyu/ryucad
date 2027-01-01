@@ -122,23 +122,24 @@ fn left_behind(session: &Session, ids: Option<&[Id]>) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for mut left in crate::git::left_where_it_was(&repo, &working)? {
         if let Some(ids) = ids {
-            left.files.retain(
-                |f| match f.rsplit_once("parts/").map(|x| x.1.split_once('/')) {
-                    Some(Some((p, _))) => ids.iter().any(|id| id.as_str() == p),
-                    _ => true,
-                },
-            );
+            left.files.retain(|f| {
+                let part = f.strip_prefix("parts/").and_then(|f| f.split_once('/'));
+                part.is_none_or(|(p, _)| ids.iter().any(|id| id.as_str() == p))
+            });
         }
         if left.files.is_empty() {
             continue;
         }
+        let files: Vec<String> = (left.files.iter())
+            .map(|f| format!("{}{f}", left.folder))
+            .collect();
         let was = if left.known { "was" } else { "may have been" };
         out.push(json!({
             "code": "files_left_behind", "severity": severity("files_left_behind"),
-            "files": left.files,
+            "files": files,
             "message": format!(
                 "{} project file(s) are in a folder this project {was} in before it moved, so it doesn't have them: {} (move what it needs into the project with `git mv`, or `git rm` them)",
-                left.files.len(), crate::validate::named(&left.files)
+                files.len(), crate::validate::named(&files)
             ),
         }));
     }
