@@ -12,6 +12,7 @@ use common::{
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use ryu_app::testing::drawn_afresh;
 use ryueda_app::core::view3d::View;
 use ryueda_app::ui::app::App;
 use serde_json::json;
@@ -440,7 +441,7 @@ fn board3d_looks_as_it_did_light() {
     }
     let root = project("snapshot-board3d", &ryucad_exe());
     let mut h = meshed_shown(&root, false);
-    looks_as_it_did(&h.render().unwrap(), "board3d-light");
+    looks_as_it_did(&drawn_afresh(&mut h), "board3d-light");
 }
 
 /// The 3D tile's controls are named (ryucad 11.E's rule), the
@@ -500,7 +501,7 @@ fn board3d_review_pictures() {
     let mut shots = Vec::new();
     for dark in [false, true] {
         let mut h = meshed_shown(&root, dark);
-        shots.push(h.render().unwrap());
+        shots.push(drawn_afresh(&mut h));
     }
     let (w, h) = shots[0].dimensions();
     let mut sheet = image::RgbaImage::new(w * 2, h);
@@ -538,7 +539,7 @@ fn a_pad_and_a_component_mark_their_part_in_3d() {
         w.select_refs(refs, ryueda_app::core::window::Mode::Replace);
         h.event(egui::Event::PointerGone);
         h.run_steps(4);
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         let ppp = h.ctx.pixels_per_point();
         image::imageops::crop_imm(
             &img,

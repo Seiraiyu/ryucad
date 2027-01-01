@@ -153,6 +153,15 @@ pub(crate) fn check_instance(
                 .with("param", "of"),
         );
     }
+    // A batch adding another of what it just placed: found placeable, with
+    // nothing else written since (#1931).
+    let at = (i.part.clone(), i.rev.clone());
+    if session
+        .growing(pid)
+        .is_some_and(|g| g.placeable.contains(&at))
+    {
+        return Ok(());
+    }
     match &i.rev {
         Rev::Working => {
             let mut project = session.project().clone();

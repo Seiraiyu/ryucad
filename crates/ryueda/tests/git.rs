@@ -652,6 +652,115 @@ fn a_librarys_fetch_signs_in_as_the_projects_repository_says() {
     }
 }
 
+/// #2687: while an address is in conflict, its three sides' credentials
+/// are in no `git diff` and no answer, whatever form they have; nor when
+/// the manifest holds Git's own conflict markers.
+#[test]
+fn a_conflict_over_an_address_shows_no_sides_credential() {
+    // Each side's own credential: a password, a user name, and a token in
+    // a query, under a name `check` knows and under one it doesn't.
+    let url = |form: usize, side: &str| {
+        let s = format!("s3cret-{side}");
+        match form {
+            0 => format!("ssh://git:{s}@h.invalid/a.git"),
+            1 => format!("https://{s}@h.invalid/a.git"),
+            2 => format!("https://h.invalid/a.git?token={s}"),
+            3 => format!("https://h.invalid/a.git?key={s}"),
+            _ => format!("git:{s}@h.invalid:a.git"),
+        }
+    };
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        let board = top.join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        git(&top, &["init", "-q", "-b", "main"]);
+        assert_eq!(ryueda(&board, &run, daemon, &["init"]).0, 0);
+        assert_eq!(ryueda(&board, &run, daemon, &["git", "install"]).0, 0);
+        let at = board.join("ryueda.json");
+        let write = |side: &str| {
+            let mut m: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+            m["format"] = json!(3);
+            m["libraries"] = (0..5)
+                .map(|i| {
+                    let id = format!("{i}").repeat(32);
+                    let l = json!({"path": "", "project": id, "url": url(i, side)});
+                    (format!("l{i}"), l)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            std::fs::write(&at, serde_json::to_string_pretty(&m).unwrap() + "\n").unwrap();
+            git(&top, &["add", "-A"]);
+            git(&top, &["commit", "-q", "-m", side]);
+        };
+        write("base");
+        git(&top, &["checkout", "-q", "-b", "theirs"]);
+        write("theirs");
+        git(&top, &["checkout", "-q", "main"]);
+        write("ours");
+        let (clean, said) = git_try(&top, &[], &["merge", "--no-edit", "theirs"]);
+        assert!(!clean, "{said}");
+        let kept = std::fs::read_to_string(&at).unwrap();
+        for side in ["base", "ours", "theirs"] {
+            assert!(
+                kept.matches(&format!("s3cret-{side}")).count() >= 5,
+                "{kept}"
+            );
+        }
+        let said_by_git = |args: &[&str]| {
+            let out = git_command(&top).args(args).output().unwrap();
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        };
+        for args in [
+            &["diff"][..],
+            &["diff", "HEAD"],
+            &["diff", "--base"],
+            &["diff", "--ours"],
+            &["diff", "--theirs"],
+            &["log", "-p", "--all"],
+        ] {
+            let said = said_by_git(args);
+            assert!(said.contains("credential hidden"), "{args:?}: {said}");
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        }
+        for args in [
+            &["merge", "status"][..],
+            &["check"],
+            &["doctor"],
+            &["diff"],
+            &["lib", "list"],
+            &["git", "textconv", "ryueda.json"],
+        ] {
+            let out = ryueda_cmd(&board, &run, daemon, args).output().unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+            if args[0] == "merge" {
+                assert_eq!(out.status.code(), Some(0), "{said}");
+                assert!(said.matches("h.invalid").count() >= 15, "{args:?}: {said}");
+            }
+        }
+        let marked = kept.replacen('{', "{\n<<<<<<< ours", 1);
+        std::fs::write(&at, marked).unwrap();
+        let said = said_by_git(&["diff"]);
+        assert!(
+            said.contains("credential hidden") && !said.contains("s3cret"),
+            "{said}"
+        );
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
 #[test]
 fn an_unfinished_merge_fails_check() {
     let dir = tempfile::tempdir().unwrap();
