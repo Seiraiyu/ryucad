@@ -184,12 +184,15 @@ fn chosen(
                 let mut x = (kept.as_ref()).map_or_else(|| now(p, factor), |t| t.value);
                 let unread = std::cell::Cell::new(false);
                 // A field with no number in it is the plane's as it was.
+                let shown = ryu_app::number::Shown::new(kept.is_some());
                 let read = |text: &str| {
-                    let n = ryu_app::number::read(text);
+                    let n = shown.read(text);
                     unread.set(n.is_none());
                     Some(n.unwrap_or_else(|| now(&before, factor)))
                 };
-                let v = look(egui::DragValue::new(&mut x)).custom_parser(read);
+                let v = look(egui::DragValue::new(&mut x))
+                    .custom_formatter(|n, decimals| shown.write(n, decimals))
+                    .custom_parser(read);
                 let r = pairs.field(ui, label, false, |ui| ui.add(v));
                 r.widget_info(|| {
                     let said = format!("plane {} {what}", k + 1);
@@ -426,6 +429,53 @@ mod tests {
                     assert!(is_at(written, want), "{what} {text}, {how}: {written:?}");
                     assert_eq!((*writes, p), (1, written), "{what} {text}, {how}");
                 }
+            }
+        }
+    }
+
+    /// Passing through the fields writes nothing, though each shows its
+    /// value rounded (#2809).
+    #[test]
+    fn a_value_only_passed_through_is_left_whole() {
+        let start = Plane::new([0.0; 3], [1.0, 0.0, 0.0]).unwrap();
+        let start = start.with_angles(59.036_243, 12.345_678);
+        let start = start.with_offset(0.012_345_678_9);
+        for (how, leave) in WAYS {
+            for what in ["offset", "azimuth", "elevation"] {
+                let mut h = tile(start);
+                h.get_by_label(&format!("plane 1 {what}")).click();
+                h.run_steps(3);
+                leave(&mut h);
+                h.run_steps(4);
+                let (p, _, writes, _) = h.state();
+                assert_eq!((*p, *writes), (start, 0), "{what}, {how}");
+            }
+        }
+        let mut h = tile(start);
+        for _ in 0..8 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        }
+        assert_eq!((h.state().0, h.state().2), (start, 0), "Tab through all");
+    }
+
+    /// A digit typed past what the field shows and deleted again is gone:
+    /// what is written is what the field says.
+    #[test]
+    fn a_digit_deleted_is_not_kept() {
+        for (what, text, want) in [
+            ("offset", "1.23456<", [1.2345, 0.0, 0.0]),
+            ("azimuth", "30.1234<", [0.0, 30.123, 0.0]),
+            ("elevation", "15.1234<", [0.0, 0.0, 15.123]),
+        ] {
+            for (how, leave) in &WAYS[..3] {
+                let mut h = tile(x_plane());
+                typed(&mut h, what, text);
+                leave(&mut h);
+                h.run_steps(4);
+                let (_, _, writes, written) = h.state();
+                assert!(is_at(written, want), "{what}, {how}: {written:?}");
+                assert_eq!(*writes, 1, "{what}, {how}");
             }
         }
     }

@@ -24,6 +24,10 @@ mod buck_bodies;
 mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
+#[path = "support/dogfood.rs"]
+mod dogfood;
+#[path = "support/dogfood_board.rs"]
+mod dogfood_board;
 #[path = "support/draw.rs"]
 mod draw;
 #[path = "support/enclosure_board.rs"]
@@ -482,6 +486,61 @@ fn assert_off_centre(drc: &Value, id: &str, want: &[(&str, &str)]) -> Value {
     rest
 }
 
+/// What each committed board may still hold under the default rules, by
+/// code (ryueda 16.K): none an error, and nothing that isn't here. Off
+/// centre is Allegro's alone (question 1962); the RP2040's tracks under
+/// parts had no way round that added nothing else. Waived findings aren't
+/// counted.
+const HOLDS: &[(&str, &[(&str, usize)])] = &[
+    // `notch`, `rules`, `place` and `pour` are built on the breakout.
+    ("breakout", &[("drc_connect_off_centre", 1)]),
+    ("four", &[("drc_connect_off_centre", 3)]),
+    ("notch", &[("drc_connect_off_centre", 1)]),
+    // Its clearances and widths are waived, which is what it is for.
+    ("rules", &[("drc_connect_off_centre", 1)]),
+    // The text put on the back lies over a via, so the golden holds one.
+    (
+        "place",
+        &[("drc_connect_off_centre", 1), ("silk_over_via", 1)],
+    ),
+    // A small pour round U1: pads with too few spokes, and one beside it.
+    (
+        "pour",
+        &[
+            ("drc_connect_off_centre", 1),
+            ("pour_thermal_starved", 4),
+            ("smd_to_plane", 1),
+        ],
+    ),
+    ("buck", &[]),
+    ("enclosure", &[]),
+    // Tracks under parts that had no way round, as agreed for this board,
+    // and four that meet a pad off its middle (question 1962).
+    (
+        "rp2040",
+        &[("drc_connect_off_centre", 4), ("drc_under_part", 18)],
+    ),
+    ("dogfood", &[]),
+];
+
+/// Asserts a board's DRC, an answer or a refusal, against [`HOLDS`].
+fn assert_holds(board: &str, drc: &Value) {
+    let report = [drc, &drc["result"], &drc["error"]["details"]["report"]]
+        .into_iter()
+        .find(|v| v["findings"].is_array())
+        .unwrap();
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in report["findings"].as_array().unwrap() {
+        if !f["waived"].is_object() {
+            assert_ne!(f["severity"], "error", "{board}: {f}");
+            *by.entry(f["code"].as_str().unwrap()).or_default() += 1;
+        }
+    }
+    let got: Vec<(&str, usize)> = by.into_iter().collect();
+    let (_, want) = HOLDS.iter().find(|(b, _)| *b == board).unwrap();
+    assert_eq!(got, *want, "{board}");
+}
+
 /// The breakout's DRC as agent round 5.D left it: no error and, since
 /// 16.B moved C1's designator inside the outline and hid J1's, nothing
 /// beyond its off-centre connections (#1280's two `silk_off_board`s
@@ -549,6 +608,7 @@ fn boards(golden: &mut Golden, at: &Path) {
         };
         // No error, so `board drc` answers rather than refusing.
         let mut drc = ryueda(&board, threads, &["board", "drc", id]);
+        assert_holds("breakout", &drc);
         assert_breakout_silk_only(&drc, BREAKOUT_OFF_CENTRE);
         if let Some(o) = drc.as_object_mut() {
             o.remove("revision");
@@ -674,6 +734,7 @@ fn four_layers(golden: &mut Golden, at: &Path) {
             blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned()
         };
         let mut drc = ryueda(&board, threads, &["board", "drc", id]);
+        assert_holds("four", &drc);
         assert_breakout_silk_only(&drc, FOUR_OFF_CENTRE);
         if let Some(o) = drc.as_object_mut() {
             o.remove("revision");
@@ -1054,6 +1115,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         ));
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_holds("buck", &drc);
         assert_eq!(
             unwaived(&assert_off_centre(&drc, id, BUCK_OFF_CENTRE)),
             serde_json::json!([]),
@@ -1674,6 +1736,7 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
         }
         let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_holds("enclosure", &drc);
         // Hashed as every exported file is: a release stamps its version in.
         let ipc = ipc2581_hash(&board, threads, id);
         ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
@@ -1955,11 +2018,12 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
             );
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        // Besides its off-centre entries, the RP2040 holds 16.D's copper
-        // and SMT pad warnings, and 16.E's under-part ones, until 16.F's
-        // router clears them (#1883;
-        // cli's RP2040_16D counts them). They stay in its DRC, hashed
-        // below: no waiver.
+        if !searched {
+            assert_holds("rp2040", &drc);
+        }
+        // Besides its off-centre entries, the RP2040 holds 16.E's
+        // under-part warnings (cli's RP2040_UNDER_PART counts them). They
+        // stay in its DRC, hashed below: no waiver.
         let rest: Vec<serde_json::Value> = unwaived(&assert_off_centre(
             &drc,
             id,
@@ -1968,9 +2032,7 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|f| {
-            !(RP2040_16D.contains(&f["code"].as_str().unwrap()) && f["severity"] == "warning")
-        })
+        .filter(|f| !(f["code"] == "drc_under_part" && f["severity"] == "warning"))
         .cloned()
         .collect();
         assert_eq!(rest, Vec::<serde_json::Value>::new(), "{drc}");
@@ -2134,6 +2196,7 @@ fn notch_board(golden: &mut Golden, at: &Path) {
         };
         let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_holds("notch", &drc);
         assert_eq!(drc["errors"], 0, "{drc}");
         ryueda(
             &board,
@@ -2230,6 +2293,7 @@ fn rules(golden: &mut Golden, at: &Path) {
         };
         let show = strip(ryueda(&board, threads, &["board", "rules", "show", id]));
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_holds("rules", &drc);
         assert_eq!(drc["errors"], 0, "{drc}");
         let measure = strip(ryueda(
             &board,
@@ -2254,6 +2318,41 @@ fn rules(golden: &mut Golden, at: &Path) {
     golden
         .got
         .insert("board.rules.export.manifest.json".into(), manifest);
+}
+
+/// ryueda 16.K: the dogfood board's faults as `board drc` gives them, 30 of
+/// its 39 (lint says the rest), and the board mended, each asked on one thread and eight.
+fn dogfood_faults(golden: &mut Golden, at: &Path) {
+    let id = dogfood_board::BOARD;
+    let board = at.join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    // The project's ID is drawn at random, and is in every revision.
+    let ask = |what: &str| {
+        let [one, eight] = [1, 8].map(|threads| {
+            let v = ryueda_out(&board, threads, &["board", what, id], &[]);
+            let mut v = match v["ok"] == true {
+                true => v["result"].clone(),
+                false => v["error"]["details"]["report"].clone(),
+            };
+            v.as_object_mut().unwrap().remove("revision");
+            v
+        });
+        assert_eq!(one, eight, "{what}");
+        one
+    };
+    ryueda(&board, 8, &["init", "--no-agents-md"]);
+    dogfood::made(&board, |args| ryueda(&board, 8, args));
+    let faults = ask("drc");
+    assert_eq!(faults["findings"].as_array().unwrap().len(), 30, "{faults}");
+    golden.json("board.dogfood.drc", &faults);
+    dogfood::batch(&board, &dogfood_board::repairs(), &[], |args| {
+        ryueda(&board, 8, args)
+    });
+    let mended = ask("drc");
+    assert_holds("dogfood", &mended);
+    golden.json("board.dogfood.mended.drc", &mended);
+    golden.json("board.dogfood.mended.show", &ask("show"));
+    golden.json("board.dogfood.mended.lint", &ask("lint"));
 }
 
 /// ryueda 16.B: the breakout under opening, via and silk rules, one
@@ -2427,6 +2526,7 @@ fn placed(golden: &mut Golden, at: &Path) {
             &["board", "drawing", "add", id, "--ops", &line],
         );
         let mut drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        assert_holds("place", &drc);
         if let Some(o) = drc["result"].as_object_mut() {
             o.remove("revision");
         }
@@ -2538,6 +2638,7 @@ fn pours(golden: &mut Golden, at: &Path) {
         );
         let show = strip(ryueda(&board, threads, &["board", "show", id, "--pours"]));
         let mut drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        assert_holds("pour", &drc);
         if let Some(o) = drc["result"].as_object_mut() {
             o.remove("revision");
         }
@@ -3701,6 +3802,8 @@ fn the_lanes_are_bit_exact() {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/rp2040-round");
     let id = rp2040_board::BOARD;
+    // 0.22 mm above 24.B's: the pair's two lanes are 0.3 mm wide by the
+    // board's `pair.width` (ryueda 16.K), and the band clears C8 and C9.
     let free = [
         "--dry-run",
         "board",
@@ -3721,9 +3824,9 @@ fn the_lanes_are_bit_exact() {
         "--net",
         "swclk",
         "--through",
-        "19.6,16.08",
+        "19.6,16.3",
         "--through",
-        "29.3,16.08",
+        "29.3,16.3",
         "--layer",
         "bottom",
         "--ends",
@@ -4623,6 +4726,17 @@ fn dfa(golden: &mut Golden, at: &Path) {
 /// footprints and the notch. In a test of their own (#1301): in
 /// `netlists_and_erc_are_bit_exact` they took that test to 264-281 s,
 /// past nextest's 300 s on macOS and Windows' 45-minute shard.
+#[test]
+fn the_dogfood_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/dogfood.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    dogfood_faults(&mut golden, dir.path());
+    golden.finish();
+}
+
 #[test]
 fn the_boards_are_bit_exact() {
     let mut golden = Golden::new(concat!(
@@ -6734,26 +6848,14 @@ const FOUR_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/gnd_in1", "via/g_stack"),
     ("track/v33_main", "C1/1"),
 ];
-/// The codes of 16.D's copper and SMT pad warnings the RP2040 holds
-/// until 16.F's router clears them (#1883).
-const RP2040_16D: &[&str] = &[
-    "copper_acute_angle",
-    // ryueda 16.E's under-part warnings (cause A; cli counts them by part,
-    // RP2040_UNDER_PART): tracks and vias under non-fine-pitch parts.
-    "drc_under_part",
-    "smd_entry",
-    "smd_neck",
-    "smd_to_corner",
-    "smd_to_plane",
-];
 /// None since 16.D deleted the buck's 1 mm GND track from U1/7, which
-/// the top pour joins already (its smd_neck); the RP2040's still are.
+/// the top pour joins already (its smd_neck).
 const BUCK_OFF_CENTRE: &[(&str, &str)] = &[];
 const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/r112-0", "J7/1"),
-    ("track/r114-0", "C13/1"),
     ("track/r218-0", "J6/6@p6"),
     ("track/r219-0", "J6/6@p13"),
+    ("track/v11b0-0", "C2/1"),
 ];
 
 /// ryueda 15.F: the shipped skills hash the same on every platform (the
@@ -6767,4 +6869,223 @@ fn the_skills_hash_the_same_everywhere() {
         .got
         .insert("skills".to_owned(), format!("{} {}", s.files.len(), s.hash));
     golden.finish();
+}
+
+/// What `board fanout` of every rail's pads did on each committed board,
+/// its copper but its pours taken off, before its vias kept room from
+/// pads (ryueda 16.K, main's at 2026-12-31): the pads left without a via,
+/// and those whose via was under another part's courtyard.
+const FANS: &[(&str, usize, &[&str])] = &[
+    ("breakout", 0, &["C2/1"]),
+    ("rules", 0, &["C2/1", "U2/1"]),
+    ("place", 0, &["C2/1"]),
+    ("pour", 0, &["C2/1"]),
+    ("four", 0, &["C2/1"]),
+    ("notch", 0, &["C2/1"]),
+    ("buck", 0, &["L1/2"]),
+    ("enclosure", 0, &["L1/2"]),
+    (
+        "rp2040",
+        8,
+        &[
+            "C10/2", "C11/1", "C18/2", "C5/2", "C9/1", "C9/2", "D1/2", "D3/2", "JP1/2", "JP4/1",
+            "R4/2", "R7/1", "SW1/2@p3", "U2/1", "U3/22", "U3/23", "Y1/4",
+        ],
+    ),
+    (
+        "rp2040-round",
+        8,
+        &[
+            "C1/2", "C11/1", "C11/2", "C12/1", "C12/2", "C18/2", "C4/1", "C4/2", "C9/1", "C9/2",
+            "D1/2", "D3/2", "JP1/2", "JP4/1", "R7/1", "SW1/2@p3", "U2/1", "U3/22", "U3/44",
+            "U3/45", "U3/48", "U3/49", "Y1/4",
+        ],
+    ),
+    (
+        "rp2040-tc",
+        8,
+        &[
+            "C10/2", "C11/1", "C18/2", "C5/2", "C9/1", "C9/2", "D1/2", "D3/2", "JP1/2", "JP4/1",
+            "R4/2", "R7/1", "SW1/2@p3", "U2/1", "U3/22", "U3/23", "Y1/4",
+        ],
+    ),
+    (
+        "rp2040-searched",
+        13,
+        &[
+            "C1/2", "C11/1", "C11/2", "C12/1", "C12/2", "C18/2", "C2/1", "C2/2", "C4/1", "C4/2",
+            "C5/2", "C9/1", "C9/2", "D1/2", "D3/2", "J6/5", "JP1/2", "JP4/1", "R7/1", "R9/1",
+            "U2/1", "U3/22", "U3/23", "U3/42", "U3/44",
+        ],
+    ),
+    ("dogfood", 0, &[]),
+];
+
+/// Fanouts' vias keep room from pads at no cost elsewhere (ryueda 16.K):
+/// on each committed board none is left that [`FANS`] doesn't count, and
+/// no via is under another part's pads or body, its courtyard, but
+/// where one was. Release only, as the boards are built.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn fanouts_on_the_committed_boards_leave_no_more_and_cross_no_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let start = |name: &str, fixture: &str| {
+        let dir = tmp.path().join(name);
+        copy_dir(&data.join("cli-fixtures").join(fixture), &dir);
+        dir.join("board")
+    };
+    let run = |dir: &Path, cmds: Vec<Vec<String>>| {
+        for args in cmds {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(dir, 8, &args);
+        }
+    };
+    let words = |l: &str| l.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let mut boards: Vec<(&str, &str, std::path::PathBuf)> = Vec::new();
+    let id = breakout_board::BOARD;
+    for (name, more) in [
+        ("breakout", vec![]),
+        ("rules", vec!["board rules set ID clearance=0.3mm"]),
+        (
+            "place",
+            vec![
+                "board place ID R2 --near R1/2 --within 3mm --ref-at 0,1.9225 --ref-rotation 90",
+                "board keepout add ID --rect 15.5,0.2,16.3,1 --keep vias --id k1",
+            ],
+        ),
+        (
+            "pour",
+            vec!["board pour add ID --net rail:gnd --layer bottom --whole --id gnd"],
+        ),
+    ] {
+        let dir = start(name, "breakout");
+        run(&dir, breakout_board::script());
+        run(
+            &dir,
+            more.iter().map(|l| words(&l.replace("ID", id))).collect(),
+        );
+        boards.push((name, id, dir));
+    }
+    let four = start("four", "breakout");
+    run(&four, breakout_board::script());
+    for args in FOUR {
+        ryueda(&four, 8, args);
+    }
+    boards.push(("four", id, four));
+    let notch = start("notch", "breakout");
+    for (path, text) in notch_board::footprints() {
+        std::fs::write(notch.join(path), text).unwrap();
+    }
+    run(&notch, breakout_board::script());
+    boards.push(("notch", notch_board::BOARD, notch));
+    boards.push(("buck", buck_board::BOARD, start("buck", "buck-board")));
+    let enclosure = start("enclosure", "buck-board");
+    let envelope = data.join("envelope/enclosure.envelope.json");
+    let envelope = envelope.to_string_lossy();
+    run(
+        &enclosure,
+        enclosure_board::script()
+            .into_iter()
+            .map(|c| {
+                c.iter()
+                    .map(|a| a.replace("{envelope}", &envelope))
+                    .collect()
+            })
+            .collect(),
+    );
+    boards.push(("enclosure", enclosure_board::BOARD, enclosure));
+    for (name, fixture) in [
+        ("rp2040", "rp2040-placed"),
+        ("rp2040-round", "rp2040-round"),
+        ("rp2040-tc", "rp2040-tc-placed"),
+        ("rp2040-searched", "rp2040-searched-open"),
+    ] {
+        boards.push((name, rp2040_board::BOARD, start(name, fixture)));
+    }
+    let lights = tmp.path().join("dogfood").join("board");
+    std::fs::create_dir_all(&lights).unwrap();
+    ryueda(&lights, 1, &["init", "--no-agents-md"]);
+    dogfood::made(&lights, |args| ryueda(&lights, 8, args));
+    boards.push(("dogfood", dogfood_board::BOARD, lights));
+
+    let mut got = Vec::new();
+    for (name, id, dir) in &boards {
+        for kind in ["tracks", "vias"] {
+            let at = dir.join("boards").join(id).join(kind);
+            if at.exists() {
+                std::fs::remove_dir_all(at).unwrap();
+            }
+        }
+        let show = ryueda(dir, 8, &["board", "show", id]);
+        let mut args = vec!["--dry-run", "board", "fanout", id];
+        for net in show["nets"].as_object().unwrap().keys() {
+            if net.starts_with("rail:") {
+                args.extend(["--net", net]);
+            }
+        }
+        let v = ryueda(dir, 8, &args);
+        let scene = ryueda(dir, 8, &["board", "scene", id]);
+        let under = (v["fanned"].as_array().unwrap().iter())
+            .filter(|f| under_another(&scene, id, f))
+            .map(|f| f["pad"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let left = v["left"].as_array().unwrap().len();
+        eprintln!(
+            "    (\"{name}\", {left}, &{under:?}), // {} fanned",
+            v["fanned"].as_array().unwrap().len()
+        );
+        got.push((*name, left, under));
+    }
+    for ((name, left, under), (board, was_left, was_under)) in got.iter().zip(FANS) {
+        assert_eq!(name, board);
+        assert!(left <= was_left, "{name}: {left} left, {was_left} before");
+        for pad in under {
+            assert!(was_under.contains(&pad.as_str()), "{name}: {pad}");
+        }
+    }
+    assert_eq!(got.len(), FANS.len());
+}
+
+/// Whether a fanned pad's via touches the courtyard of a part not its own
+/// (a through via: on either side).
+fn under_another(scene: &Value, board: &str, fanned: &Value) -> bool {
+    let xy = |p: &Value| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+    let (x, y) = xy(&fanned["via"]["at"]);
+    // The presets' via, 0.6 mm across, less a micrometre: the scene draws a
+    // courtyard's line with its corners as chords, up to 0.12 um wide of it,
+    // and a via may stand right at the line.
+    let r = 299_000.0;
+    let pad = fanned["pad"].as_str().unwrap();
+    let own = format!("{board}:{}", pad.split('/').next().unwrap());
+    (scene["owners"].as_array().unwrap().iter())
+        .filter(|o| o["kind"] == "part" && o["ref"] != own.as_str())
+        .flat_map(|o| ["courtyard.top", "courtyard.bottom"].map(|l| &o["layers"][l]))
+        .flat_map(|polygons| polygons.as_array().into_iter().flatten())
+        .any(|polygon| {
+            let mut odd = false;
+            for ring in polygon.as_array().unwrap() {
+                let pts: Vec<_> = ring.as_array().unwrap().iter().map(xy).collect();
+                for (i, &(ax, ay)) in pts.iter().enumerate() {
+                    let (bx, by) = pts[(i + 1) % pts.len()];
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let len = dx * dx + dy * dy;
+                    let t = match len > 0.0 {
+                        true => (((x - ax) * dx + (y - ay) * dy) / len).clamp(0.0, 1.0),
+                        false => 0.0,
+                    };
+                    let (px, py) = (ax + t * dx - x, ay + t * dy - y);
+                    if px * px + py * py < r * r {
+                        return true;
+                    }
+                    if (ay > y) != (by > y) && x < ax + (y - ay) * dx / dy {
+                        odd = !odd;
+                    }
+                }
+            }
+            odd
+        })
 }

@@ -7,6 +7,10 @@
     }
   },
   "defaults": {
+    "neck": {
+      "length_max_nm": 13000000,
+      "width_min_nm": 200000
+    },
     "pair": {
       "width_nm": 300000
     }

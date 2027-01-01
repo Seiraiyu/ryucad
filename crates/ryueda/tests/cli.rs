@@ -13834,23 +13834,12 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         under.len(),
         RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>()
     );
-    // ryueda 16.D's copper and SMT pad rules, on by default, find these
-    // warnings in round 8.D's routing (the coxswain's Task 22 ruling: no
-    // waiver, they stay in `board drc`). 16.F's router is to route them
-    // clear (#1883): then this list is empty.
-    let mut by_code: std::collections::BTreeMap<String, usize> = Default::default();
-    for f in &routed {
-        *by_code
-            .entry(f.split(' ').next().unwrap().to_owned())
-            .or_default() += 1;
-    }
-    let by_code: Vec<(&str, usize)> = by_code.iter().map(|(c, n)| (c.as_str(), *n)).collect();
-    assert_eq!(by_code, RP2040_16D, "{d}");
+    // ryueda 16.D's copper and SMT pad rules, on by default, found 74 more
+    // in round 8.D's routing; ryueda 16.K routed them clear (#1883).
+    assert_eq!(routed, Vec::<String>::new(), "{d}");
     assert_eq!(
         s["warnings"],
-        RP2040_OFF_CENTRE.len()
-            + RP2040_16D.iter().map(|(_, n)| n).sum::<usize>()
-            + RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>(),
+        RP2040_OFF_CENTRE.len() + RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>(),
         "{s}"
     );
     // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
@@ -13940,20 +13929,27 @@ fn the_rp2040s_connections_route_without_weaving() {
         let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
         let mut sum = [0usize; 4];
         let mut length = 0i64;
+        let mut narrow: Vec<String> = Vec::new();
         for c in (nets["result"]["connections"].as_array().unwrap().iter()).take(40) {
             let net = c["net"].as_str().unwrap();
             let k = seen.entry(net.to_owned()).or_default();
-            let v = run(&[
-                "board",
-                "route",
-                board,
-                "--connection",
-                &format!("ratsnest:{net}:{k}"),
-                "--width",
-                "0.15",
-                "--dry-run",
-            ]);
+            let connection = format!("ratsnest:{net}:{k}");
+            let ask = ["board", "route", board, "--connection", &connection];
+            let mut v = run(&[&ask[..], &["--width", "0.15", "--dry-run"]].concat());
             *k += 1;
+            // The board's pairs are 0.3 mm (ryueda 16.K, #2385): 0.15 is
+            // refused by that rule, named, and the rules' own width lays it.
+            let refused = &v["error"]["details"]["width"];
+            if refused.is_object() {
+                assert_eq!(
+                    *refused,
+                    json!({"given_nm": 150_000, "least_nm": 300_000, "rule": "board pair.width"}),
+                    "{name} {net}: {v}"
+                );
+                narrow.push(net.to_owned());
+                v = run(&[&ask[..], &["--dry-run"]].concat());
+                assert_eq!(v["ok"], json!(true), "{name} {net}: {v}");
+            }
             if v["ok"] != json!(true) {
                 assert_eq!(v["error"]["code"], "route_blocked", "{name} {net}: {v}");
                 continue;
@@ -13976,14 +13972,16 @@ fn the_rp2040s_connections_route_without_weaving() {
             }
             length += long;
         }
-        (sum, length)
+        (sum, length, narrow)
     };
     let (mut sum, mut length) = ([0usize; 4], 0i64);
+    let mut narrow: Vec<String> = Vec::new();
     std::thread::scope(|s| {
         let runs = ["rp2040-round", "rp2040-searched-open", "rp2040-tc-placed"]
             .map(|name| s.spawn(move || one(name)));
         for r in runs {
-            let (n, l) = r.join().unwrap();
+            let (n, l, refused) = r.join().unwrap();
+            narrow.extend(refused);
             for (s, n) in sum.iter_mut().zip(n) {
                 *s += n;
             }
@@ -13993,11 +13991,51 @@ fn the_rp2040s_connections_route_without_weaving() {
     let [laid, bends, vias, acute] = sum;
     let all = format!("{laid} laid, {bends} bends, {vias} vias, {length} nm, {acute} acute");
     println!("{all}");
+    assert_eq!(narrow, ["n_r5_2", "n_r6_2"], "{all}");
     assert_eq!(laid, 85, "{all}");
     assert_eq!(acute, 0, "{all}");
     assert!(bends <= 420, "{all}");
     assert!(length <= 1_180_000_000, "{all}");
     assert!(vias <= 20, "{all}");
+}
+
+/// ryueda 16.K (#2385): a `--width` under what the rules ask of the net is
+/// refused at once, naming the rule and the width that passes; that width
+/// passes, and so does no `--width` at all.
+#[test]
+fn a_width_under_the_pairs_names_its_rule_and_what_passes() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let ask = |more: &[&str]| {
+        let mut a = vec!["board", "route", rp2040_board::BOARD];
+        a.extend(["--connection", "ratsnest:n_r5_2:0", "--dry-run"]);
+        a.extend(more);
+        p.run_in(&p.daemon, "board", &a).1
+    };
+    let v = ask(&["--width", "0.15"]);
+    let e = &v["error"];
+    assert_eq!(e["code"], "route_blocked", "{v}");
+    assert_eq!(
+        e["message"],
+        "--width 0.15 mm is under the least a track of n_r5_2 may be, 0.3 mm, which board pair.width sets"
+    );
+    assert_eq!(
+        e["details"]["width"],
+        json!({"given_nm": 150_000, "least_nm": 300_000, "rule": "board pair.width"})
+    );
+    let fix = e["details"]["fix"].as_str().unwrap();
+    assert!(
+        fix.starts_with("give --width 0.3mm or more, or leave --width out"),
+        "{fix}"
+    );
+    assert!(e["details"]["searched"].is_null(), "no path helps: {v}");
+    for more in [&["--width", "0.3mm"][..], &[]] {
+        let v = ask(more);
+        assert_eq!(v["ok"], json!(true), "{more:?}: {v}");
+        assert_eq!(
+            v["result"]["tracks"][0]["track"]["width_nm"], 300_000,
+            "{v}"
+        );
+    }
 }
 
 /// ryueda 27.D: a route past a connector's row of pins doesn't thread them
@@ -14024,30 +14062,13 @@ fn a_route_past_a_row_of_pins_does_not_thread_them() {
     assert!(!added.to_string().contains("copper_acute_angle"), "{added}");
 }
 
-/// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
-/// The RP2040's warnings under ryueda 16.D's default rules, by code: what
-/// 16.F's router is to clear (#1883).
-const RP2040_16D: &[(&str, usize)] = &[
-    ("copper_acute_angle", 7),
-    ("smd_entry", 37),
-    ("smd_neck", 2),
-    // 29 since ryueda 16.E: the router keeps off parts' courtyards, so
-    // r40's search (C2/1 to via/v23) takes a path whose first corner is
-    // 127 µm from C2/1; and r207's (D3/2 to via/v3led) bends near D3/2
-    // now that v3led sits clear of J6. 24 since ryueda 27.D, with two
-    // fewer acute angles and pad entries: `--corners 90` leaves no
-    // diagonal beside a pad.
-    ("smd_to_corner", 24),
-    ("smd_to_plane", 4),
-];
-
 /// The RP2040's drc_under_part warnings under ryueda 16.E's default
-/// (`warn`), by part.
+/// (`warn`), by part. ryueda 16.K searched for another way for each: for
+/// these, every one it found added other warnings.
 const RP2040_UNDER_PART: &[(&str, usize)] = &[
     ("C3", 2),
     ("J10", 1),
     ("R10", 1),
-    ("R5", 1),
     ("SW1", 8),
     ("SW2", 3),
     ("U1", 3),
@@ -14056,9 +14077,9 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
     "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom, its nearest end or bend 1708 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top, its nearest end or bend 3257 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track v11b0-0 touches vdosv2vn6l:C2/1 on bottom, its nearest end or bend 320 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
 /// The RP2040 with its Tag-Connect as agent round 23.D routed it
@@ -15182,6 +15203,8 @@ fn a_route_necks_between_pins_by_the_rule() {
         "--search",
         "off",
     ];
+    // The board's own neck (ryueda 16.K's re-route) would let it through.
+    p.ok(&["board", "rules", "unset", id, "neck"]);
     // #1999: one pad in the way: what its copper asks, by which rule, and
     // what the route had: U3's 0.4 mm pitch less half a pad and half of it.
     let e = p.fails(&ask, "route_blocked", 1);
@@ -17979,9 +18002,9 @@ fn the_round_2_band_is_one_command() {
         &nets,
         &[
             "--through",
-            "19.6,16.08",
+            "19.6,16.5",
             "--through",
-            "29.3,16.08",
+            "29.3,16.5",
             "--layer",
             "bottom",
             "--ends",
@@ -17990,13 +18013,21 @@ fn the_round_2_band_is_one_command() {
             "b",
         ],
     ));
-    assert_eq!(v["pitch_nm"]["value"], 300_000, "{v}");
+    // USB's lanes at the board's `pair.width`, 0.3 mm (ryueda 16.K, #2385),
+    // set the pitch; round 2's 16.08 would put the wider band on C9/1.
+    assert_eq!(v["pitch_nm"]["value"], 400_000, "{v}");
     assert_eq!(v["pitch_nm"]["source"], "rules", "{v}");
     let lanes = v["lanes"].as_array().unwrap();
     assert_eq!(lanes.len(), 7, "{v}");
     for (k, (l, net)) in lanes.iter().zip(nets).enumerate() {
         assert_eq!(l["net"], net, "{v}");
-        let want = 16_980_000 - 300_000 * k as i64;
+        let want = 17_700_000 - 400_000 * k as i64;
+        let width = if net.starts_with("usb") {
+            300_000
+        } else {
+            200_000
+        };
+        assert_eq!(l["tracks"][0]["track"]["width_nm"], width, "{v}");
         let pts = l["tracks"][0]["track"]["points"].as_array().unwrap();
         assert_eq!(pts.len(), 2, "{v}");
         for q in pts {
@@ -18015,6 +18046,43 @@ fn the_round_2_band_is_one_command() {
         .collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0]["code"], "drc_pair_gap", "{errors:?}");
+    // Where round 2 laid it, at 16.08, the wider band meets C9: refused,
+    // naming its width and the rule that sets it.
+    let e = p.fails(
+        &lanes_args(
+            &nets,
+            &[
+                "--through",
+                "19.6,16.08",
+                "--through",
+                "29.3,16.08",
+                "--layer",
+                "bottom",
+                "--ends",
+                "free",
+                "--dry-run",
+            ],
+        ),
+        "route_blocked",
+        1,
+    );
+    assert_eq!(
+        e["message"],
+        format!(
+            "nothing legal goes round {id}:C9/1; the band is 2.65 mm wide, 7 lanes 0.4 mm apart \
+             centre to centre, set by usb_dp at 0.3 mm (board pair.width) beside usb_dm at \
+             0.3 mm (board pair.width)"
+        )
+    );
+    let band = &e["details"]["band"];
+    assert_eq!(band["width_nm"], 2_650_000, "{e}");
+    assert_eq!(band["pitch_nm"]["pair"], json!(["usb_dp", "usb_dm"]), "{e}");
+    assert_eq!(
+        band["lanes"][0],
+        json!({"net": "usb_dp", "width_nm": 300_000, "rule": "board pair.width"}),
+        "{e}"
+    );
+    assert_eq!(band["lanes"][6]["width_nm"], 200_000, "{e}");
     // How an agent carries on: an end of the band to its pad.
     p.ok(&[
         "board",
@@ -26410,7 +26478,7 @@ fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
     let f = &r["findings"][0];
     assert_eq!(
         (&f["code"], &f["details"]["segment"]),
-        (&json!("si_impedance"), &json!("track/usb2-p0"))
+        (&json!("si_impedance"), &json!("track/usb2p-0"))
     );
     assert!(f["details"]["ohms"].as_f64().unwrap() > 99.0, "{f}");
     p.ok(&["board", "keepout", "delete", id, "void"]);
@@ -29788,7 +29856,7 @@ fn board_fanout_never_joins_its_nets_copper() {
         .unwrap()
         .clone();
     assert_eq!(f19["site"], "pattern", "{f19}");
-    assert_eq!(f19["via"]["at"], json!([27_788_000, 10_000_000]), "{f19}");
+    assert_eq!(f19["via"]["at"], json!([27_938_000, 10_000_000]), "{f19}");
     p.ok(&[
         "board",
         "track",
@@ -29927,7 +29995,7 @@ fn board_fanout_never_joins_its_pours_other_island() {
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     let f = u19(&v).unwrap_or_else(|| panic!("{v}"));
     assert_eq!(f["site"], "pattern", "{v}");
-    assert_eq!(f["via"]["at"], json!([27_788_000, 10_000_000]), "{f}");
+    assert_eq!(f["via"]["at"], json!([27_938_000, 10_000_000]), "{f}");
     // Split by a cutout between the pad and that site.
     // `board pour edit` takes no cutouts: the pour's file is given one,
     // a strip 0.04 mm wide across the pour, outside the session.
@@ -36556,7 +36624,7 @@ fn board_lint_answers_its_score_and_narrows() {
     );
     for flag in ["--code", "--explain"] {
         let e = p.fails(&["board", "lint", id, flag, "pcb_nope"], "not_found", 1);
-        assert_eq!(e["details"]["codes"].as_array().unwrap().len(), 27, "{e}");
+        assert_eq!(e["details"]["codes"].as_array().unwrap().len(), 28, "{e}");
     }
     let e = p.fails(
         &["board", "lint", id, "--region", "nowhere"],
@@ -37639,7 +37707,7 @@ fn board_lint_rules_are_written_listed_and_tried() {
     );
     let list = p.ok(&["board", "lint", "rule", "list"]);
     let layers = list["layers"].as_array().unwrap();
-    assert_eq!(layers[0]["rules"].as_array().unwrap().len(), 27, "{list}");
+    assert_eq!(layers[0]["rules"].as_array().unwrap().len(), 28, "{list}");
     let own = &layers[1]["rules"][0];
     assert_eq!(
         (&own["full"], &own["findings"], &own["state"]),
