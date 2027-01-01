@@ -1,0 +1,41 @@
+name: scratch-wf-pick-navigator
+on:
+  push:
+    branches: [scratch-wf-pick-navigator]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUEDA_REQUIRE_GPU: 1
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryueda-app --all-targets -- -D warnings
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo build -p ryueda --bin ryueda
+      - run: cargo test --no-fail-fast -p ryueda-app --lib --bins --test window --test documents
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo build -p ryueda --bin ryueda -p ryucad --bin ryucad
+      - run: UPDATE_SNAPSHOTS=1 cargo test -p ryueda-app --test snapshot --test view3d --test documents
+      - run: git status --short
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: crates/ryueda-app/tests/snapshots/*.png
