@@ -287,16 +287,6 @@ fn path_from(from: &str, to: &str) -> String {
     "../".repeat(from.matches('/').count()) + to
 }
 
-/// A side's version of a file left where the project was, as
-/// [`left_behind`] shows it: [`shown`], but an imported file, which may be
-/// many megabytes, by its hash.
-fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
-    if crate::doc::import::is_import_path(path) {
-        return bytes.map(|b| json!({"blake3": blake3::hash(b).to_hex().to_string()}));
-    }
-    shown(bytes)
-}
-
 /// The folders a side of the merge moved the project in `working` from
 /// ([`crate::git::moved_from`]), and whether its ID says so.
 fn moved_from(
@@ -309,6 +299,49 @@ fn moved_from(
         .and_then(|b| json_of(b));
     let project = manifest.as_ref().and_then(|m| m["project"].as_str());
     crate::git::moved_from(repo, state, project)
+}
+
+/// Ours, theirs and the base of a project a side moved, read where each
+/// has it, once for each folder it may have been in: a side that didn't
+/// move it has nothing where it is now, so an edit Git took from there
+/// along a rename couldn't be seen (#2893).
+fn where_it_was(
+    repo: &Repo,
+    state: &MergeState,
+    folders: &[String],
+) -> Result<Vec<[crate::activity::Files; 3]>> {
+    let Some(base) = &state.base else {
+        return Ok(Vec::new());
+    };
+    let here = format!("{}{}", repo.prefix(), crate::doc::project::MANIFEST);
+    let read = |commit: &str, folder: &str| -> Result<crate::activity::Files> {
+        let all = repo.files_at(commit, folder)?;
+        Ok(all
+            .into_iter()
+            .filter(|(p, _)| crate::doc::project::project_file(p))
+            .map(|(p, b)| (p, b.into()))
+            .collect())
+    };
+    folders
+        .iter()
+        .map(|was| {
+            let side = |commit: &str| match repo.file_at(commit, &here)? {
+                Some(_) => read(commit, repo.prefix()),
+                None => read(commit, was),
+            };
+            Ok([side(&state.ours)?, side(&state.theirs)?, read(base, was)?])
+        })
+        .collect()
+}
+
+/// A side's version of a file left where the project was, as
+/// [`left_behind`] shows it: [`shown`], but an imported file, which may be
+/// many megabytes, by its hash.
+fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
+    if crate::doc::import::is_import_path(path) {
+        return bytes.map(|b| json!({"blake3": blake3::hash(b).to_hex().to_string()}));
+    }
+    shown(bytes)
 }
 
 /// A warning for each folder a side moved the project from where the merge
@@ -1324,9 +1357,7 @@ fn is_feature(path: &str) -> bool {
 /// puts the added file back.
 fn renames(
     working: &crate::activity::Files,
-    ours: &Side,
-    theirs: &Side,
-    base: &Side,
+    [ours, theirs, base]: [&crate::activity::Files; 3],
 ) -> Vec<Value> {
     let mut out = Vec::new();
     for (p, merged) in working.iter().filter(|(p, _)| is_feature(p)) {
@@ -1334,19 +1365,19 @@ fn renames(
             ("ours", ours, "theirs", theirs),
             ("theirs", theirs, "ours", ours),
         ] {
-            let Some(added) = s.files.get(p) else {
+            let Some(added) = s.get(p) else {
                 continue;
             };
-            if base.files.contains_key(p) || other.files.contains_key(p) || merged == added {
+            if base.contains_key(p) || other.contains_key(p) || merged == added {
                 continue;
             }
-            let from = base.files.iter().find(|(q, qb)| {
+            let from = base.iter().find(|(q, qb)| {
                 is_feature(q)
-                    && !s.files.contains_key(*q)
+                    && !s.contains_key(*q)
                     && !working.contains_key(*q)
-                    && other.files.get(*q).is_some_and(|x| x != *qb)
+                    && other.get(*q).is_some_and(|x| x != *qb)
                     && {
-                        let changed = &other.files[*q];
+                        let changed = &other[*q];
                         let (o, t) = if name == "ours" {
                             (added, changed)
                         } else {
@@ -1368,9 +1399,9 @@ fn renames(
             };
             // The deleted feature listed again, where the other side lists it.
             let mut restored = working.clone();
-            restored.insert(q.clone(), other.files[q].clone());
-            settle_unmerged(&mut restored, q, other.files.get(q), &other.files);
-            let mut changes = vec![back(p, added), back(q, &other.files[q])];
+            restored.insert(q.clone(), other[q].clone());
+            settle_unmerged(&mut restored, q, other.get(q), other);
+            let mut changes = vec![back(p, added), back(q, &other[q])];
             if let Some(i) = restored
                 .get(&index)
                 .filter(|i| working.get(&index) != Some(*i))
@@ -1557,9 +1588,11 @@ fn compute(session: &mut Session) -> Result<Value> {
     let sides = Sides { ours, theirs, base };
     session.learn_from_revisions();
     stage.step(|| "merged".into())?;
-    let mut found = findings(session, None, &working, &paths, staged, &sides, true)?;
-    drop(stage);
     let (folders, known) = moved_from(&repo, &state, &working)?;
+    let moved = where_it_was(&repo, &state, &folders)?;
+    let moved = Some(&moved[..]);
+    let mut found = findings(session, None, &working, &paths, staged, &sides, moved)?;
+    drop(stage);
     let warnings = left_warnings(&repo, &state, &working, &folders, known)?;
     found.conflicts.extend(left_behind(&repo, &folders, known)?);
     found
@@ -1604,7 +1637,9 @@ struct Findings {
 /// doesn't hold (`staged`), and its sides. The merge rebuilds in
 /// `merged`, a session over its files, or (for a merge in progress) in
 /// `session` itself, which explains what failed. Renames Git followed are
-/// looked for only where Git ran (`renamed`).
+/// looked for only where Git ran (`renamed`): between the sides, and
+/// between each three given, ours, theirs and base with a moved project
+/// read where each has it ([`where_it_was`]).
 fn findings(
     session: &mut Session,
     mut merged: Option<Session>,
@@ -1612,7 +1647,7 @@ fn findings(
     paths: &BTreeMap<String, Unmerged>,
     staged: Vec<String>,
     sides: &Sides,
-    renamed: bool,
+    renamed: Option<&[[crate::activity::Files; 3]]>,
 ) -> Result<Findings> {
     let root = session.root().to_path_buf();
     let Sides { ours, theirs, base } = sides;
@@ -1630,8 +1665,15 @@ fn findings(
         paths,
         [&ours.files, &theirs.files, &base.files],
     ));
-    if renamed {
-        let renamed = renames(working, ours, theirs, base);
+    if let Some(moved) = renamed {
+        let mut renamed = renames(working, [&ours.files, &theirs.files, &base.files]);
+        for [ours, theirs, base] in moved {
+            for c in renames(working, [ours, theirs, base]) {
+                if !renamed.iter().any(|x| x["id"] == c["id"]) {
+                    renamed.push(c);
+                }
+            }
+        }
         // A renamed file's own conflicts go with it: its repairs rewrite it.
         let gone: Vec<String> = renamed
             .iter()
@@ -1749,7 +1791,7 @@ pub fn preview(session: &mut Session, rev: &str) -> Result<Value> {
         &merged.unmerged,
         Vec::new(),
         &sides,
-        false,
+        None,
     )?;
     let mut warnings = Vec::new();
     if let Some(setup) = crate::drivers::setup(&root) {

@@ -701,6 +701,73 @@ fn only_a_folder_the_project_moved_from_is_looked_in() {
     }
 }
 
+/// #2893: one side moved the project, and there deleted a box and added one
+/// like it; the other edited the deleted one. Git following renames puts
+/// the edit in the added box. The hook stops that merge, whichever side is
+/// merged into which, and the status names both boxes and offers the
+/// repairs it has where nothing moved.
+#[test]
+fn an_edit_git_moved_to_another_feature_with_the_project_is_reported() {
+    for (onto, branch, repair) in [
+        ("main", "move", "restore"),
+        ("move", "main", "restore"),
+        ("main", "move", "drop"),
+    ] {
+        let r = Repo::new("cad");
+        let add = |r: &Repo, id: &str, z: &str| {
+            r.ryucad(&[
+                "feature", "add", "p", "box", "--id", id, "--param", "x=10", "--param", "y=10",
+                "--param", z,
+            ]);
+        };
+        r.ryucad(&["part", "create", "p"]);
+        add(&r, "a", "z=10");
+        r.ryucad(&["git", "install"]);
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "move"]);
+        r.git(&["mv", "cad", "mech"]);
+        let mech = at(&r, "mech");
+        mech.ryucad(&["feature", "delete", "p", "a"]);
+        add(&mech, "b", "z=11");
+        r.commit("move, and b for a");
+        r.git(&["checkout", "-q", "main"]);
+        r.ryucad(&["feature", "edit", "p", "a", "--param", "x=15"]);
+        r.commit("a is wider");
+        r.git(&["checkout", "-q", onto]);
+        let (code, text) =
+            r.git_status(&["-c", "merge.renames=true", "merge", "--no-edit", branch]);
+        assert_ne!(code, 0, "{onto}, {repair}: {text}");
+        let (a, b) = ("parts/p/features/a.json", "parts/p/features/b.json");
+        assert_eq!(mech.json(b)["params"]["x"], "15 mm", "Git followed it");
+        let v = mech.ryucad(&["merge", "status"]);
+        assert_eq!(v["clean"], false, "{v}");
+        let list = v["conflicts"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "{v}");
+        let id = format!("{b}#rename_merged");
+        assert_eq!(list[0]["id"], id);
+        assert_eq!(list[0]["concerns"]["renamed_from"], "a");
+        let offered = list[0]["repairs"].as_array().unwrap();
+        let chosen = offered
+            .iter()
+            .filter_map(|x| x["id"].as_str())
+            .find(|x| x.starts_with(&format!("{id}:{repair}@")))
+            .unwrap();
+        mech.ryucad(&["merge", "resolve", "--repair", chosen, &id]);
+        assert_eq!(mech.json(b)["params"]["x"], "10 mm");
+        let listed = mech.json("parts/p/part.json")["features"].clone();
+        if repair == "restore" {
+            assert_eq!(mech.json(a)["params"]["x"], "15 mm");
+            assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+        } else {
+            assert!(!mech.root.join(a).exists());
+            assert_eq!(listed, json!(["b"]));
+        }
+        r.git(&["add", "-A"]);
+        assert_eq!(mech.ryucad(&["merge", "status"])["clean"], true);
+        r.git(&["commit", "-q", "--no-edit"]);
+    }
+}
+
 #[test]
 fn the_hooks_refuse_a_merge_commit_until_it_is_settled() {
     let r = boxed("");
