@@ -333,12 +333,13 @@ impl Models {
     /// asked for `pending` (queue it with [`Models::queue`]).
     pub fn state(&self, w: &Wanted) -> MeshState {
         let mut i = lock(&self.inner);
-        match (i.states.get(&w.key), &i.too_old) {
-            // Still being meshed by a ryucad another model found too old:
-            // its run will fail the same way and tell nothing.
-            (Some(MeshState::Pending), Some(e)) => return MeshState::MesherTooOld(e.clone()),
-            (Some(s), _) => return s.clone(),
-            (None, _) => {}
+        match i.states.get(&w.key) {
+            // Queued or being meshed when ryucad was removed, or when
+            // another model found it too old: it ends without being told
+            // (#2850), so it is what one never asked for is.
+            Some(MeshState::Pending) if i.exe.is_none() || i.too_old.is_some() => {}
+            Some(s) => return s.clone(),
+            None => {}
         }
         if i.cache.has(&w.key) {
             i.states.insert(w.key.clone(), MeshState::Cached);
@@ -805,6 +806,41 @@ echo '{{"ok":false,"error":{{"code":"usage","message":"unexpected argument --ste
         assert!(m.wait(Duration::from_secs(20)));
         assert!(m.take_told().is_empty(), "once, not per model");
         assert!(matches!(m.state(&all[0]), MeshState::MesherTooOld(_)));
+    }
+
+    /// ryucad removed while models wait for a mesher: they are dropped
+    /// with nothing told, so each reads as having no mesher at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_queued_when_ryucad_goes_has_no_mesher() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, go) = (dir.path().join("ryucad"), dir.path().join("go"));
+        ryu_doc::testing::write_program(
+            &exe,
+            &format!(
+                "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.02; done\nexit 2\n",
+                go.display()
+            ),
+        );
+        let m = Models::new(Cache::at(dir.path().join("cache"), MAX_BYTES), Some(exe))
+            .trying_after(&[]);
+        let all: Vec<Wanted> = (0..WORKERS + 2).map(|n| wanted(&format!("k{n}"))).collect();
+        m.queue(&all);
+        assert!(all.iter().all(|w| m.state(w) == MeshState::Pending));
+        // As `refresh` leaves it once ryucad isn't found.
+        {
+            let mut i = lock(&m.inner);
+            i.exe = None;
+            i.stamp = None;
+        }
+        let states: Vec<MeshState> = all.iter().map(|w| m.state(w)).collect();
+        assert_eq!(states, vec![MeshState::NoMesher; all.len()]);
+        std::fs::write(&go, "").unwrap();
+        assert!(m.wait(Duration::from_secs(20)));
+        let states: Vec<MeshState> = all.iter().map(|w| m.state(w)).collect();
+        assert_eq!(states, vec![MeshState::NoMesher; all.len()]);
+        // And none of the models it never ran for was told.
+        assert!(m.take_told().len() <= WORKERS);
     }
 
     /// A stand-in ryucad whose every run adds a line to `count`, then does
