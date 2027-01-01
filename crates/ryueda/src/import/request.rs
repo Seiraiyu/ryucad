@@ -361,11 +361,12 @@ pub fn design_with(
         super::carried::of_planned(session, &name, &model, &opts, &planned, built)?
     };
     job.check()?;
-    let (findings, footprints) = super::carried::recorded(findings);
+    let (findings, footprints, rounded) = super::carried::recorded(findings);
     let rec = Record {
         findings,
         footprints,
         texts: super::areas::fates(&planned.texts),
+        rounded,
         source: model.kind,
         files,
         options: opts,
@@ -663,6 +664,7 @@ pub fn update_with(
             session,
             f,
             r.footprints.as_ref(),
+            &r.rounded,
             &planned,
         )?)
     } else {
@@ -670,11 +672,12 @@ pub fn update_with(
         super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
     };
     job.check()?;
-    let (findings, footprints) = super::carried::recorded(findings);
+    let (findings, footprints, rounded) = super::carried::recorded(findings);
     let rec = Record {
         findings,
         footprints,
         texts: super::areas::fates(&planned.texts),
+        rounded,
         source: r.source,
         files,
         options: Options {
@@ -1306,6 +1309,7 @@ mod tests {
             findings: None,
             footprints: None,
             texts: Default::default(),
+            rounded: Vec::new(),
             source: SourceKind::Kicad,
             files: [(
                 "../src/demo.kicad_pro".to_owned(),

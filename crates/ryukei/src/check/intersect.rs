@@ -1873,7 +1873,8 @@ mod tests {
     fn met_caps(q: &[[f64; 2]]) -> bool {
         let post = post_on(q);
         // unmetered: a test, its fixture small and bounded
-        let flat = |f| marked::outline_crosses(&post, f, false, &Meter::free()).is_some();
+        let m = Meter::free();
+        let flat = |f| marked::outline_crosses(&post, f, false, &|_| vec![], &m).is_some();
         post.faces().take(2).all(flat)
     }
 
