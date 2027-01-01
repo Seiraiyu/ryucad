@@ -911,7 +911,7 @@ pub struct Store {
     /// Each part's model at `working` (not an assembly's), by the
     /// revision it was built from: what assemblies place, kept when the
     /// budget lets the part's rebuild go.
-    pub models: BTreeMap<Id, (String, Arc<Model>)>,
+    pub models: Models,
     /// What each part's rebuild was, by the key it was built from: its
     /// hash and how many features failed, kept when the rebuild goes.
     pub summaries: BTreeMap<Id, (String, String, usize)>,
@@ -925,6 +925,52 @@ pub struct Store {
     /// Each assembly's fastener joints, by the key they were found under
     /// (ryucad 50.A).
     pub joints: BTreeMap<Id, (String, Arc<crate::fasteners::Joints>)>,
+}
+
+/// Parts' models, each with the key it was built from, and how many
+/// occurrences the assemblies' among them place. They are counted as
+/// models come and go: a session asks before each part it rebuilds, and
+/// counting 10,000 parts again for each of 10,000 took over a minute
+/// (#2824).
+#[derive(Clone, Debug, Default)]
+pub struct Models {
+    by_part: BTreeMap<Id, (String, Arc<Model>)>,
+    /// What each assembly's model places (not a leaf's: [`is_leaf`]).
+    placed: BTreeMap<Id, u64>,
+}
+
+impl std::ops::Deref for Models {
+    type Target = BTreeMap<Id, (String, Arc<Model>)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_part
+    }
+}
+
+impl Models {
+    /// Keeps `part`'s model, built from `key`; `leaf` when `part` reads no
+    /// other part ([`is_leaf`]), which its key's revision settles.
+    fn insert(&mut self, part: &Id, key: String, model: Arc<Model>, leaf: bool) {
+        if leaf {
+            self.placed.remove(part);
+        } else {
+            self.placed
+                .insert(part.clone(), model.occurrences.len() as u64);
+        }
+        self.by_part.insert(part.clone(), (key, model));
+    }
+
+    /// Lets go of the models `keep` (a part and its key) says no to.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Id, &str) -> bool) {
+        self.by_part.retain(|id, (key, _)| keep(id, key));
+        let kept = &self.by_part;
+        self.placed.retain(|id, _| kept.contains_key(id));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.by_part.clear();
+        self.placed.clear();
+    }
 }
 
 /// The parts a session's rebuild found current, and when: at the
@@ -997,11 +1043,16 @@ impl Store {
 
     /// How many occurrences the models of assemblies kept place.
     pub fn assembly_occurrences(&self, project: &Project) -> u64 {
-        self.models
-            .iter()
-            .filter(|(id, _)| !is_leaf(project, id))
-            .map(|(_, (_, m))| m.occurrences.len() as u64)
-            .sum()
+        let placed = self.models.placed.values().sum();
+        debug_assert_eq!(
+            placed,
+            (self.models.iter())
+                .filter(|(id, _)| !is_leaf(project, id))
+                .map(|(_, (_, m))| m.occurrences.len() as u64)
+                .sum::<u64>(),
+            "counted as they came and went"
+        );
+        placed
     }
 
     /// Lets go of parts' rebuilds, least recently used first, until what
@@ -1446,8 +1497,8 @@ impl<'p> Rebuild<'p> {
                     return Ok(Arc::clone(m));
                 }
                 let m = Arc::new(model_of(p, rev, result));
-                let at = (key.clone(), Arc::clone(&m));
-                self.store.models.insert(part.clone(), at);
+                let (key, leaf) = (key.clone(), is_leaf(self.project, part));
+                self.store.models.insert(part, key, Arc::clone(&m), leaf);
                 Ok(m)
             }
             Rev::Label(_) | Rev::Foreign { .. } => {
