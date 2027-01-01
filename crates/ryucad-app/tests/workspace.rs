@@ -813,7 +813,8 @@ fn a_burst_costs_each_reader_about_one_request_per_publish() {
 
 /// A window reads the colours again only when a change can touch what it
 /// shows: not for a part outside the assembly, but for one in it, for a
-/// new part, and for a second assembly that takes the first (#2612).
+/// new part once it is in it, and for a second assembly that takes the
+/// first (#2612).
 #[test]
 fn colours_are_read_again_only_for_what_is_shown() {
     let p = Project::new();
@@ -864,7 +865,20 @@ fn colours_are_read_again_only_for_what_is_shown() {
     let make = || {
         p.ok(&["part", "create", "new"]);
     };
-    assert!(after(&make, &features("new", 0)) > 0);
+    // A new part outside it is read for or not: the window can't tell where
+    // it is when its change comes before the part list that names it, and
+    // the two come on connections of their own (#2832). Both orders are
+    // held in `core::workspace::tests`.
+    after(&make, &features("new", 0));
+    let place = || {
+        ball("new", "s", 2);
+        p.ok(&[
+            "feature", "add", "top", "instance", "--id", "two", "--of", "new",
+        ]);
+    };
+    let placed =
+        |w: &Workspace| (w.part("top")).is_some_and(|t| t.features.iter().any(|f| f.id == "two"));
+    assert!(after(&place, &placed) > 0);
     let over = || {
         p.ok(&["part", "create", "over", "--assembly"]);
         p.ok(&[
