@@ -379,7 +379,244 @@ fn a_negative_plane_with_no_copper_turns_the_reference_check_off() {
         let b = m.boards.values().next().unwrap();
         assert!(b.severity.is_empty(), "{negative} {target}");
         assert!(b.checks_off.is_empty(), "{negative} {target}");
+        // Its areas are its copper, and nothing is poured over them.
+        let bottom = ryueda::board::file::CopperLayer::Bottom;
+        let poured = b.pours.values().filter(|(_, p)| p.layer == bottom);
+        assert_eq!(poured.count(), 1, "{negative}");
     }
+}
+
+/// A via: its net, and its centre in millimetres.
+type ViaAt = (String, f64, f64);
+
+/// The generated board with its inner layer GND drawn as Allegro draws a
+/// negative plane (#2477): a frame round the edge, a clearance at each
+/// via, and at those `joins` names a flash of its own. A via of GND is
+/// put in each of GND's pads first. `extra` is what else it draws.
+fn negative_plane(
+    dir: &std::path::Path,
+    joins: &dyn Fn(&str) -> bool,
+    extra: &dyn Fn(&[ViaAt]) -> String,
+) -> (std::path::PathBuf, Vec<ViaAt>) {
+    let (xml, _) = ipc_gen::write(
+        dir,
+        &ipc_gen::Spec {
+            parts: 16,
+            layers: 4,
+            seed: 7,
+        },
+    );
+    let mut text = std::fs::read_to_string(&xml).unwrap();
+    let num = |t: &str, k: &str| -> f64 {
+        let i = t.find(&format!(" {k}=\"")).unwrap() + k.len() + 3;
+        t[i..].split('"').next().unwrap().parse().unwrap()
+    };
+    let net = |t: &str| {
+        let i = t.find("net=\"").unwrap() + 5;
+        t[i..].split('"').next().unwrap().to_owned()
+    };
+    let gnd: Vec<(f64, f64)> = text
+        .lines()
+        .filter(|l| l.contains("<Set net=\"GND\" componentRef"))
+        .map(|l| (num(l, "x"), num(l, "y")))
+        .collect();
+    assert_eq!(gnd.len(), 2);
+    let mut vias: Vec<ViaAt> = text
+        .lines()
+        .filter(|l| l.contains("<Hole "))
+        .map(|l| (net(l), num(l, "x"), num(l, "y")))
+        .collect();
+    assert!(vias.len() >= 2, "{vias:?}");
+    let (mut pads, mut holes) = (String::new(), String::new());
+    for (x, y) in gnd {
+        pads.push_str(&format!("<Set net=\"GND\" padUsage=\"VIA\"><Pad><Location x=\"{x}\" y=\"{y}\"/><StandardPrimitiveRef id=\"V\"/></Pad></Set>\n"));
+        holes.push_str(&format!("<Set net=\"GND\"><Hole name=\"G{x}\" diameter=\"0.3\" platingStatus=\"VIA\" x=\"{x}\" y=\"{y}\"/></Set>\n"));
+        vias.push(("GND".into(), x, y));
+    }
+    let flashes: String = vias
+        .iter()
+        .map(|(n, x, y)| {
+            let kind = match joins(n) {
+                true => "<UserPrimitiveRef id=\"FULL_CONTACT\"/>",
+                false => "<StandardPrimitiveRef id=\"AP\"/>",
+            };
+            format!("<Set net=\"{n}\" padUsage=\"VIA\"><Pad><Location x=\"{x}\" y=\"{y}\"/>{kind}</Pad></Set>\n")
+        })
+        .collect();
+    let ring = |d: f64| {
+        let (a, b, c) = (d, 55.0 - d, 22.0 - d);
+        format!(
+            "<PolyBegin x=\"{a}\" y=\"{a}\"/><PolyStepSegment x=\"{b}\" y=\"{a}\"/><PolyStepSegment x=\"{b}\" y=\"{c}\"/><PolyStepSegment x=\"{a}\" y=\"{c}\"/><PolyStepSegment x=\"{a}\" y=\"{a}\"/>"
+        )
+    };
+    let frame = format!(
+        "<Set><Features><Contour><Polygon>{}</Polygon><Cutout>{}</Cutout></Contour></Features></Set>\n",
+        ring(-1.0),
+        ring(0.5)
+    );
+    for (from, to) in [
+        (
+            "<Layer name=\"GND\" layerFunction=\"CONDUCTOR\" side=\"INTERNAL\" polarity=\"POSITIVE\"/>".to_owned(),
+            "<Layer name=\"GND\" layerFunction=\"PLANE\" side=\"INTERNAL\" polarity=\"NEGATIVE\"/>".to_owned(),
+        ),
+        (
+            "<DictionaryStandard units=\"MILLIMETER\">".into(),
+            "<DictionaryUser units=\"MILLIMETER\"><EntryUser id=\"FULL_CONTACT\"><UserSpecial><Contour><Polygon><PolyBegin x=\"0\" y=\"-0.06\"/><PolyStepCurve x=\"0\" y=\"0.06\" centerX=\"0\" centerY=\"0\" clockwise=\"true\"/><PolyStepCurve x=\"0\" y=\"-0.06\" centerX=\"0\" centerY=\"0\" clockwise=\"true\"/></Polygon></Contour></UserSpecial></EntryUser></DictionaryUser><DictionaryStandard units=\"MILLIMETER\"><EntryStandard id=\"AP\"><Circle diameter=\"1.0\"/></EntryStandard>".into(),
+        ),
+        (
+            "<LayerFeature layerRef=\"TOP\">".into(),
+            format!("<LayerFeature layerRef=\"TOP\">\n{pads}"),
+        ),
+        (
+            "<LayerFeature layerRef=\"BOTTOM\">".into(),
+            format!("<LayerFeature layerRef=\"BOTTOM\">\n{pads}"),
+        ),
+        (
+            "<LayerFeature layerRef=\"DRILL\">".into(),
+            format!(
+                "<LayerFeature layerRef=\"GND\">\n{frame}{flashes}{}</LayerFeature>\n<LayerFeature layerRef=\"DRILL\">\n{holes}",
+                extra(&vias)
+            ),
+        ),
+        (
+            "<CadHeader units=\"MILLIMETER\"/>".into(),
+            "<CadHeader units=\"MILLIMETER\"><Spec name=\"Z50\"><Impedance value=\"50\" unit=\"OHMS\"/></Spec></CadHeader>".into(),
+        ),
+        (
+            "<LogicalNet name=\"N0\">".into(),
+            "<LogicalNet name=\"N0\"><SpecRef id=\"Z50\"/>".into(),
+        ),
+    ] {
+        assert!(text.contains(&from), "{from}");
+        text = text.replacen(&from, &to, 1);
+    }
+    std::fs::write(&xml, text).unwrap();
+    (xml, vias)
+}
+
+/// The pours on the inner layer GND, and what was said of the plane.
+fn plane_of(xml: &std::path::Path) -> (Vec<ryueda::board::pour::Pour>, Vec<Value>, bool) {
+    let m = ryueda::ipc2581::read(xml, &Job::default()).unwrap().0;
+    let b = m.boards.values().next().unwrap();
+    let inner = ryueda::board::file::CopperLayer::at(1, 4);
+    let pours = b.pours.values().filter(|(_, p)| p.layer == inner);
+    let pours = pours.map(|(_, p)| p.clone()).collect();
+    let notes = m.notes_json()["list"].as_array().unwrap().clone();
+    let said = notes
+        .into_iter()
+        .filter(|n| n["details"]["item"] == "plane GND")
+        .collect();
+    (pours, said, b.checks_off.is_empty())
+}
+
+/// #2477: a plane whose flashes are all of one net is a pour of it inside
+/// the drawn frame, as close to other vias as the artwork is; its net is
+/// whole and the reference check stays on. With no net joined it is empty
+/// and named, as before.
+#[test]
+fn a_negative_plane_of_one_net_is_poured() {
+    let dir = tempfile::tempdir().unwrap();
+    let opens = |xml: &std::path::Path, name: &str| -> Vec<String> {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| -> Value {
+            let out = assert_cmd::Command::cargo_bin("ryueda")
+                .unwrap()
+                .current_dir(&root)
+                .env("RYUEDA_NO_DAEMON", "1")
+                .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+                .args(args)
+                .output()
+                .unwrap();
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+        run(&["init"]);
+        let a = run(&["import", "design", xml.to_str().unwrap()]);
+        let board = a["result"]["boards"][0].as_str().unwrap().to_owned();
+        let v = run(&["board", "drc", &board]);
+        // A board with an error answers in its error's details.
+        let found = [&v["result"], &v["error"]["details"]["report"]].map(|x| &x["findings"]);
+        let found = found.iter().find_map(|x| x.as_array()).expect("findings");
+        found
+            .iter()
+            // The strip of GND the generator draws on BOTTOM joins nothing.
+            .filter(|f| {
+                f["code"] == "net_open"
+                    && f["details"]["layers"] != serde_json::json!(["copper.bottom"])
+            })
+            .map(|f| f["message"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (xml, _) = negative_plane(dir.path(), &|n| n == "GND", &|_| String::new());
+    let (pours, said, on) = plane_of(&xml);
+    assert_eq!(pours.len(), 1, "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
+    assert!(on, "the reference check is on");
+    let p = &pours[0];
+    assert!(!p.whole && p.cutouts.is_empty());
+    let c = p.contour.as_ref().unwrap();
+    assert_eq!((c.start, c.edges.len()), ([500_000, 500_000], 4));
+    assert_eq!(p.clearance_nm, Some(200_000));
+    assert_eq!(p.connect, ryueda::board::pour::Connect::Solid);
+    assert_eq!(opens(&xml, "joined"), Vec::<String>::new());
+    let (xml, _) = negative_plane(dir.path(), &|_| false, &|_| String::new());
+    let (pours, said, on) = plane_of(&xml);
+    assert!(pours.is_empty() && !on);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["details"]["reason"], "plane_nets");
+    assert_eq!(opens(&xml, "empty").len(), 1);
+}
+
+/// #2477: a drawn line divides a plane into a pour for each side's net; a
+/// side two nets join is left out and named with a point of it.
+#[test]
+fn a_split_negative_plane_is_a_pour_a_region() {
+    let dir = tempfile::tempdir().unwrap();
+    // Down the middle, between the vias nearest it.
+    let line = |vias: &[(String, f64, f64)]| {
+        let mut xs: Vec<f64> = vias.iter().map(|v| v.1).collect();
+        xs.sort_by(f64::total_cmp);
+        let gap = xs
+            .windows(2)
+            .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+        let x = gap.map(|g| (g[0] + g[1]) / 2.0).unwrap();
+        (
+            x,
+            format!(
+                "<Set><Features><Polyline><PolyBegin x=\"{x}\" y=\"-1\"/><PolyStepSegment x=\"{x}\" y=\"23\"/><LineDescRef id=\"W\"/></Polyline></Features></Set>\n"
+            ),
+        )
+    };
+    let drawn = |vias: &[(String, f64, f64)]| line(vias).1;
+    let (_, vias) = negative_plane(dir.path(), &|_| false, &drawn);
+    let x = line(&vias).0;
+    let on = |right: bool| {
+        let mut nets: Vec<&str> = vias
+            .iter()
+            .filter(|v| (v.1 > x) == right && v.0 != "GND")
+            .map(|v| v.0.as_str())
+            .collect();
+        nets.sort_unstable();
+        nets
+    };
+    let (a, b) = (on(false), on(true));
+    assert!(!a.is_empty() && !b.is_empty(), "{vias:?}");
+    let two = [a[0], b[0]];
+    let (xml, _) = negative_plane(dir.path(), &|n| two.contains(&n), &drawn);
+    let (pours, said, on) = plane_of(&xml);
+    assert_eq!(pours.len(), 2, "{said:?}");
+    assert!(said.is_empty() && on, "{said:?}");
+    let side = |p: &ryueda::board::pour::Pour| p.contour.as_ref().unwrap().start[0];
+    assert!(side(&pours[0]).min(side(&pours[1])) == 500_000);
+    // Two nets on the side that has two.
+    let more = if a.len() > 1 { &a } else { &b };
+    assert!(more.len() > 1, "{vias:?}");
+    let three = [a[0], b[0], more[1]];
+    let (xml, _) = negative_plane(dir.path(), &|n| three.contains(&n), &drawn);
+    let (pours, said, _) = plane_of(&xml);
+    assert_eq!((pours.len(), said.len()), (1, 1), "{said:?}");
+    assert_eq!(said[0]["details"]["nets"].as_array().unwrap().len(), 2);
+    assert!(said[0]["details"]["at"].is_array());
 }
 
 /// A track, its taper, a neck, a taper and a track again, as Zuken draws

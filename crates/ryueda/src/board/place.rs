@@ -714,8 +714,12 @@ pub fn legal_sites_near(
     // The part's copper radius about its origin.
     // The part drawn once at the origin; each candidate is it moved,
     // exactly (`a_part_drawn_moved_is_the_part_drawn_there`).
-    let (pads0, court0, designator0) =
-        super::shapes::part_drawn(board, o, f, place_at(Point::new(0, 0)), preset, n, fields);
+    let super::shapes::PartDrawn {
+        pads: pads0,
+        courtyard: court0,
+        designator: designator0,
+        silk: silk0,
+    } = super::shapes::part_drawn(board, o, f, place_at(Point::new(0, 0)), preset, n, fields);
     let r_part = union(pads0.iter().map(|p| &*p.copper))
         .bounds()
         .map_or(0, |b| {
@@ -868,9 +872,12 @@ pub fn legal_sites_near(
             }
             None => {
                 let w = world.get_or_insert_with(|| super::refsite::World::new(s, board, rules));
+                let silk: Vec<Shape> = (silk0.iter())
+                    .map(|x| super::shapes::moved_shape(x, *p))
+                    .collect();
                 let moved = match &designator {
                     None => Ok(None),
-                    Some(d) => match super::refsite::Own::drawn(d, &pads, court.as_ref()) {
+                    Some(d) => match super::refsite::Own::drawn(d, &pads, court.as_ref(), &silk) {
                         None => Ok(None),
                         Some(own) if super::refsite::clear_at(w, rules, d, &own) => Ok(None),
                         Some(_) if given => Err(()),

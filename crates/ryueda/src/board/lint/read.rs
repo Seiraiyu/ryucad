@@ -19,6 +19,9 @@
 //!   thresholds, rules and the part's class and library data (`rules_key`);
 //!   which room holds the pad and whether it is in a pour, as the entry
 //!   rule may be scoped by either (scope: `drc::Dirty::widen`).
+//! - `pcb_via_near_pad`: its via and pad (scope, by reference); the rest
+//!   as `pcb_offaxis_entry`'s, the same-net spacing and `via_in_pad` rules
+//!   among them.
 //! - `pcb_designator_far`: its part's designator and courtyard, one piece
 //!   (scope, by reference); the designator's text and the threshold
 //!   (`rules_key`).

@@ -851,3 +851,27 @@ fn a_wait_asks_again_for_a_mesh_that_failed_in_passing() {
     drop(ws);
     assert_eq!(daemon.join().unwrap(), 2);
 }
+
+/// #2818: a wait begun after the daemon was lost gives up at once, as one
+/// it is lost in does: nothing more would come.
+#[test]
+fn a_wait_begun_after_the_daemon_is_lost_gives_up() {
+    let (mut link, _jobs, _aside) = Link::detached("me");
+    let say = link.hears();
+    let none = Daemon {
+        exe: PathBuf::new(),
+        version: <ryucad::Cad as ryu_session::Serve>::version(),
+    };
+    let wake: Wake = Arc::new(|| {});
+    let mut ws = Workspace::with_link(Path::new("."), &none, "me", wake, link);
+    let limit = Duration::from_secs(20);
+    say.send(Event::Lost).unwrap();
+    assert!(
+        ws.wait_until(limit, |ws| ws.lost),
+        "what it waited for came"
+    );
+    let start = Instant::now();
+    assert!(!ws.wait_until(limit, |_| false));
+    assert!(start.elapsed() < limit / 2, "{:?}", start.elapsed());
+    drop(say);
+}

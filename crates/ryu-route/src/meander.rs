@@ -144,8 +144,16 @@ fn cornered(t: &Tune, pts: &[Point]) -> (Vec<Point>, Vec<crate::corner::Op>) {
                 out.push(toward(p));
                 out.push(toward(r));
             }
-            out.push(*pts.last().expect("points"));
-            out.dedup();
+            // Where two cuts meet at the middle of a leg, rounding leaves
+            // them a nanometre or two apart, either way: one point, or the
+            // path turns back on itself, an acute corner (#1883).
+            let met = |a: Point, b: Point| (a.x - b.x).abs() <= 2 && (a.y - b.y).abs() <= 2;
+            out.dedup_by(|b, a| met(*a, *b));
+            let end = *pts.last().expect("points");
+            while out.len() > 1 && met(out[out.len() - 1], end) {
+                out.pop();
+            }
+            out.push(end);
             let ops = crate::corner::lines(&out);
             (out, ops)
         }
@@ -339,6 +347,36 @@ mod tests {
             "added {}",
             got(&t, &f)
         );
+    }
+
+    /// #1883: a last bump under a micrometre high never doubles back on
+    /// itself, whatever its height rounds to.
+    #[test]
+    fn a_low_last_bump_never_turns_back() {
+        for b in [P::new(8_000_000, 0), P::new(6_400_000, 3_100_000)] {
+            for extra in (300..340).chain(600_000..600_040) {
+                let t = Tune {
+                    a: P::new(0, 0),
+                    b,
+                    width: 150_000,
+                    amplitude: 300_000,
+                    spacing: 300_000,
+                    side: Side::Left,
+                    extra,
+                    corners: Corners::Deg45,
+                    radius: 100_000,
+                };
+                let f = fit(&t, |_| true).unwrap();
+                for w in f.pts.windows(3) {
+                    let (u, v) = (
+                        (w[1].x - w[0].x, w[1].y - w[0].y),
+                        (w[2].x - w[1].x, w[2].y - w[1].y),
+                    );
+                    let dot = i128::from(u.0) * i128::from(v.0) + i128::from(u.1) * i128::from(v.1);
+                    assert!(dot >= 0, "{extra}: {w:?}");
+                }
+            }
+        }
     }
 
     #[test]
