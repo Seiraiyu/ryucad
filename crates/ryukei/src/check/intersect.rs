@@ -1872,7 +1872,7 @@ mod tests {
     /// Whether the wider rule booleans refuse by takes an outline.
     fn met_caps(q: &[[f64; 2]]) -> bool {
         let post = post_on(q);
-        let flat = |f| !marked::outline_crosses(&post, f, false, &Meter::free()).is_empty();
+        let flat = |f| marked::outline_crosses(&post, f, false, &Meter::free()).is_some();
         post.faces().take(2).all(flat)
     }
 

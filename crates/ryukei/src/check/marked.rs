@@ -125,9 +125,7 @@ fn first_crossed(
     let flat: Vec<FaceId> = flat.iter().copied().collect();
     let (f, e) = m
         .par_map(&flat, |m, &f| {
-            outline_crosses(body, f, pinches, m)
-                .first()
-                .map(|x| (f, x.edges[1]))
+            outline_crosses(body, f, pinches, m).map(|e| (f, e))
         })
         .into_iter()
         .flatten()
@@ -197,17 +195,9 @@ impl Side {
     }
 }
 
-/// Two edges of a flat face's outline that meet off the vertices they
-/// share, or, `unsure`, that can't be told not to.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Crossed {
-    pub edges: [EdgeId; 2],
-    pub unsure: bool,
-}
-
-/// The pairs of edges of the flat face `f` that meet anywhere but at a
-/// vertex they share, past their tolerances, or that can't be told; an
-/// edge with no curve in the plane is paired with itself, unsure.
+/// An edge of the flat face `f` that meets another of its edges anywhere
+/// but at a vertex they share, past their tolerances, or that can't be
+/// told; `None` where there is none.
 ///
 /// Edges running within their tolerances of each other from a vertex they
 /// share are sound: they part where they part. Edges that part there and
@@ -216,25 +206,14 @@ pub(crate) struct Crossed {
 /// is pinched off, and no mesh finer or coarser than it can be sure of it.
 /// `pinches` asks for that too: without it, edges within their tolerances
 /// of each other all the way from the vertex are sound however they turn.
-pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) -> Vec<Crossed> {
+pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) -> Option<EdgeId> {
     let sides = match sides(body, f) {
         Ok(sides) => sides,
-        Err(e) => {
-            return vec![Crossed {
-                edges: [e; 2],
-                unsure: true,
-            }];
-        }
+        Err(e) => return Some(e),
     };
     near(&sides)
-        .filter_map(|(a, b)| {
-            let unsure = sides_cross(body, f, (a, b), pinches, m)? == Met::Unsure;
-            Some(Crossed {
-                edges: [a.edge, b.edge],
-                unsure,
-            })
-        })
-        .collect()
+        .find(|&pair| sides_meet(body, f, pair, pinches, m).is_some())
+        .map(|(_, b)| b.edge)
 }
 
 /// The edges of the flat face `f` in its plane, or one with no curve there.
@@ -286,21 +265,24 @@ fn near(sides: &[Side]) -> impl Iterator<Item = (&Side, &Side)> {
 pub(crate) fn outline_passes_through(body: &Body, f: FaceId, m: &Meter) -> Option<[EdgeId; 2]> {
     let sides = sides(body, f).ok()?;
     near(&sides)
-        .find(|&(a, b)| {
-            let Some(Wrong::At(meets)) = sides_meet(body, f, (a, b), false, m) else {
-                return false;
-            };
-            let apart = [a, b].map(|s| body.edges[s.edge].tolerance.get());
-            let apart = apart[0] + apart[1];
-            meets.iter().any(|meet| {
-                let [ta, tb] = match *meet {
-                    Meet2::Point { ta, tb, .. } => [[ta; 2], [tb; 2]],
-                    Meet2::Overlap { ta, tb } => [ta, tb],
-                };
-                goes_through((a, ta), b, apart) && goes_through((b, tb), a, apart)
-            })
-        })
+        .find(|&pair| pass_through(body, f, pair, m))
         .map(|(a, b)| [a.edge, b.edge])
+}
+
+/// [`outline_passes_through`] for two edges.
+fn pass_through(body: &Body, f: FaceId, (a, b): (&Side, &Side), m: &Meter) -> bool {
+    let Some(Wrong::At(meets)) = sides_meet(body, f, (a, b), false, m) else {
+        return false;
+    };
+    let apart = [a, b].map(|s| body.edges[s.edge].tolerance.get());
+    let apart = apart[0] + apart[1];
+    meets.iter().any(|meet| {
+        let [ta, tb] = match *meet {
+            Meet2::Point { ta, tb, .. } => [[ta; 2], [tb; 2]],
+            Meet2::Overlap { ta, tb } => [ta, tb],
+        };
+        goes_through((a, ta), b, apart) && goes_through((b, tb), a, apart)
+    })
 }
 
 /// Whether `a`, followed both ways from the stretch `at` where it meets
@@ -347,14 +329,7 @@ fn foot_on(b: &Side, p: Point2) -> (f64, bool) {
     (if far(r0) <= far(r1) { r0 } else { r1 }, false)
 }
 
-/// How two edges of an outline fail [`sides_cross`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Met {
-    Surely,
-    Unsure,
-}
-
-/// Where two edges of an outline fail [`sides_cross`]: at a vertex they
+/// Where two edges of an outline fail [`sides_meet`]: at a vertex they
 /// share, where these stretches meet, or it can't be told.
 enum Wrong {
     Pinched,
@@ -362,22 +337,8 @@ enum Wrong {
     Unsure,
 }
 
-/// Whether two edges of the flat face `f` meet off the vertices they
-/// share, `None` where they don't: see [`outline_crosses`].
-fn sides_cross(
-    body: &Body,
-    f: FaceId,
-    pair: (&Side, &Side),
-    pinches: bool,
-    m: &Meter,
-) -> Option<Met> {
-    Some(match sides_meet(body, f, pair, pinches, m)? {
-        Wrong::Pinched | Wrong::At(_) => Met::Surely,
-        Wrong::Unsure => Met::Unsure,
-    })
-}
-
-/// [`sides_cross`], with where.
+/// Where two edges of the flat face `f` meet off the vertices they share,
+/// `None` where they don't: see [`outline_crosses`].
 fn sides_meet(
     body: &Body,
     f: FaceId,
