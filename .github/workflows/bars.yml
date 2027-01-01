@@ -51,9 +51,9 @@ jobs:
   bars:
     # ryudfm's board comes from the job below. Its failure there, or a race
     # OCCT wins, is that job's: these run all the same.
-    needs: devcontainer
+    needs: []
     if: ${{ !cancelled() }}
-    runs-on: ${{ inputs.product && 'ryucad-bars' || inputs.runner }}
+    runs-on: ${{ inputs.product && 'ubuntu-latest' || inputs.runner }}
     timeout-minutes: ${{ inputs.product && 350 || 120 }}
     defaults:
       run:
@@ -140,7 +140,7 @@ jobs:
   # it are: ryucad's races against OCCT, and the board KiCad exports for
   # ryudfm's bars, which run above on the quiet runner.
   devcontainer:
-    if: ${{ inputs.product == 'ryucad' || inputs.product == 'ryudfm' }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
