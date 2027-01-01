@@ -1206,7 +1206,10 @@ fn clearance_by(
             } else {
                 (rules.pair_clearance(&na, &nb), "clearance")
             };
-            let verdict = if need.value == widest {
+            let verdict = if g.least >= need.value {
+                // No less than the rule, whatever the bound (a drilled track).
+                Verdict::No
+            } else if need.value == widest {
                 g.verdict
             } else {
                 under(&g.distance, need.value)
@@ -6416,7 +6419,10 @@ fn hole_clearance_by(
                         }
                     }
                 }
-                let verdict = if need.value == r {
+                let verdict = if g.least >= need.value {
+                    // No less than the rule, whatever the bound (a drilled track).
+                    Verdict::No
+                } else if need.value == r {
                     g.verdict
                 } else {
                     under(&g.distance, need.value)
