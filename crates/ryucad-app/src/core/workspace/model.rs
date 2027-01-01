@@ -792,6 +792,7 @@ impl Model {
                 }
                 self.lost_answers = false;
                 self.listed = listed;
+                self.uses_moved = true;
                 self.generation += 1;
             }
             // One rebuild of the project for several parts: each part's
