@@ -20222,6 +20222,206 @@ fn a_boards_stale_outline_mark_is_said_and_cleared() {
     assert_eq!(stale(), Vec::<Value>::new());
 }
 
+/// #2331: undo writes its files itself, so it sets the board's mark of an
+/// outlined text too. Ann deletes one such text, Bob the last, and the mark
+/// goes; when Ann takes hers back the board is format 7 again and its text
+/// format 4, so an older ryueda refuses it. Bob's undo then isn't stopped by
+/// the mark Ann's moved.
+#[test]
+fn an_undo_brings_back_the_boards_outline_mark() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let (board, a, b) = (
+        "board/boards/main/board.json",
+        "board/boards/main/drawings/rev_a.json",
+        "board/boards/main/drawings/rev_b.json",
+    );
+    let read = |rel: &str| fs::read_to_string(p.daemon.join(rel)).unwrap();
+    let plain = read(board);
+    for (path, text, y) in [(a, "REV A", 5_000_000), (b, "REV B", 12_000_000)] {
+        let j = json!({"at": [10_000_000, y], "format": 4, "kind": "ryueda.board-drawing",
+            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+            "size_nm": [1_000_000, 1_000_000], "text": text, "thickness_nm": 150_000},
+            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": text,
+            "thickness_nm": 150_000, "type": "text"});
+        p.write(path, &(serde_json::to_string_pretty(&j).unwrap() + "\n"));
+    }
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    let (marked, of_a) = (read(board), read(a));
+    assert!(marked.contains("\"format\": 7"), "{marked}");
+    let run = |args: &[&str]| {
+        let (code, v) = p.run_in(&p.daemon, "board", args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    run(&["--as", "ann", "board", "drawing", "delete", "main", "rev_a"]);
+    assert_eq!(read(board), marked, "one is left");
+    run(&["--as", "bob", "board", "drawing", "delete", "main", "rev_b"]);
+    assert_eq!(read(board), plain, "none is");
+    // Said before it is done.
+    let dry = run(&["--as", "ann", "undo", "--dry-run"]);
+    let paths: Vec<&Value> = dry["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["path"])
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            &json!("boards/main/board.json"),
+            &json!("boards/main/drawings/rev_a.json")
+        ]
+    );
+    assert_eq!(read(board), plain);
+    run(&["--as", "ann", "undo"]);
+    assert_eq!(read(board), marked);
+    assert_eq!(read(a), of_a);
+    // Redone, and undone again: each way the mark is what the texts are.
+    run(&["--as", "ann", "redo"]);
+    assert_eq!(read(board), plain);
+    run(&["--as", "ann", "undo"]);
+    assert_eq!(read(board), marked);
+    run(&["--as", "bob", "undo"]);
+    assert_eq!(read(board), marked);
+    assert!(p.daemon.join(b).exists() && p.daemon.join(a).exists());
+    // A change of the board's own by another still stops an undo.
+    run(&["--as", "ann", "board", "edit", "main", "--name", "Mine"]);
+    run(&["--as", "bob", "board", "edit", "main", "--name", "Yours"]);
+    let (code, v) = p.run_in(&p.daemon, "board", &["--as", "ann", "undo"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("undo_conflict")),
+        "{v}"
+    );
+}
+
+/// The demo's board with a text in a font of its own, or as an older
+/// ryueda read it, without the outline its file holds.
+fn demo_text(outline: bool) -> String {
+    let cache = if outline {
+        " (render_cache \"REV A\" 0 (polygon (pts (xy 110 130) (xy 114 130) (xy 110 126))))"
+    } else {
+        ""
+    };
+    format!(
+        "(gr_text \"REV A\" (at 110 130 0) (layer \"F.SilkS\") (uuid \"5b0e7a52-7d0f-4b52-9d0e-6a1f0c2b3d4e\") (effects (font (face \"Lato\") (size 1 1) (thickness 0.15)) (justify left)){cache})"
+    )
+}
+
+/// The demo's board made 2 mm wider in the source.
+fn widen_demo(p: &Pair) {
+    let pcb = "ryu_demo.kicad_pcb";
+    for (from, to) in [
+        (
+            "(gr_line (start 100 100) (end 160 100)",
+            "(gr_line (start 100 100) (end 162 100)",
+        ),
+        (
+            "(gr_line (start 160 100) (end 160 135)",
+            "(gr_line (start 162 100) (end 162 135)",
+        ),
+        (
+            "(gr_line (start 155 140) (end 100 140)",
+            "(gr_line (start 157 140) (end 100 140)",
+        ),
+        (
+            "(gr_arc (start 160 135) (mid 158.535534 138.535534) (end 155 140)",
+            "(gr_arc (start 162 135) (mid 160.535534 138.535534) (end 157 140)",
+        ),
+    ] {
+        edit_src(p, pcb, from, to);
+    }
+}
+
+/// #2331: the mark of an outlined text isn't an edit of `board.json`. The
+/// last such text deleted here, then the board widened in the source: the
+/// update takes the new outline, with no conflict.
+#[test]
+fn an_update_doesnt_take_the_outline_mark_for_an_edit() {
+    let p = with_kicad_demo();
+    let line = "(gr_line (start 100 100) (end 160 100)";
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        line,
+        &format!("{}\n\t{line}", demo_text(true)),
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let file = format!("board/boards/{board}/board.json");
+    let read = |top: &Path| -> Value {
+        serde_json::from_str(&fs::read_to_string(top.join(&file)).unwrap()).unwrap()
+    };
+    for top in p.tops() {
+        assert_eq!(read(top)["format"], 7);
+    }
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["revision"], a["revision"], "nothing moved: {u}");
+    let list = fs::read_dir(p.direct.join(format!("board/boards/{board}/drawings"))).unwrap();
+    let text = list
+        .map(|e| e.unwrap().path())
+        .find(|f| fs::read_to_string(f).unwrap().contains("\"outline\""))
+        .expect("the text comes in with its outline");
+    let text = text.file_stem().unwrap().to_str().unwrap().to_owned();
+    p.ok(&["board", "drawing", "delete", &board, &text]);
+    for top in p.tops() {
+        assert!(read(top).get("outlined_texts").is_none());
+    }
+    widen_demo(&p);
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    for top in p.tops() {
+        let b = read(top);
+        assert!(b["outline"].to_string().contains("162000000"), "{b}");
+        assert!(b.get("outlined_texts").is_none(), "{b}");
+    }
+}
+
+/// The same at the first update after upgrading: the board renamed here,
+/// its text imported without the outline this ryueda reads. The name stays,
+/// the outline comes in and marks the board, and nothing is a conflict.
+#[test]
+fn an_update_that_brings_the_first_outline_keeps_a_renamed_board() {
+    let p = with_kicad_demo();
+    let line = "(gr_line (start 100 100) (end 160 100)";
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        line,
+        &format!("{}\n\t{line}", demo_text(false)),
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let file = format!("board/boards/{board}/board.json");
+    p.ok(&["board", "edit", &board, "--name", "Ours"]);
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        &demo_text(false),
+        &demo_text(true),
+    );
+    // Previewed as it will be, the mark included.
+    let d = p.ok(&["import", "update", "ryu_demo", "--dry-run"]);
+    assert_eq!(d["conflicts"], json!([]), "{d}");
+    assert!(
+        !d["faults"].to_string().contains("board_outline_mark_stale"),
+        "{d}"
+    );
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    for top in p.tops() {
+        let b: Value = serde_json::from_str(&fs::read_to_string(top.join(&file)).unwrap()).unwrap();
+        assert_eq!(
+            (&b["name"], &b["format"], &b["outlined_texts"]),
+            (&json!("Ours"), &json!(7), &json!(true)),
+            "{b}"
+        );
+    }
+}
+
 /// #2331: an imported text's own outline goes with it as it is moved or
 /// turned, and goes away, the answer saying so, once its words or its size
 /// are others: it never shows the old words.

@@ -218,6 +218,22 @@ fn outline_marks(after: &Project, writes: &Writes) -> Writes {
     out
 }
 
+/// The project as it would be after `writes` and `blobs`, the boards' own
+/// marks of an outlined text (#2331) added to `writes`.
+pub(crate) fn marked(
+    session: &Session,
+    writes: &mut Writes,
+    blobs: &[(String, Arc<[u8]>)],
+) -> Result<Project> {
+    let after = proposed_with(session, writes, blobs)?;
+    let marks = outline_marks(&after, writes);
+    if marks.0.is_empty() {
+        return Ok(after);
+    }
+    writes.0.extend(marks.0);
+    proposed_with(session, writes, blobs)
+}
+
 fn commit_judged(
     session: &mut Session,
     what: &str,
@@ -229,14 +245,8 @@ fn commit_judged(
     let t = std::time::Instant::now();
     let mut after = {
         let _s = crate::profile::stage("proposed");
-        proposed_with(session, &writes, &blobs)?
+        marked(session, &mut writes, &blobs)?
     };
-    // The boards' own marks of an outlined text (#2331), in the same change.
-    let marks = outline_marks(&after, &writes);
-    if !marks.0.is_empty() {
-        writes.0.extend(marks.0);
-        after = proposed_with(session, &writes, &blobs)?;
-    }
     // Blocks laid out whose drawing this changes are laid out again, in
     // the same change, so no agent meets a stale sheet.
     let keeping = crate::profile::stage("keep_current");

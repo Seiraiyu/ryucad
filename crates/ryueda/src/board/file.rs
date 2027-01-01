@@ -432,6 +432,31 @@ pub struct Board {
     pub outlined_texts: bool,
 }
 
+/// A `board.json`'s bytes read, or `None` where they can't be.
+pub(crate) fn read_board(bytes: &[u8]) -> Option<Board> {
+    crate::doc::read(bytes, BOARD_FILE, BOARD_KIND, BOARD_NEWEST).ok()
+}
+
+/// A board as its file holds it, at the format it needs.
+pub(crate) fn board_text(b: &Board) -> String {
+    let v = serde_json::to_value(b).expect("file types serialize");
+    crate::doc::to_string(&v, BOARD_KIND, crate::conn::format_of(BOARD_KIND, &v))
+}
+
+/// Whether a drawing's bytes hold a text's own outline (#2331). Only those
+/// with the word are read: a board has thousands.
+pub(crate) fn holds_outline(bytes: &[u8]) -> bool {
+    let word = b"\"outline\"";
+    bytes.windows(word.len()).any(|w| w == word)
+        && crate::doc::read::<crate::footprint::Graphic>(
+            bytes,
+            DRAWINGS,
+            DRAWING_KIND,
+            DRAWING_NEWEST,
+        )
+        .is_ok_and(|g| g.shape.has_outline())
+}
+
 /// One closed contour: from `start`, each edge to its `to`; closed when
 /// the last `to` is `start`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
