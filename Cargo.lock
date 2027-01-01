@@ -5415,6 +5415,7 @@ version = "0.0.0"
 dependencies = [
  "divan",
  "proptest",
+ "rayon",
  "ryukei",
  "ryukei-testkit",
 ]

@@ -126,12 +126,18 @@ pub fn commit_with(session: &mut Session, what: &str, writes: Writes, bytes: Byt
         }
         return Err(refused(what, &planned.added));
     }
+    let paths = writes.0.iter().map(|(p, _)| p);
+    crate::rerun::about_to_write(session, paths.chain(bytes.iter().map(|(p, _)| p)));
     if let Err(e) = write_all(session.root(), &writes, &bytes) {
         // Some files may be written: the catalogue as the disk has it.
         if let Some((_, undo)) = planned.update {
             session.undo_write(undo);
         }
-        session.reload()?;
+        // One that met a file somebody saved is taken back, and the files
+        // read then (`rerun::take_back`).
+        if ryu_doc::source::changed_under(session.root()).is_none() {
+            session.reload()?;
+        }
         return Err(e);
     }
     let written: Vec<String> = writes

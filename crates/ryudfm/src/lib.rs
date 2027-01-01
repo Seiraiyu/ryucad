@@ -36,6 +36,7 @@ pub mod project;
 pub mod proto;
 pub mod quantity;
 pub mod render;
+mod rerun;
 pub mod server;
 pub mod session;
 #[cfg(feature = "testing")]
