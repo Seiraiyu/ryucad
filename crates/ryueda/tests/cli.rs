@@ -31000,6 +31000,9 @@ fn nothing_is_made_from_a_board_with_an_unreadable_file() {
     }
     paths.push("classes/broken.json".into());
     p.ok(&["board", "export", id, "--out", "fab"]);
+    p.ok(&["board", "document", "create", id, "--id", "fab"]);
+    let drawing = ["board", "document", "render", id, "fab", "--out", "d.png"];
+    assert!(p.ok(&drawing)["notices"].is_null());
     for path in &paths {
         let was = fs::read_to_string(p.direct.join("board").join(path)).ok();
         let whole = was
@@ -31016,6 +31019,11 @@ fn nothing_is_made_from_a_board_with_an_unreadable_file() {
                 &["board", "export", id, "--out", "x"][..],
                 &["board", "export", id, "--out", "x", "--allow-errors"],
                 &["board", "mcad", id, "--out", "x"],
+                &[
+                    "board", "document", "export", id, "fab", "--out", "x", "--format", "pdf",
+                ],
+                &["board", "si", "run", id],
+                &["board", "pi", "run", id],
             ] {
                 let e = p.fails(args, "invalid_json", 1);
                 assert_eq!(e["details"]["path"], json!(path), "{args:?} {e}");
@@ -31024,13 +31032,30 @@ fn nothing_is_made_from_a_board_with_an_unreadable_file() {
                     1,
                     "{e}"
                 );
+                let said = e["message"].as_str().unwrap();
+                assert!(said.contains(path.as_str()), "{args:?} {said}");
                 assert!(!p.direct.join("board/x").exists(), "{args:?} {path}");
+            }
+            // A picture is drawn, and says what it lacks.
+            for args in [
+                &["board", "render", id, "--out", "b.png"][..],
+                &["board", "scene", id],
+                &["board", "model3d", id],
+                &["board", "show", id],
+                &drawing,
+            ] {
+                let v = p.ok(args);
+                let of = v["notices"].as_array().unwrap();
+                let named = |n: &&Value| n["message"].as_str().unwrap().contains(path.as_str());
+                assert_eq!(of.iter().filter(named).count(), 1, "{args:?} {v}");
             }
             let e = p.fails(&["board", "drc", id], "check_failed", 1);
             let of = e["details"]["report"]["findings"].as_array().unwrap();
             let f: Vec<&Value> = of.iter().filter(|f| f["code"] == "invalid_json").collect();
             assert_eq!(f.len(), 1, "{path} {e}");
             assert_eq!(f[0]["details"]["path"], json!(path), "{e}");
+            let said = f[0]["message"].as_str().unwrap();
+            assert!(said.starts_with(path.as_str()), "{said}");
         }
         // A write says the export would be refused.
         let d = p.ok(&["board", "edit", id, "--name", "Other", "--dry-run"])["drc"].clone();

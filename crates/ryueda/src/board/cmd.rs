@@ -5,7 +5,7 @@ use super::load::BoardFiles;
 use super::occ;
 use crate::coord;
 use crate::error::{Code, Error, Result};
-use crate::fault;
+use crate::fault::{self, Fault};
 use crate::id::Id;
 use crate::project::Project;
 use crate::server::check_revision;
@@ -646,10 +646,63 @@ pub(crate) fn counts(f: &[super::drc::Finding]) -> Value {
 /// Why each file `b` is drawn or judged from can't be read, where one can't
 /// (#2746): its own, and the project's net classes, whose rules DRC would
 /// otherwise go without.
-pub fn unreadable<'a>(p: &'a crate::project::Project, b: &'a BoardFiles) -> Vec<&'a Error> {
-    let mut out = b.unreadable();
-    out.extend((p.conn.classes.values()).filter_map(|c| c.item.as_ref().err()));
-    out
+///
+/// Each message begins with its file's path.
+pub fn unreadable(p: &crate::project::Project, b: &BoardFiles) -> Vec<Error> {
+    let classes = (p.conn.classes.values()).filter_map(|c| c.item.as_ref().err());
+    (b.unreadable().into_iter().chain(classes))
+        .map(|e| {
+            let mut e = e.clone();
+            if let Some(path) = e.details.get("path").and_then(|p| p.as_str())
+                && !e.message.contains(path)
+            {
+                e.message = format!("{path}: {}", e.message);
+            }
+            e
+        })
+        .collect()
+}
+
+/// What a picture of `b` says it leaves out: the shapes' own `notices` and
+/// every file that can't be read (#2746).
+pub fn notices(p: &crate::project::Project, b: &BoardFiles, of_shapes: &[Fault]) -> Value {
+    let mut all: Vec<Fault> = (unreadable(p, b).into_iter())
+        .map(|mut e| {
+            e.message.push_str(": what it holds isn't drawn");
+            Fault {
+                severity: fault::Severity::Error,
+                error: e,
+            }
+        })
+        .collect();
+    all.extend(of_shapes.iter().cloned());
+    fault::list(&all)
+}
+
+/// Adds [`notices`] to an answer that had none, where a file of `b` can't
+/// be read.
+pub fn say_unreadable(v: &mut Value, p: &crate::project::Project, b: &BoardFiles) {
+    let lost = notices(p, b, &[]);
+    if lost.as_array().is_some_and(|l| !l.is_empty()) {
+        v["notices"] = lost;
+    }
+}
+
+/// Each file of `b` that can't be read, as DRC's error (#2746).
+pub fn lost(p: &crate::project::Project, b: &BoardFiles) -> Vec<super::drc::Finding> {
+    (unreadable(p, b).into_iter())
+        .map(|e| {
+            let path = e.details.get("path").and_then(|p| p.as_str());
+            super::drc::finding(
+                e.code,
+                fault::Severity::Error,
+                b.id.as_str(),
+                path.map(str::to_owned).into_iter().collect(),
+                format!("{}: what it holds isn't checked", e.message),
+                json!(e.details),
+            )
+        })
+        .collect()
 }
 
 /// Whether every file of board `id` can be read ([`unreadable`]).
@@ -666,7 +719,7 @@ pub fn refuse_unreadable(p: &crate::project::Project, b: &BoardFiles) -> Result<
     let Some(first) = bad.first() else {
         return Ok(());
     };
-    Err((*first).clone().with("unreadable", json!(bad)))
+    Err(first.clone().with("unreadable", json!(bad)))
 }
 
 /// `board drc`: the board's findings (those of `codes` when given); fails
@@ -717,20 +770,7 @@ pub fn drc_of(
         .collect::<Result<_>>()?;
     // A file that can't be read is an error of its own (#2746): what it
     // holds isn't in the shapes the other findings judge.
-    let lost: Vec<super::drc::Finding> = unreadable(p, b)
-        .into_iter()
-        .map(|e| {
-            let path = e.details.get("path").and_then(|p| p.as_str());
-            super::drc::finding(
-                e.code,
-                crate::fault::Severity::Error,
-                id.as_str(),
-                path.map(str::to_owned).into_iter().collect(),
-                format!("{}: what it holds isn't checked", e.message),
-                json!(e.details),
-            )
-        })
-        .collect();
+    let lost = lost(p, b);
     let findings: Vec<&super::drc::Finding> = lost
         .iter()
         .chain(&c.findings)
@@ -2081,7 +2121,7 @@ pub fn show(
             // What can't be built, always; the pads when asked.
             match super::shapes::build(p, b) {
                 Ok(s) => {
-                    v["notices"] = fault::list(&s.notices);
+                    v["notices"] = notices(p, b, &s.notices);
                     if pads {
                         v["pads"] = super::shapes::pads_json(&s);
                     }
@@ -2713,7 +2753,7 @@ pub fn render_of(
         compare,
     };
     let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;
-    v["notices"] = fault::list(&shapes.notices);
+    v["notices"] = notices(p, b, &shapes.notices);
     v["revision"] = json!(b.revision);
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
 }

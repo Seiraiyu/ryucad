@@ -549,7 +549,11 @@ fn board_files(
                 frame: None,
             };
             let file = format!("render/{side}.png");
-            match crate::board::cmd::render(s, part.as_str(), &ask) {
+            let whole = match s.project().boards.get(part) {
+                Some(b) => crate::board::cmd::refuse_unreadable(s.project(), b),
+                None => Ok(()),
+            };
+            match whole.and_then(|()| crate::board::cmd::render(s, part.as_str(), &ask)) {
                 Ok(a) => files.push((file, a.binary.unwrap_or_default())),
                 Err(e) => failures.push(failure(&file, &e)),
             }
