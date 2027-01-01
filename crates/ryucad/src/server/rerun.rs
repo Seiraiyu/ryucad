@@ -324,6 +324,20 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(at(&s, SLAB)).unwrap(), theirs);
     }
 
+    /// So does a redo.
+    #[test]
+    fn a_redo_leaves_what_was_saved_meanwhile() {
+        let (_dir, mut s) = twin();
+        let mut live = Live::new();
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        call_live(&mut s, &mut live, None, "feature.edit", ask).unwrap();
+        call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+        let theirs = saves(&s, 1);
+        let e = call_live(&mut s, &mut live, None, "redo", json!({})).unwrap_err();
+        assert_eq!(e.code, Code::UndoConflict, "{e:?}");
+        assert_eq!(std::fs::read(at(&s, SLAB)).unwrap(), theirs);
+    }
+
     /// A deleted part's folder goes with what somebody put in it
     /// meanwhile, and `undo` gives that back too.
     #[test]
@@ -607,6 +621,8 @@ pub(super) mod tests {
             .collect();
         // They move the log, which a try that is taken back never reaches:
         // run again, each asks the log afresh.
+        // `an_undo_leaves_what_was_saved_meanwhile` and the redo's test
+        // stand for them.
         for m in ["undo", "redo"] {
             assert!(writes.remove(m));
         }
