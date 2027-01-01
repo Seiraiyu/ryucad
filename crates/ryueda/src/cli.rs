@@ -10926,7 +10926,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
 /// `BOARD/DOCUMENT` of the board document `text` names, its board the
 /// project's only one unless said; refused when there is none or it
 /// doesn't read, before a window opens on something else.
-fn board_document(cli: &Cli, root: &Path, text: &str) -> Result<String> {
+fn board_document(cli: &Cli, root: &std::path::Path, text: &str) -> Result<String> {
     // `board/buck/fab` is `buck/fab`, as a board's reference is its ID.
     let text = text
         .strip_prefix("board/")
