@@ -4872,9 +4872,17 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                                 if d == 0 {
                                     "overlap".to_owned()
                                 } else {
+                                    // Near, not touching, and by whose rule
+                                    // (#2753).
                                     format!(
-                                        "are {d} nm apart, under {} nm ({})",
-                                        need.value, need.source
+                                        "don't touch but are {} apart, nearer than the {} \
+                                         that silk_to_silk asks, set by {}",
+                                        crate::textconv::mm(d),
+                                        crate::textconv::mm(need.value),
+                                        match need.source.as_str() {
+                                            "board" => "the board's rules",
+                                            other => other,
+                                        }
                                     )
                                 },
                                 s.name
@@ -11069,7 +11077,16 @@ mod tests {
         assert_eq!(found(1, None, Scope::All).len(), 0);
         // The rule set: nearer than it, not at it.
         let set = Some(50 * UM);
-        assert_eq!(found(50 * UM - 1, set, Scope::All).len(), 1);
+        let near = found(50 * UM - 1, set, Scope::All);
+        assert_eq!(near.len(), 1);
+        assert!(
+            near[0].message.starts_with(
+                "T1's designator and the rest of its part's silk don't touch but are \
+                 0.049999 mm apart, nearer than the 0.05 mm that silk_to_silk asks, set by the board's rules"
+            ),
+            "{}",
+            near[0].message
+        );
         assert_eq!(found(50 * UM, set, Scope::All).len(), 0);
     }
 
