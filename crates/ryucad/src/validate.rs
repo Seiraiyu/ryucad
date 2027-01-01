@@ -351,7 +351,10 @@ fn left_behind(repo: &Repo, folders: &[String], known: bool) -> Result<Vec<Value
     let was = if known { "was" } else { "may have been" };
     for folder in folders {
         for (rel, u) in repo.unmerged_in(folder)? {
-            if !crate::doc::project::project_file(&rel) {
+            // Gone from both sides, as when each moved the project somewhere
+            // else: nobody's change is left here.
+            let gone = u.ours.is_none() && u.theirs.is_none();
+            if gone || !crate::doc::project::project_file(&rel) {
                 continue;
             }
             let path = path_from(repo.prefix(), &format!("{folder}{rel}"));
