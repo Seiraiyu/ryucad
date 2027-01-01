@@ -118,9 +118,9 @@ pub enum Fault {
     FaceInsideOut { face: FaceId },
     /// A planar face, or a loop of one, that encloses no area: bounded by
     /// lines and arcs of circles and ellipses, and certainly no wider than
-    /// `tol::LINEAR_RESOLUTION` on average (#2425). Not reported for an
-    /// outline of 2 µm or less, nor while it isn't certain. From
-    /// [`check`] and [`check_intersections`].
+    /// rounding (1e-12 m on average, #2425). A step of a few nanometres is
+    /// a face. Not reported while it isn't certain. From [`check`] and
+    /// [`check_intersections`].
     NoArea { face: FaceId },
     /// A solid whose faces are all planar with straight edges does not
     /// have exactly one shell enclosing positive volume (its outside) with

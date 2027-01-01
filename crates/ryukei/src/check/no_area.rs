@@ -2,17 +2,21 @@
 //!
 //! A face is judged by its mean width, twice its area over the length of
 //! its outline. Both are certified intervals, and a face is named only
-//! when the width is certainly at most [`LINEAR_RESOLUTION`]. Each loop is
-//! judged alone (a slit), then the face whole (a ring its hole fills).
-//! Lines and arcs of circles and ellipses have closed forms; a loop with
-//! any other edge isn't judged, nor is a curved surface.
+//! when the width is certainly at most [`WIDTH`]. Each loop is judged
+//! alone (a slit), then the face whole (a ring its hole fills). Lines and
+//! arcs of circles and ellipses have closed forms; a loop with any other
+//! edge isn't judged, nor is a curved surface.
+//!
+//! [`WIDTH`] is what rounding leaves, far under the linear resolution. CAD
+//! systems write steps a few nanometres high, and the long thin faces
+//! beside them are right: four of KiCad's models have faces 1 to 5 nm
+//! wide on average, wound as they should be, in bodies that import, and
+//! refusing them would refuse the import.
 //!
 //! For an outline that doesn't cross itself the signed area is the area,
 //! so a sound face is named only when it is as thin as that. What is left
 //! out on purpose:
 //!
-//! - an outline no longer than [`SHORTEST`]: a speck 30 nm across has a
-//!   small mean width and is no slit;
 //! - an outline with a point farther than [`NEAR`] from the rest of it:
 //!   the two lobes of one that crosses itself take each other's area away,
 //!   and are a crossing;
@@ -28,10 +32,11 @@ use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, FinId, Sense};
 use std::collections::BTreeMap;
 
-/// The longest outline that isn't judged, in meters.
-const SHORTEST: f64 = 200.0 * LINEAR_RESOLUTION;
-/// How far a point of a thin outline may be from the rest of it.
-const NEAR: f64 = 100.0 * LINEAR_RESOLUTION;
+/// The widest a face of no area is on average, in meters: a few times
+/// what rounding moves a point by at the size box's edge (1.1e-13).
+const WIDTH: f64 = 1e-4 * LINEAR_RESOLUTION;
+/// How far a point of such an outline may be from the rest of it.
+const NEAR: f64 = 10.0 * WIDTH;
 
 /// Every face of `b` that certainly encloses no area, in face order.
 pub(super) fn faces(b: &Body) -> Vec<Fault> {
@@ -208,13 +213,10 @@ fn thin(all: &[Piece], n: UnitVector3) -> bool {
     };
     let zero = Interval::point(0.0);
     let length = all.iter().fold(zero, |s, p| s + p.least_length());
-    if length.lo() <= SHORTEST {
-        return false;
-    }
     let twice = all
         .iter()
         .fold(zero, |s, p| s + p.twice_area(first.from, n));
-    let limit = Interval::point(LINEAR_RESOLUTION) * length;
+    let limit = Interval::point(WIDTH) * length;
     if twice.abs().hi() > limit.lo() {
         return false;
     }
@@ -357,19 +359,28 @@ mod tests {
     fn the_resolution_is_the_limit() {
         let triangle = |h: f64| [[0.0, 0.0], [20.0 * MM, 0.0], [7.0 * MM, h]];
         let f = turned(3, true);
-        let (b, face) = lines(f, &triangle(1.5e-8));
+        let (b, face) = lines(f, &triangle(1.5e-12));
         assert!(no_area(&b, face));
-        let (b, face) = lines(f, &triangle(3e-8));
+        let (b, face) = lines(f, &triangle(3e-12));
         assert!(!no_area(&b, face));
     }
 
-    /// A triangle 30 nm a side has a mean width of 9 nm and is no slit.
+    /// KiCad's HDSP-4832: a step 4.4 nm high along a millimetre, wound as
+    /// it should be, in a body that imports. And a speck 30 nm across.
     #[test]
-    fn a_speck_is_not_judged() {
-        let h = 30e-9 * 0.866;
-        let (b, face) = lines(turned(0, false), &[[0.0, 0.0], [30e-9, 0.0], [15e-9, h]]);
-        assert!(!no_area(&b, face));
-        assert_eq!(check(&b), []);
+    fn a_step_of_nanometres_is_a_face() {
+        for k in 0..50 {
+            let f = turned(k, true);
+            let step = [[0.0, 0.0], [MM, 0.0], [MM, 4.4e-9], [0.0, 4.4e-9]];
+            let (b, face) = lines(f, &step.map(|[u, v]| [u, v * 5.0]));
+            assert!(!no_area(&b, face));
+            let (b, face) = lines(f, &[[0.0, 0.0], [MM, 0.0], [MM / 2.0, 4.4e-9]]);
+            assert!(!no_area(&b, face));
+            let speck = [[0.0, 0.0], [30e-9, 0.0], [15e-9, 26e-9]];
+            let (b, face) = lines(f, &speck);
+            assert!(!no_area(&b, face));
+            assert_eq!(check(&b), []);
+        }
     }
 
     /// Two equal lobes the opposite way round take each other's area away,
@@ -554,8 +565,8 @@ mod tests {
             assert!(!thin(std::slice::from_ref(&hole), z));
             thin(&[outer, hole], z)
         };
-        assert!(ring(0.0) && ring(1e-9));
-        assert!(!ring(1e-6));
+        assert!(ring(0.0));
+        assert!(!ring(1e-9) && !ring(1e-6));
     }
 
     /// An edge with both its sides in one loop bounds nothing, and is no
