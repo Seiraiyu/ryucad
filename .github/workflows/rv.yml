@@ -1,0 +1,16 @@
+name: rv
+on: { push: { branches: ['scratch/review-2816'] } }
+permissions: { contents: read }
+jobs:
+  mass:
+    strategy: { fail-fast: false, matrix: { kernel: [c2f1799ac5cdd3c186535bb50be97613b964b277, df416d9fd31e5c6c3851207f507893f8ad651ead] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          git checkout -q ${{ matrix.kernel }} -- crates
+          git checkout -q HEAD -- crates/ryustep/tests/mass.rs
+          sh scripts/fetch-kicad.sh > /dev/null
+          cargo test -p ryustep --release --test mass -- --ignored smolhaj --nocapture
