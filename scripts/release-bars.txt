@@ -55,6 +55,8 @@ ryucad|bars|ryucad|reference_bar|RYUCAD_BARS||step|--include-ignored the_committ
 ryucad|bars|ryucad|hole_bar|RYUCAD_BARS||||
 ryucad|bars|ryucad|script_bar|RYUCAD_BARS||||
 ryucad|bars|ryucad|text_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|mfg_bar|RYUCAD_BARS||||
+ryucad|bars|ryucad|corpus|RYUCAD_BARS||step|--ignored the_switchwires_parts_are_judged_as_recorded|
 ryucad|bars|ryucad|fuzz_regressions|RYUCAD_BARS||||
 ryucad|bars|ryucad|shared_meshes|RYUCAD_BARS|||a_board_of_forty_components_placed_a_thousand_times_meshes_forty|
 ryucad|bars|ryucad|pcba_bar|RYUCAD_BARS|||--ignored|

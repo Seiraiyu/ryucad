@@ -444,7 +444,7 @@ fn check_pinned(files: Vec<(usize, String)>) {
             println!("  more than pinned.txt's {at_least}: raise its count");
         }
         if file == SWITCHWIRE {
-            faults.extend(mfg_lines(&mut s, &built));
+            faults.extend(mfg_lines(&mut s, &built, false));
             faults.extend(mfg_cancels(dir.path()));
         }
         // Every part that builds, through STEP and back.
@@ -568,8 +568,9 @@ fn mfg_cancels(project: &Path) -> Vec<String> {
 
 /// `mfg check` on each of `parts` in order, until [`MFG_CAP`] is spent,
 /// which stops the part being checked: each reached is held to its line of
-/// `mfg-switchwire.txt`, and the rest are named. The faults come back.
-fn mfg_lines(s: &mut Session, parts: &[String]) -> Vec<String> {
+/// `mfg-switchwire.txt`, and the rest are named, a fault when `all` have to
+/// be reached. The faults come back.
+fn mfg_lines(s: &mut Session, parts: &[String], all: bool) -> Vec<String> {
     use ryu_session::job::Job;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
@@ -619,6 +620,12 @@ fn mfg_lines(s: &mut Session, parts: &[String]) -> Vec<String> {
     if reached == 0 {
         faults.push("mfg check reached no part".into());
     }
+    if all && reached < parts.len() {
+        faults.push(format!(
+            "mfg check reached {reached} of {} parts in {cap} s",
+            parts.len()
+        ));
+    }
     println!(
         "  mfg check reached {reached} of {} parts in {:.0} s",
         parts.len(),
@@ -639,7 +646,9 @@ fn the_switchwires_parts_are_judged_as_recorded() {
     let mut s = Session::open(dir.path()).unwrap();
     call(&mut s, "import", json!({"solid": true, "path": path})).unwrap();
     let built = built_parts(&mut s);
-    let mut faults = mfg_lines(&mut s, &built);
+    // Before a release, on the quiet runner, none may be left out.
+    let all = std::env::var_os("RYUCAD_BARS").is_some();
+    let mut faults = mfg_lines(&mut s, &built, all);
     faults.extend(mfg_cancels(dir.path()));
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
