@@ -360,7 +360,10 @@ fn open_shows_a_board_document() {
                 let mut cmd = p.command_in(top, "board", &["open", "--document", document]);
                 parse(cmd.env("RYUEDA_APP", &app).output().unwrap(), top)
             };
-            for named in ["fab", "main/fab", "board/main/fab"] {
+            let shown = p.ok(&["board", "document", "show", "main", "fab"]);
+            let reference = shown["reference"].as_str().unwrap();
+            assert_eq!(reference, "main:document/fab");
+            for named in ["fab", "main/fab", "board/main/fab", reference] {
                 let (code, v) = open(named);
                 assert_eq!((code, &v["ok"]), (0, &json!(true)), "{named}: {v}");
                 assert_eq!(v["result"]["document"], "main/fab", "{named}");

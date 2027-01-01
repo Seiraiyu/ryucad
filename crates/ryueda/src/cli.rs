@@ -10939,7 +10939,11 @@ fn board_document(cli: &Cli, root: &std::path::Path, text: &str) -> Result<Strin
         .strip_prefix("board/")
         .filter(|t| t.contains('/'))
         .unwrap_or(text);
-    let (board, document) = match text.split_once('/') {
+    // `board document show` gives its reference, `buck:document/fab`.
+    let named = text
+        .split_once(":document/")
+        .or_else(|| text.split_once('/'));
+    let (board, document) = match named {
         Some((b, d)) => (Some(b.to_owned()), d),
         None => (None, text),
     };
