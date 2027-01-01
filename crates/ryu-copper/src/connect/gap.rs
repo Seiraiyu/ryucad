@@ -66,11 +66,17 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     }
 
     /// The closest pieces of each pair of items, seen flat, where they are
-    /// closer than the pair's distance, and whether that is certain. The
+    /// closer than the pair's distance, and whether that is certain: among
+    /// those `counts` takes, given the pair's place, so a gap the caller
+    /// judges finer than a nanometre can't hide another beside it. The
     /// two may be on different layers (ryueda 16.K). Settled as
     /// [`Copper::clearance`]'s are, each item's cuts on its own layer
     /// (#2812).
-    pub fn flat_gaps(&self, pairs: &[(K, K, Nm)]) -> Vec<Option<(Distance, Verdict)>> {
+    pub fn flat_gaps(
+        &self,
+        pairs: &[(K, K, Nm)],
+        counts: impl Fn(usize, &Distance) -> bool + Sync,
+    ) -> Vec<Option<(Distance, Verdict)>> {
         let resolved: BTreeSet<&K> = (pairs.iter())
             .flat_map(|(a, b, _)| [a, b])
             .filter(|k| self.is_resolved(k))
@@ -85,8 +91,8 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 None => self.own(k),
             }
         };
-        (pairs.par_iter())
-            .map(|(a, b, below)| {
+        (pairs.par_iter().enumerate())
+            .map(|(i, (a, b, below))| {
                 let (pa, pb) = (pieces(a), pieces(b));
                 let uncut = (made.contains_key(a) || made.contains_key(b))
                     .then(|| {
@@ -98,9 +104,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                     .flat_map(|(_, x)| pb.iter().map(move |(_, y)| (x, y)))
                     .filter_map(|(x, y)| {
                         let (d, _, v) = self.settled(x, y, uncut.as_ref(), *below)?;
-                        Some((d, v))
+                        counts(i, &d).then_some((d, v))
                     })
-                    .min_by_key(|(d, v)| (*v != Verdict::Yes, d.nm))
+                    .min_by_key(|(d, v)| (*v != Verdict::Yes, d.pm))
             })
             .collect()
     }
@@ -315,12 +321,15 @@ mod tests {
         assert_eq!(c.beside(&"a", 1, 100_000), ["b", "c"]);
         assert_eq!(c.beside(&"a", 1, 99_999), ["c"]);
         assert!(c.beside(&"a", 0, 100_000).iter().all(|k| *k == "a"));
-        let g = c.flat_gaps(&[
-            ("a", "b", 100_001),
-            ("a", "b", 100_000),
-            ("a", "c", 1),
-            ("b", "c", 1_000_000),
-        ]);
+        let g = c.flat_gaps(
+            &[
+                ("a", "b", 100_001),
+                ("a", "b", 100_000),
+                ("a", "c", 1),
+                ("b", "c", 1_000_000),
+            ],
+            |_, _| true,
+        );
         let nm: Vec<Option<i64>> = g.iter().map(|g| g.as_ref().map(|(d, _)| d.nm)).collect();
         assert_eq!(nm, [Some(100_000), None, Some(0), Some(350_000)]);
     }
@@ -371,7 +380,7 @@ mod tests {
             let asked = |l: &_, d| {
                 let c = Copper::new(l, BodyOptions::default());
                 assert!(c.is_resolved(&"b"));
-                let g = c.flat_gaps(&[("a", "b", d), ("b", "a", d)]);
+                let g = c.flat_gaps(&[("a", "b", d), ("b", "a", d)], |_, _| true);
                 assert_eq!(g[0].map(|g| g.1), g[1].map(|g| g.1), "{x}");
                 g[0]
             };
@@ -395,7 +404,9 @@ mod tests {
             l.holes.insert("h", via(p(0, 900_000), 200_000, (0, 1)));
             let c = Copper::new(&l, BodyOptions::default());
             assert!(c.is_resolved(&"b"));
-            c.flat_gaps(&[("a", "b", 200_000)])[0].expect("closer").0
+            c.flat_gaps(&[("a", "b", 200_000)], |_, _| true)[0]
+                .expect("closer")
+                .0
         };
         assert_eq!((gap(0).nm, gap(0).bound), (149_000, 0));
         assert!(gap(1).nm > 149_000 && gap(1).bound > 0);

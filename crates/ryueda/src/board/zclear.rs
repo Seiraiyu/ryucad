@@ -79,7 +79,8 @@ fn through(flat: &Distance, height: i64) -> Distance {
 /// Whether copper `flat` apart across the board keeps `least` after all: a
 /// gap under [`across`]'s, which is rounded up, may still be over the root
 /// by less than a nanometre. An exact gap is a whole number of them and
-/// never is; the picometres' last is their rounding.
+/// never is; the picometres' last is their rounding, so one over the root
+/// by about a picometre is still a finding.
 fn kept(flat: &Distance, height: i64, least: i64) -> bool {
     !flat.exact && flat.bound == 0 && through_pm(flat.pm - 1, height) >= least * 1000
 }
@@ -217,10 +218,11 @@ fn pair<'a>(
     let ask: Vec<(Key, Key, i64)> = (judged.iter())
         .map(|([a, b], _, _, below)| ((*a).clone(), (*b).clone(), *below))
         .collect();
+    let gaps = (c.copper).flat_gaps(&ask, |i, flat| !kept(flat, h, judged[i].1));
     (judged.into_iter())
-        .zip(c.copper.flat_gaps(&ask))
+        .zip(gaps)
         .filter_map(|((keys, least, source, _), gap)| {
-            let (flat, verdict) = gap.filter(|(flat, _)| !kept(flat, h, least))?;
+            let (flat, verdict) = gap?;
             Some(Near {
                 keys,
                 flat,
@@ -304,6 +306,7 @@ mod tests {
     use super::*;
     use crate::board::shapes::BoardShapes;
     use crate::board::{connect, preset, stackup};
+    use ryu_board::geom::Point;
     use serde_json::Value;
 
     const MM: i64 = 1_000_000;
@@ -469,6 +472,51 @@ mod tests {
             }
         }
         assert!(under > 50 && over > 50, "{under} {over}");
+    }
+
+    /// One pad of two discs, one a fraction of a nanometre over the rule
+    /// and the other as much under, both the same whole nanometre: the one
+    /// over it, though first, doesn't hide the other.
+    #[test]
+    fn a_piece_over_the_rule_does_not_hide_one_under_it() {
+        use std::sync::Arc;
+        let h = height(&four(), 0, 1).unwrap();
+        let (x, y) = (9 * MM, 5 * MM);
+        // The gap from a 0.1 mm track's round end to a 0.2 mm disc.
+        let gap = |dy: i64| ryu_math::hypot(260_000.0, dy as f64) - 150_000.0;
+        let mut told = 0;
+        for i in 0..3_000 {
+            let (over, under) = (150_000 + i, 149_999 + i);
+            let rule = ryu_math::hypot(gap(over), h as f64).floor();
+            let root = ryu_math::sqrt(rule * rule - (h as f64) * (h as f64));
+            let clear = |d: f64| (d - root).abs() > 0.01;
+            if gap(under) >= root
+                || gap(over) >= root.ceil()
+                || gap(over).round() != gap(under).round()
+                || !clear(gap(over))
+                || !clear(gap(under))
+            {
+                continue;
+            }
+            told += 1;
+            let mut s = crate::board::testing::board(20 * MM, 10 * MM);
+            s.layers(4);
+            s.smd("u1", "1", (x - 260_000, y), (200_000, 200_000), Some("hv"));
+            let disc =
+                |dy: i64| super::super::shapes::disc(Point::new(x - 260_000, y + dy), 200_000);
+            let mut both = disc(over);
+            both.parts.extend(disc(-under).parts);
+            s.pads[0].copper = Arc::new(both);
+            s.relayer();
+            let end = [(x, y), (x + 5 * MM, y)];
+            s.track("t", "lv", CopperLayer::at(1, 4), 100_000, &end);
+            let f = said(&s, &hv(rule as i64));
+            assert_eq!(f.len(), 1, "{i}");
+            assert_eq!(f[0].details.get("uncertain"), None, "{i}");
+            let side = (f[0].details["points"][0][1].as_i64().unwrap() - y).signum();
+            assert_eq!(side, -1, "{i}: the lower disc's");
+        }
+        assert!(told > 50, "{told}");
     }
 
     /// A net under many of another's: one finding with the count, the
