@@ -18,20 +18,45 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  fuzz:
-    name: ${{ matrix.target }}
+  plan:
+    # Which targets run, and which build job makes each.
+    name: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - id: plan
+        shell: python3 -I {0}
+        env:
+          # Every target the nightly runs; a dispatch may name fewer.
+          TARGETS: ${{ inputs.targets || '["predicates", "interval", "field", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "font", "unite", "step", "measure", "eda", "rule", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "mfg_profile", "copper", "plm", "pcba", "envelope", "board_document", "sim", "touchstone"]' }}
+        run: |
+          import json, os
+          targets = json.loads(os.environ["TARGETS"])
+          n = min(3, (len(targets) + 7) // 8)
+          builds = [{"build": k + 1, "targets": " ".join(targets[k::n])} for k in range(n)]
+          each = [{"target": t, "build": i % n + 1} for i, t in enumerate(targets)]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("builds=" + json.dumps(builds), file=out)
+              print("targets=" + json.dumps(each), file=out)
+
+  build:
+    # Every target links the same crates, and compiling those took 58 of
+    # each job's 72 minutes while each target built them for itself: 3,200
+    # of a night's 3,900 machine minutes (2027-01-01). Here a few jobs
+    # build them once each and then their targets one by one. A target
+    # that doesn't compile turns only itself red (its own job below says
+    # so), and a runner lost here takes only its own targets with it.
+    name: build-${{ matrix.build }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
     strategy:
       fail-fast: false
-      # A sixth of the account's 60 runners. With every target at once, and
-      # then with 30 (ryucad 58.B), pull requests' CI and a release's gate
-      # waited for a runner: on 2027-01-01 fuzzing held up to 26 of them
-      # while CI jobs waited 20 to 30 minutes each. Every target still runs
-      # in full; the run takes about seven hours.
-      max-parallel: 10
       matrix:
-        # Every target the nightly runs; a dispatch may name fewer.
-        target: ${{ fromJSON(inputs.targets || '["predicates", "interval", "field", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "font", "unite", "step", "measure", "eda", "rule", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "mfg_profile", "copper", "plm", "pcba", "envelope", "board_document", "sim", "touchstone"]') }}
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
     steps:
       - uses: actions/checkout@v4
       # cargo-fuzz needs nightly; the pinned stable toolchain stays the
@@ -58,7 +83,6 @@ jobs:
           sudo mkswap $f
           sudo swapon $f
           free -m; df -h / /mnt || true
-      # Built apart from the run, so a build failure is told from a find.
       # One job, not the runner's four (release 11.A, plan 1171): every
       # target links ryucad and ryueda, and under ASan their rustc
       # processes hold about 7.6 GB and 7.2 GB each. At two jobs they ran
@@ -85,12 +109,12 @@ jobs:
       # build fits at 12,000 MB or less with under 1 GB swapped; this
       # step's resources lines say how close it is.
       - name: Build
-        id: build
         working-directory: fuzz
         shell: bash
         env:
           CARGO_BUILD_JOBS: 1
           RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/rustc-units.sh
+          TARGETS: ${{ matrix.targets }}
         # A line a minute of memory, swap and disk, and the crates rustc is
         # compiling with their RSS, so a build that starves says how far it
         # got and which crate took the memory.
@@ -101,7 +125,66 @@ jobs:
           done) &
           s=$!
           trap 'kill $s' EXIT
-          cargo +nightly fuzz build ${{ matrix.target }}
+          mkdir -p "$RUNNER_TEMP/built"
+          for t in $TARGETS; do
+            began=$SECONDS
+            if cargo +nightly fuzz build "$t" 2>&1 | tee "$RUNNER_TEMP/$t.log"; then
+              zstd -q -T0 "target/x86_64-unknown-linux-gnu/release/$t" -o "$RUNNER_TEMP/built/$t.zst"
+              echo "built $t in $((SECONDS - began)) s, $(du -m "$RUNNER_TEMP/built/$t.zst" | cut -f1) MB packed"
+            else
+              # For the target's own job to show.
+              tail -n 200 "$RUNNER_TEMP/$t.log" > "$RUNNER_TEMP/built/$t.failed"
+              echo "::error::$t doesn't build"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-build-${{ matrix.build }}
+          path: ${{ runner.temp }}/built
+          # Only this run's jobs read it.
+          retention-days: 1
+          # Already zstd.
+          compression-level: 0
+          if-no-files-found: error
+
+  fuzz:
+    name: ${{ matrix.target }}
+    needs: [plan, build]
+    # One build job lost leaves the others' targets to run.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # A sixth of the account's 60 runners. With every target at once, and
+      # then with 30 (ryucad 58.B), pull requests' CI and a release's gate
+      # waited for a runner: on 2027-01-01 fuzzing held up to 26 of them
+      # while CI jobs waited 20 to 30 minutes each.
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      # At the path the targets were built at, with their corpora.
+      - uses: actions/checkout@v4
+      - name: Fetch the build
+        id: fetch
+        uses: actions/download-artifact@v4
+        with:
+          name: fuzz-build-${{ matrix.build }}
+          path: ${{ runner.temp }}/built
+      - name: The target
+        id: build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          b=$RUNNER_TEMP/built/$TARGET
+          if [ ! -f "$b.zst" ]; then
+            cat "$b.failed"
+            echo "::error::$TARGET doesn't build"
+            exit 1
+          fi
+          zstd -q -d "$b.zst" -o "$RUNNER_TEMP/$TARGET"
+          chmod +x "$RUNNER_TEMP/$TARGET"
+          rm -r "$RUNNER_TEMP/built"
       # A fixed sample of a slow corpus (#934). sweep's 670 seeds took
       # 1,995 s to replay and feature's 2,730 took 410 s (run 44153707736),
       # so sweep never mutated within its 600 s. libFuzzer replays smallest
@@ -170,6 +253,7 @@ jobs:
         # job's cancel, plan 30.D, #769), so they take a 600 s timeout; the
         # rest keep libFuzzer's 1,200 s.
         env:
+          TARGET: ${{ matrix.target }}
           # unite alone keeps one frame of each allocation's and free's
           # stack. ASan's stack depot keeps every distinct stack for good,
           # and unite makes millions: 3,117 of 3,346 MB after 10 minutes,
@@ -180,20 +264,36 @@ jobs:
           # option, from fuzz/:
           #   cargo +nightly fuzz run unite <the artifact's file>
           ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000${{ matrix.target == 'unite' && ':malloc_context_size=1' || '' }}
-          RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/rustc-units.sh
           RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096,"unite":6144}')[matrix.target] || 2048 }}
           TIMEOUT_S: ${{ fromJSON('{"feature":600,"sweep":600,"offset":600,"tweak":600,"edit":600,"projection":600,"self_union":600,"tolerant":600}')[matrix.target] || 1200 }}
-        # The same line a minute as Build's, so a run near the runner's
-        # edge says so.
+        # A line a minute, so a run near the runner's edge says so. The
+        # target is started as `cargo fuzz run` starts it (0.13): from
+        # fuzz/, its finds to artifacts/<target>/, without ASan's ODR
+        # check. It would build again. Like it, a find is shown as the
+        # target reads it.
         run: |
           (while sleep 60; do
             echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free"
           done) &
           s=$!
           trap 'kill $s' EXIT
-          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600 \
+          export ASAN_OPTIONS=$ASAN_OPTIONS:detect_odr_violation=0
+          finds=$PWD/artifacts/$TARGET/
+          mkdir -p "$finds" "corpus/$TARGET"
+          touch "$RUNNER_TEMP/began"
+          red=0
+          "$RUNNER_TEMP/$TARGET" -artifact_prefix="$finds" -max_total_time=600 \
             -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S \
-            2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+            "${CORPUS:-corpus/$TARGET}" 2>&1 | tee "$RUNNER_TEMP/fuzz.log" || red=1
+          [ $red = 1 ] || exit 0
+          find "$finds" -type f -newer "$RUNNER_TEMP/began" | while read -r f; do
+            echo "Failing input: ${f#"$PWD/"}"
+            RUST_LIBFUZZER_DEBUG_PATH=$RUNNER_TEMP/shown timeout 60 "$RUNNER_TEMP/$TARGET" "$f" \
+              < /dev/null > /dev/null 2>&1 || true
+            if [ -s "$RUNNER_TEMP/shown" ]; then head -c 20000 "$RUNNER_TEMP/shown"; echo; fi
+            echo "Reproduce with: cargo +nightly fuzz run $TARGET ${f#"$PWD/"}"
+          done
+          exit 1
       - name: Upload crashes
         if: failure()
         uses: actions/upload-artifact@v4
@@ -206,12 +306,15 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          FETCH: ${{ steps.fetch.outcome }}
           BUILD: ${{ steps.build.outcome }}
           FUZZ: ${{ steps.fuzz.outcome }}
         run: |
           mkdir -p report
           summary=""
-          if [ "$BUILD" = failure ]; then
+          if [ "$FETCH" = failure ]; then
+            kind="no build"
+          elif [ "$BUILD" = failure ]; then
             kind="build failure"
           elif [ "$FUZZ" = failure ]; then
             summary=$(grep -m1 'SUMMARY: ' "$RUNNER_TEMP/fuzz.log" | sed 's/.*SUMMARY: //' | tr '\t' ' ' || true)
@@ -239,7 +342,7 @@ jobs:
     # and bug; a later red night comments on it instead. It never closes
     # one: the fix does. Off main only when a dispatch asks (to test it).
     name: file issues for red targets
-    needs: fuzz
+    needs: [build, fuzz]
     if: failure() && (github.ref == 'refs/heads/main' || inputs.file_issues)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -276,6 +379,8 @@ jobs:
             done
           for f in reports/*.tsv; do
             IFS=$'\t' read -r target kind summary < "$f"
+            # Its build job is red and files itself, once for all its targets.
+            if [ "$kind" = "no build" ]; then continue; fi
             title="fuzz nightly: $target red"
             body="Run: $RUN_URL ($EVENT on $REF at $SHA)
           Kind: $kind"
