@@ -49,7 +49,7 @@ mod rv {
         for _ in 0..120 {
             h.key_press(egui::Key::Tab);
             h.run_steps(3);
-            let l: Vec<String> = h.query_all_by(|n| n.accesskit_node().is_focused()).map(|n| n.accesskit_node().label().map(|x| x.to_string()).unwrap_or_default()).collect();
+            let l: Vec<String> = h.query_all_by(|n| n.is_focused()).map(|n| n.accesskit_node().label().map(|x| x.to_string()).unwrap_or_default()).collect();
             got.push(l.join("+"));
         }
         let parts: std::collections::BTreeSet<&String> = got.iter().filter(|x| x.starts_with("part")).collect();
