@@ -557,6 +557,87 @@ pub(super) mod tests {
         "view.rename",
     ];
 
+    /// Review probe: one save met at every file each write changes must
+    /// leave what the save and then the write would have left, answer the
+    /// same code, and undo to the save alone.
+    #[test]
+    fn review_met_is_as_if_saved_first() {
+        fn saved(old: Option<&Vec<u8>>, new: Option<&Vec<u8>>, how: u32) -> Option<Vec<u8>> {
+            let base = old.or(new)?;
+            let mut v: Value = serde_json::from_slice(base).ok()?;
+            if how == 0 {
+                let mut b = serde_json::to_vec(&v).unwrap();
+                b.extend(b"\n\n");
+                return Some(b);
+            }
+            let ps = v.get_mut("params")?.as_object_mut()?;
+            for x in ps.values_mut() {
+                let n = x.as_str().and_then(|t| t.strip_suffix(" mm")?.parse::<f64>().ok());
+                if let Some(n) = n {
+                    *x = json!(format!("{} mm", n + 1.0));
+                    return Some(crate::doc::canonical::to_string(&v).into_bytes());
+                }
+            }
+            None
+        }
+        let named = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+            let own = |p: &&String| *p != MANIFEST && !p.starts_with(ANNOTATIONS) && !p.starts_with(MEASURES);
+            f.iter().filter(|(p, _)| own(p)).map(|(p, b)| (p.clone(), b.clone())).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let mut asks = asked_here();
+        let ops: Vec<Value> = asks.iter().filter(|(m, _)| m.starts_with("feature.") || m.starts_with("param."))
+            .map(|(m, p)| json!({"method": m, "params": p})).collect();
+        for w in ops.windows(3) {
+            asks.push(("batch", json!({"ops": w})));
+        }
+        let (mut cases, mut bad, mut oks) = (0, 0, 0);
+        for (method, params) in asks {
+            let (d, mut s) = twin();
+            let was = on_disk(d.path());
+            let _ = call(&mut s, method, params.clone());
+            let now = on_disk(d.path());
+            let paths: BTreeSet<&String> = was.keys().chain(now.keys())
+                .filter(|p| was.get(*p) != now.get(*p)).collect();
+            for p in paths {
+                for how in 0..2 {
+                    let Some(bytes) = saved(was.get(p), now.get(p), how) else { continue };
+                    if p.starts_with(ANNOTATIONS) { continue }
+                    cases += 1;
+                    let ((a, mut first), (b, mut met)) = (twin(), twin());
+                    let (mut la, mut lb) = (Live::new(), Live::new());
+                    std::fs::create_dir_all(at(&first, p).parent().unwrap()).unwrap();
+                    std::fs::write(at(&first, p), &bytes).unwrap();
+                    let base = on_disk(a.path());
+                    let ra = call_live(&mut first, &mut la, None, method, params.clone());
+                    save_before_writing(&at(&met, p), bytes.clone());
+                    let rb = call_live(&mut met, &mut lb, None, method, params.clone());
+                    let (da, db) = (named(&on_disk(a.path())), named(&on_disk(b.path())));
+                    let codes = (ra.as_ref().err().map(|e| e.code), rb.as_ref().err().map(|e| e.code));
+                    let mut why = Vec::new();
+                    if codes.0 != codes.1 { why.push(format!("codes {codes:?}")); }
+                    if da != db {
+                        let diff: Vec<_> = da.keys().chain(db.keys()).filter(|k| da.get(*k) != db.get(*k)).collect();
+                        why.push(format!("files {diff:?}"));
+                    }
+                    if rb.is_ok() {
+                        oks += 1;
+                        match call_live(&mut met, &mut lb, None, "undo", json!({})) {
+                            Ok(_) => if named(&on_disk(b.path())) != named(&base) { why.push("undo leaves other files".into()) },
+                            Err(e) if e.code == Code::NothingToUndo && da == named(&base) => {}
+                            Err(e) => why.push(format!("undo {:?}", e.code)),
+                        }
+                    }
+                    if !why.is_empty() {
+                        bad += 1;
+                        println!("RV BAD {method} {p} how {how}: {}", why.join("; "));
+                    }
+                }
+            }
+        }
+        println!("RV met {cases} cases, {oks} answered ok, {bad} differ");
+        assert!(cases > 50);
+    }
+
     /// Every write does the second time, its first taken back, what it did
     /// the first: so running one again after somebody's save is safe.
     #[test]

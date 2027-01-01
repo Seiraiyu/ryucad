@@ -1,0 +1,12 @@
+name: review probe
+on: {push: {branches: [scratch/review-2785-probe]}}
+permissions: {contents: read}
+jobs:
+  met:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryucad --lib server::rerun -- --nocapture --test-threads=1
+        env: {CARGO_INCREMENTAL: 0}
