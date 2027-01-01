@@ -334,8 +334,9 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
             ui.add(
                 egui::TextEdit::singleline(&mut local.component_filter)
                     .id(egui::Id::unique("navigator components"))
-                    .hint_text("Components: designator, value, MPN"),
-            );
+                    .hint_text("Components"),
+            )
+            .on_hover_text("Find a component by designator, value or MPN");
             let design = w
                 .shown
                 .design
@@ -433,7 +434,7 @@ fn boards(ui: &mut egui::Ui, w: &mut Window, design: &str) {
     for (id, name) in rows {
         let here = w.board.as_ref().is_some_and(|b| b.id == id);
         ui.indent(("board", &id), |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .selectable_label(here, format!("Board: {name}"))
                     .clicked()
@@ -1147,6 +1148,50 @@ mod tests {
         // The Board tile opens beside the sheet when a board is opened.
         assert_eq!((SPEC.home)("board"), Home::Centre);
         assert_eq!(SPEC.title("board"), Some("Board"));
+    }
+
+    /// The Navigator at the widths small windows give it: a board's row and
+    /// the searches' hints are read whole (#2820).
+    #[test]
+    fn a_narrow_navigator_cuts_nothing_off() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        for name in ["buck", "power-and-motor-control"] {
+            for width in [155.0, 230.0] {
+                let mut w = Window::for_test_as("me");
+                let board = ("b".to_owned(), name.to_owned(), "d".to_owned());
+                w.nav.boards = vec![board];
+                let mut h = Harness::builder()
+                    .with_size(egui::vec2(width, 700.0))
+                    .with_context_setup(ryu_app::fonts::install)
+                    .build_ui_state(
+                        |ui, (w, local, right): &mut (Window, Local, f32)| {
+                            *right = ui.max_rect().right();
+                            navigator(ui, w, local);
+                        },
+                        (w, Local::default(), 0.0),
+                    );
+                h.run_steps(4);
+                let right = h.state().2;
+                let button = h.get_by_label("Documents").rect();
+                assert!(button.right() <= right, "{name}, {width}: {button:?}");
+                let mut hints = 0;
+                for s in &h.output().shapes {
+                    let egui::Shape::Text(t) = &s.shape else {
+                        continue;
+                    };
+                    let (text, at) = (t.galley.text(), t.visual_bounding_rect());
+                    // A search box's own text, empty.
+                    if text.is_empty() {
+                        continue;
+                    }
+                    assert!(!t.galley.elided, "{name}, {width}: {text}");
+                    assert!(at.right() <= right, "{name}, {width}: {text} at {at:?}");
+                    hints += usize::from(text.starts_with("Components") || text == "Nets");
+                }
+                assert_eq!(hints, 2, "{name}, {width}");
+            }
+        }
     }
 
     /// #2594: laying out every finding took each frame's time once a board

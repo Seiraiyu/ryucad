@@ -749,6 +749,56 @@ pub(crate) mod tests {
         nets.into_iter().collect()
     }
 
+    /// Every fill, finding and layer list of `live` is a rebuild's.
+    fn as_rebuilt(live: &Live, p: &Project, id: &crate::id::Id, what: &str) {
+        let fresh = crate::board::drc::check(p, &p.boards[id]).unwrap();
+        let (a, b) = (live.check(), &fresh);
+        for (x, y) in a.shapes.pours.iter().zip(&b.shapes.pours) {
+            assert_eq!(x.id, y.id, "{what}");
+            assert!(x.polygons == y.polygons, "{what}: {}'s fill", x.id);
+            assert_eq!(x.thermals, y.thermals, "{what}: {}'s spokes", x.id);
+            assert_eq!(x, y, "{what}");
+        }
+        assert_eq!(a.shapes.pours.len(), b.shapes.pours.len(), "{what}");
+        assert!(said(a) == said(b), "{what}: what the check says");
+        assert_eq!(a.shapes.layers, b.shapes.layers, "{what}");
+    }
+
+    /// #2664: openings follow a part class's members when only they change.
+    #[test]
+    fn openings_follow_an_edited_part_class() {
+        use serde_json::json;
+        let (_d0, p0, id) = placed();
+        let first = Live::build(&p0, &p0.boards[&id]).unwrap();
+        let mut parts: Vec<String> = (first.check().shapes.pads.iter())
+            .filter_map(|x| Some(x.reference.split_once(':')?.1.split_once('/')?.0.to_owned()))
+            .collect();
+        parts.dedup();
+        let with = |part: &str| {
+            let rules = json!({"format": 3, "kind": "ryueda.board-rules",
+                "part_classes": {"c": {"part": part}},
+                "scoped": {"grow": {"priority": 1, "scope": {"part_class": "c"},
+                    "set": {"mask": {"expansion_nm": 123_000}}}}});
+            placed_with(&[("boards/b/rules.json".into(), rules.to_string())])
+        };
+        let (_d1, one, _) = with(&parts[0]);
+        let (_d2, other, _) = with(&parts[1]);
+        let mut live = Live::build(&one, &one.boards[&id]).unwrap();
+        for (p, part) in [(&other, &parts[1]), (&one, &parts[0])] {
+            live.update(p, &p.boards[&id]).unwrap();
+            as_rebuilt(&live, p, &id, part);
+            let mut opened: Vec<&str> = (live.check().shapes.pads.iter())
+                .filter(|x| {
+                    let mut by = x.openings.mask.iter().flatten();
+                    by.any(|c| c.source == "rule:grow")
+                })
+                .filter_map(|x| Some(x.reference.split_once(':')?.1.split_once('/')?.0))
+                .collect();
+            opened.dedup();
+            assert_eq!(opened, [part]);
+        }
+    }
+
     /// #2166: a hole through a track's end hides that the whole track is
     /// too close to its neighbour. The hole filled in, a live check has
     /// the clearance error a rebuild has, though no edit named the track;

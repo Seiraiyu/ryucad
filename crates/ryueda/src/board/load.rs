@@ -907,6 +907,22 @@ fn placement_faults(p: &Placement) -> Vec<Fault> {
 }
 
 impl BoardFiles {
+    /// Why each of the board's files that can't be read can't be (#2746).
+    /// What such a file holds is missing from the board's shapes, or its
+    /// rules from DRC, so DRC reports each and nothing is made from it.
+    pub fn unreadable(&self) -> Vec<&Error> {
+        let mut out: Vec<&Error> = Vec::new();
+        out.extend(self.board.item.as_ref().err());
+        out.extend(self.rules.iter().filter_map(|x| x.item.as_ref().err()));
+        macro_rules! each {
+            ($($of:ident)*) => {
+                $(out.extend(self.$of.values().filter_map(|x| x.item.as_ref().err()));)*
+            };
+        }
+        each!(placements tracks vias holes keepouts rooms drawings pours channels documents);
+        out
+    }
+
     /// Every fault of the board's files: unreadable files as errors, and
     /// what each file's checks find.
     pub fn faults(&self) -> Vec<Fault> {

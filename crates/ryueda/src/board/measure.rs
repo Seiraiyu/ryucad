@@ -142,7 +142,11 @@ fn copper(c: &Connectivity, keys: &[Key], mut nets: Vec<String>) -> Target {
 
 /// The closest pair of bodies of two lists: its distance and whether the
 /// two touch, and whether they lie on one island.
-fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
+fn closest(
+    c: &Connectivity,
+    a: &[Piece],
+    b: &[Piece],
+) -> Option<(Value, ryu_copper::measure::Distance)> {
     let mut best: Option<(ryu_copper::measure::Distance, Verdict, bool)> = None;
     for (x, xk) in a {
         for (y, yk) in b {
@@ -161,7 +165,7 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
         }
     }
     let (d, t, same) = best?;
-    Some(json!({
+    let v = json!({
         "distance_nm": d.nm,
         "exact": d.exact,
         "bound_nm": d.bound,
@@ -170,7 +174,8 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
         "touching": t == Verdict::Yes || same,
         "touch_uncertain": t == Verdict::Uncertain,
         "same_island": same,
-    }))
+    });
+    Some((v, d))
 }
 
 /// The nets a target's copper claims.
@@ -230,15 +235,22 @@ pub fn measure(
         }
     };
     let mut layers = Vec::new();
-    let with = |v: Option<Value>, l: Option<usize>| -> Option<Value> {
-        let mut v = v?;
-        let need = need_at(l);
-        v["layer"] = json!(l.map(|l| c.built.layer_name(l)));
-        v["clearance"] = json!(need);
-        let d = v["distance_nm"].as_i64().unwrap_or(0);
-        v["under"] = json!(d < need.value && v["same_island"] != true);
-        Some(v)
-    };
+    let with =
+        |v: Option<(Value, ryu_copper::measure::Distance)>, l: Option<usize>| -> Option<Value> {
+            let (mut v, d) = v?;
+            let need = need_at(l);
+            v["layer"] = json!(l.map(|l| c.built.layer_name(l)));
+            v["clearance"] = json!(need);
+            // #2791: one a fraction of a nanometre short is under, as DRC's
+            // finding says it.
+            let under = (d.nm < need.value || super::drc::reads_as_kept(&d, need.value))
+                && v["same_island"] != true;
+            v["under"] = json!(under);
+            if under {
+                super::drc::finer(&mut v, &d, need.value);
+            }
+            Some(v)
+        };
     match (&ta, &tb) {
         (Target::Copper(x, _), Target::Copper(y, _)) => {
             for (l, xs) in x {

@@ -549,7 +549,11 @@ fn board_files(
                 frame: None,
             };
             let file = format!("render/{side}.png");
-            match crate::board::cmd::render(s, part.as_str(), &ask) {
+            let whole = match s.project().boards.get(part) {
+                Some(b) => crate::board::cmd::refuse_unreadable(s.project(), b),
+                None => Ok(()),
+            };
+            match whole.and_then(|()| crate::board::cmd::render(s, part.as_str(), &ask)) {
                 Ok(a) => files.push((file, a.binary.unwrap_or_default())),
                 Err(e) => failures.push(failure(&file, &e)),
             }
@@ -724,5 +728,43 @@ mod tests {
         );
         drop(at);
         assert!(!folder.exists(), "gone with it");
+    }
+
+    /// #2746: a board's package holds neither its files nor its pictures
+    /// where a file of it can't be read, and names the file for each.
+    #[test]
+    fn a_board_with_an_unreadable_file_makes_no_part_of_a_package() {
+        let (dir, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let root = dir.path().join("board");
+        let part = Id::parse("b", "board").unwrap();
+        let of = |s: &mut Session, formats: &[Format]| {
+            let (mut files, mut failures, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+            let built = this_build();
+            board_files(
+                s,
+                &part,
+                formats,
+                &built,
+                &mut files,
+                &mut failures,
+                &mut warnings,
+            );
+            let names: Vec<String> = files.into_iter().map(|f| f.0).collect();
+            (names, failures)
+        };
+        let (files, failures) = of(&mut s, &[Format::Render]);
+        assert_eq!(files, ["render/top.png", "render/bottom.png"]);
+        assert!(failures.is_empty(), "{failures:?}");
+        let path = "boards/b/vias/v1.json";
+        std::fs::write(root.join(path), "<<<<<<< HEAD\n").unwrap();
+        let mut s = Session::open(&root).unwrap();
+        let (files, failures) = of(&mut s, &[Format::Fab, Format::Render]);
+        assert!(files.is_empty(), "{files:?}");
+        let of: Vec<&Value> = failures.iter().map(|f| &f["file"]).collect();
+        assert_eq!(of, ["fab/", "render/top.png", "render/bottom.png"]);
+        for f in &failures {
+            assert_eq!(f["code"], "invalid_json", "{f}");
+            assert!(f["message"].as_str().unwrap().contains(path), "{f}");
+        }
     }
 }

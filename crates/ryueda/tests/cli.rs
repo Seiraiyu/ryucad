@@ -228,6 +228,11 @@ impl Pair {
         fs::write(dir.join("preferences.json"), v.to_string()).unwrap();
     }
 
+    /// Both folders, in process and through the daemon.
+    fn tops(&self) -> [&Path; 2] {
+        [&self.direct, &self.daemon]
+    }
+
     fn write(&self, rel: &str, text: &str) {
         for top in [&self.direct, &self.daemon] {
             let p = top.join(rel);
@@ -12958,6 +12963,19 @@ fn the_breakout_writes_its_pcba() {
             .iter()
             .any(|d| d.as_str().unwrap().starts_with("/parts/")),
         "{e}"
+    );
+    // #2746: a model damaged since the footprint named it goes along with a
+    // warning, as one that is missing has.
+    assert_eq!(a["findings"], json!([]), "{a}");
+    p.write("board/library/models/box_1x2x3.step", "ISO-10303-21;\nHEAD");
+    let m = p.ok(&["board", "mcad", id, "--out", "d"]);
+    let f = m["findings"].as_array().unwrap();
+    assert_eq!(f.len(), 1, "{m}");
+    assert_eq!(f[0]["code"], "model_file_changed", "{m}");
+    assert_eq!(f[0]["severity"], "warning", "{m}");
+    assert_eq!(
+        f[0]["details"]["model"], "library/models/box_1x2x3.step",
+        "{m}"
     );
     let v = p.ok(&["board", "mcad", id, "--out", "v", "--vias"]);
     assert!(
@@ -28205,6 +28223,137 @@ fn breakout_findings(p: &Pair, code: &str) -> Vec<Value> {
         .collect()
 }
 
+/// #2746: a board with a file that can't be read, as a merge's conflict
+/// markers or half a save leave it, is never made from without it: `export`
+/// and `mcad` refuse, naming the file, whatever errors are allowed, and
+/// `drc` reports it. Every kind of file a board is drawn or judged from.
+#[test]
+fn nothing_is_made_from_a_board_with_an_unreadable_file() {
+    let p = routed_breakout();
+    let id = breakout_board::BOARD;
+    let dir = format!("board/boards/{id}");
+    let first = |folder: &str| {
+        let mut all: Vec<String> = fs::read_dir(p.direct.join(&dir).join(folder))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        format!("boards/{id}/{folder}/{}", all[0])
+    };
+    let mut paths: Vec<String> = ["placements", "tracks", "vias"].map(first).to_vec();
+    for folder in [
+        "holes",
+        "keepouts",
+        "rooms",
+        "drawings",
+        "pours",
+        "channels",
+        "documents",
+    ] {
+        paths.push(format!("boards/{id}/{folder}/broken.json"));
+    }
+    paths.push(format!("boards/{id}/rules.json"));
+    paths.push("classes/broken.json".into());
+    p.ok(&["board", "export", id, "--out", "fab"]);
+    p.ok(&["board", "document", "create", id, "--id", "fab"]);
+    let drawing = ["board", "document", "render", id, "fab", "--out", "d.png"];
+    assert!(p.ok(&drawing)["notices"].is_null());
+    for path in &paths {
+        let was = fs::read_to_string(p.direct.join("board").join(path)).ok();
+        let whole = was
+            .clone()
+            .unwrap_or_else(|| "{\n  \"format\": 1\n}\n".into());
+        let conflict = whole.replacen(
+            "\n",
+            "\n<<<<<<< HEAD\n  \"at\": [0, 0],\n=======\n  \"at\": [1, 0],\n>>>>>>> other\n",
+            1,
+        );
+        for text in [conflict.as_str(), &whole[..whole.len() / 2], ""] {
+            p.write(&format!("board/{path}"), text);
+            for args in [
+                &["board", "export", id, "--out", "x"][..],
+                &["board", "export", id, "--out", "x", "--allow-errors"],
+                &["board", "mcad", id, "--out", "x"],
+                &[
+                    "board", "document", "export", id, "fab", "--out", "x", "--format", "pdf",
+                ],
+                &["board", "si", "run", id],
+                &["board", "pi", "run", id],
+            ] {
+                let e = p.fails(args, "invalid_json", 1);
+                assert_eq!(e["details"]["path"], json!(path), "{args:?} {e}");
+                assert_eq!(
+                    e["details"]["unreadable"].as_array().unwrap().len(),
+                    1,
+                    "{e}"
+                );
+                let said = e["message"].as_str().unwrap();
+                assert!(said.contains(path.as_str()), "{args:?} {said}");
+                assert!(!p.direct.join("board/x").exists(), "{args:?} {path}");
+            }
+            // A picture is drawn, and says what it lacks.
+            for args in [
+                &["board", "render", id, "--out", "b.png"][..],
+                &["board", "scene", id],
+                &["board", "model3d", id],
+                &["board", "show", id],
+                &drawing,
+            ] {
+                let v = p.ok(args);
+                let of = v["notices"].as_array().unwrap();
+                let named = |n: &&Value| n["message"].as_str().unwrap().contains(path.as_str());
+                assert_eq!(of.iter().filter(named).count(), 1, "{args:?} {v}");
+            }
+            let e = p.fails(&["board", "drc", id], "check_failed", 1);
+            let of = e["details"]["report"]["findings"].as_array().unwrap();
+            let f: Vec<&Value> = of.iter().filter(|f| f["code"] == "invalid_json").collect();
+            assert_eq!(f.len(), 1, "{path} {e}");
+            assert_eq!(f[0]["details"]["path"], json!(path), "{e}");
+            let said = f[0]["message"].as_str().unwrap();
+            assert!(said.starts_with(path.as_str()), "{said}");
+            // A review's brief has it among DRC's errors.
+            let v = p.ok(&["review", "brief", "--board", id]);
+            let of = v["board"]["drc"].as_array().unwrap();
+            let f: Vec<&Value> = of.iter().filter(|f| f["code"] == "invalid_json").collect();
+            assert_eq!(f.len(), 1, "{path} {v}");
+            assert_eq!(f[0]["details"]["path"], json!(path), "{v}");
+            assert_eq!(f[0]["severity"], "error", "{v}");
+        }
+        for top in p.tops() {
+            let file = top.join("board").join(path);
+            match &was {
+                Some(text) => fs::write(file, text).unwrap(),
+                None => fs::remove_file(file).unwrap(),
+            }
+        }
+    }
+    // Files that are JSON and no such file, as a hand's slip or a merge
+    // left to settle leaves them: each with its own code.
+    let path = &paths[0];
+    let was = fs::read_to_string(p.direct.join("board").join(path)).unwrap();
+    for (text, code, exit) in [
+        ("{}\n", "invalid_document", 1),
+        ("{\"conflicts\": {}}\n", "merge_conflict", 1),
+        (
+            "{\"format\": 999, \"kind\": \"ryueda.placement\"}\n",
+            "format_too_new",
+            3,
+        ),
+    ] {
+        p.write(&format!("board/{path}"), text);
+        let e = p.fails(
+            &["board", "export", id, "--out", "x", "--allow-errors"],
+            code,
+            exit,
+        );
+        let all = e["details"]["unreadable"].as_array().unwrap();
+        assert_eq!(all.len(), 1, "{e}");
+        assert_eq!(all[0]["code"], code, "{e}");
+    }
+    p.write(&format!("board/{path}"), &was);
+    p.ok(&["board", "export", id, "--out", "fab"]);
+}
+
 /// The routed breakout: [`Pair::breakout`] with its board's script.
 fn routed_breakout() -> Pair {
     let p = Pair::breakout();
@@ -32930,6 +33079,134 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
     ok(&["board", "waive", board, id, "--reason", "read by hand"]);
     let exported = ok(&["board", "export", board, "--out", "fab2"]);
     assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+}
+
+/// #2837: a rule whose scope names a net, pair, part, footprint or room the
+/// board doesn't have is said to apply to nothing as it is added and
+/// edited, by `board drc` and by `check`. It is still written, matches
+/// nothing still, and blocks nothing.
+#[test]
+fn a_rule_whose_scope_matches_nothing_says_so() {
+    let p = Pair::buck_board();
+    let board = "mi637mewmf";
+    let code = "rule_scope_empty";
+    let of = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let (exit, v) = p.both_in("board", args);
+        assert_eq!(exit, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board",
+        "room",
+        "add",
+        board,
+        "--id",
+        "all",
+        "--rect",
+        "-100,-100,200,200",
+        "--parts",
+        r#"{"everything":true}"#,
+    ]);
+    let add = |scope: &str| -> Value {
+        ok(&[
+            "board",
+            "rules",
+            "add",
+            board,
+            "r",
+            "--dry-run",
+            "--priority",
+            "1",
+            "--scope",
+            scope,
+            "track_width=0.3mm",
+        ])
+    };
+    for scope in [
+        r#"{"net":"rail:*"}"#,
+        r#"{"net":"rail:gnd"}"#,
+        r#"{"part":"U#"}"#,
+        r#"{"footprint":"*"}"#,
+        r#"{"region":"all"}"#,
+        r#"{"touching":"all"}"#,
+        r#"{"kind":"via"}"#,
+        r#"{"any":[{"part":"U1"},{"part":"R999"}]}"#,
+        r#"{"not":{"part":"R999"}}"#,
+    ] {
+        let v = add(scope);
+        assert!(of(&v["drc"]["added"]).is_empty(), "{scope}: {v}");
+        assert!(v.get("warnings").is_none(), "{scope}: {v}");
+    }
+    for (scope, applies) in [
+        (r#"{"net":"NOSUCH"}"#, false),
+        (r#"{"diff_pair":"NOSUCH"}"#, false),
+        (r#"{"part":"R999"}"#, false),
+        (r#"{"footprint":"*9999*"}"#, false),
+        (r#"{"region":"nosuch"}"#, false),
+        (r#"{"touching":"nosuch"}"#, false),
+        (r#"{"all":[{"kind":"via"},{"part":"R999"}]}"#, false),
+        (r#"{"any":[{"part":"R998"},{"part":"R999"}]}"#, false),
+        // A net given by its name, where the rest still applies.
+        (r#"{"any":[{"part":"U1"},{"net":"GND"}]}"#, true),
+        (r#"{"not":{"net":"GND"}}"#, true),
+    ] {
+        let v = add(scope);
+        let w = of(&v["drc"]["added"]);
+        assert_eq!(w.len(), 1, "{scope}: {v}");
+        assert_eq!(w[0]["severity"], "warning", "{scope}");
+        assert_eq!(w[0]["details"]["applies"], applies, "{scope}: {v}");
+        assert_eq!(of(&v["warnings"]).len(), 1, "{scope}: {v}");
+    }
+    // Written, with GND by its name: told its ID, and nothing is refused.
+    let v = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "wide",
+        "--priority",
+        "1",
+        "--scope",
+        r#"{"net":"GND"}"#,
+        "track_width=3mm",
+    ]);
+    let w = of(&v["warnings"]);
+    assert_eq!(w.len(), 1, "{v}");
+    assert_eq!(
+        w[0]["details"]["terms"],
+        json!([{"key": "net", "value": "GND", "nets": ["rail:gnd"]}])
+    );
+    assert!(
+        w[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(r#"{"net":"rail:gnd"}"#),
+        "{v}"
+    );
+    assert!(!v["drc"].to_string().contains("drc_track_width"), "{v}");
+    let drc = ok(&["board", "drc", board]);
+    assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains(code), "{check}");
+    ok(&["board", "export", board, "--out", "fab"]);
+    // An edit that leaves it so says so again, though DRC's answer adds
+    // nothing; the ID ends it.
+    let v = ok(&["board", "rules", "edit", board, "wide", "--label", "x"]);
+    assert!(of(&v["drc"]["added"]).is_empty(), "{v}");
+    assert_eq!(of(&v["warnings"]).len(), 1, "{v}");
+    let id = ["--scope", r#"{"net":"rail:gnd"}"#, "track_width=0.1mm"];
+    let v = ok(&[&["board", "rules", "edit", board, "wide"], &id[..]].concat());
+    assert!(v.get("warnings").is_none(), "{v}");
+    let drc = ok(&["board", "drc", board]);
+    assert!(of(&drc["findings"]).is_empty(), "{drc}");
 }
 
 /// A scoped rule's hole clearance finds what the same value found as the

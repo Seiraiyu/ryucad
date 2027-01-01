@@ -2549,6 +2549,13 @@ pub struct Rules {
     pub roles: std::sync::Arc<super::topology::Roles>,
 }
 
+/// The names of `n` copper layers by position.
+pub(crate) fn positions(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|l| super::file::CopperLayer::at(l, n).short())
+        .collect()
+}
+
 /// What `in_pour` and `via_style` ask of an item (ryueda 16.F), by its
 /// reference (`<board>:track/<id>`, `<board>:via/<id>`, a pad's).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -370,6 +370,7 @@ pub fn run(session: &mut Session, board: &str, only: Option<&str>, files: bool) 
     let bid: Id = crate::board::cmd::find(session.project(), board)?
         .id
         .clone();
+    super::cmd::refuse_unreadable(session.project(), &session.project().boards[&bid])?;
     let ran = ran(session, &bid, only, files)?;
     let mut findings = ran.findings;
     let waivers = session

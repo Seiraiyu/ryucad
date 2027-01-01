@@ -21,12 +21,14 @@ use std::collections::BTreeMap;
 /// A model file to copy beside the document: its path in the project
 /// and its BLAKE3 (`models/<blake3>.step`), and where its bytes are: a
 /// file of a working tree, or a pinned library's snapshot (#1477).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFile {
     pub path: String,
     pub blake3: String,
     /// The bytes, when the footprint came from a pinned snapshot.
     pub bytes: Option<std::sync::Arc<[u8]>>,
+    /// Why the file isn't the model the footprint names, where it isn't.
+    pub damaged: Option<(crate::error::Code, String)>,
     /// The first part and footprint that name it, for a finding.
     pub occurrence: String,
     pub footprint: String,
@@ -86,13 +88,27 @@ pub fn document(
                 model: match &m.model {
                     Model::Step(st) => {
                         let name = st.path.rsplit('/').next().unwrap_or(&st.path);
-                        let bytes = home
-                            .and_then(|l| l.models.get(name))
-                            .and_then(|m| m.bytes.clone());
+                        let found = home.and_then(|l| l.models.get(name));
+                        let bytes = found.and_then(|m| m.bytes.clone());
+                        let damaged = found.and_then(|m| {
+                            if m.blake3 != st.blake3 {
+                                let why = "isn't the file the footprint was written against";
+                                return Some((
+                                    crate::error::Code::ModelFileChanged,
+                                    why.to_owned(),
+                                ));
+                            }
+                            let why = m.unreadable.as_ref()?;
+                            Some((
+                                crate::error::Code::ModelUnreadable,
+                                format!("isn't STEP: {why}"),
+                            ))
+                        });
                         files.entry(st.blake3.clone()).or_insert_with(|| ModelFile {
                             path: crate::source::join(&base, &st.path),
                             blake3: st.blake3.clone(),
                             bytes,
+                            damaged,
                             occurrence: o.reference.clone(),
                             footprint: fref.clone(),
                         });
@@ -230,6 +246,7 @@ pub fn run(
     use crate::error::{Code, Error};
     use serde_json::json;
     let id = super::cmd::find(session.project(), board)?.id.clone();
+    super::cmd::refuse_unreadable(session.project(), &session.project().boards[&id])?;
     let checked = session.board_check(&id)?;
     let p = session.project();
     let b = &p.boards[&id];
@@ -306,6 +323,19 @@ pub fn run(
     let mut findings: Vec<serde_json::Value> = Vec::new();
     for m in &files {
         let at = p.root.join(&m.path);
+        // It goes along as it is, but not without a word (#2746).
+        if let Some((code, why)) = &m.damaged {
+            findings.push(json!({
+                "code": code,
+                "severity": "warning",
+                "message": format!(
+                    "{}'s footprint {} names the model {}, which {why}",
+                    m.occurrence, m.footprint, m.path
+                ),
+                "details": {"occurrence": m.occurrence, "footprint": m.footprint,
+                    "file": format!("models/{}.step", m.blake3), "model": m.path},
+            }));
+        }
         if let Some(b) = &m.bytes {
             models.push(match std::str::from_utf8(b) {
                 Ok(t) => json!({"path": m.path, "blake3": m.blake3, "text": t}),

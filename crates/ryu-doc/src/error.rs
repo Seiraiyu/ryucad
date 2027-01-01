@@ -1576,6 +1576,9 @@ pub enum Code {
     /// honour one yet (#2214): a warning, as the rule may not apply where
     /// it says.
     RuleScopeUnreliable,
+    /// A scoped rule names a net, pair, part, footprint or room the board
+    /// doesn't have (#2837): a warning, as the rule applies to nothing.
+    RuleScopeEmpty,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -2899,6 +2902,7 @@ impl Code {
         Code::StackupRole,
         Code::StackupPlaneEmpty,
         Code::RuleScopeUnreliable,
+        Code::RuleScopeEmpty,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -3853,6 +3857,7 @@ mod tests {
             (Code::StackupRole, "stackup_role"),
             (Code::StackupPlaneEmpty, "stackup_plane_empty"),
             (Code::RuleScopeUnreliable, "rule_scope_unreliable"),
+            (Code::RuleScopeEmpty, "rule_scope_empty"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

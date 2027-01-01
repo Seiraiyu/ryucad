@@ -706,7 +706,10 @@ pub fn reply(
     let revision = session.project().boards[board].revision.clone();
     let _s = crate::profile::stage("scene.assemble");
     let tokens = session.board_scene_tokens(board);
-    Ok(assemble(board, &check, &owners, ask, revision, tokens))
+    let mut a = assemble(board, &check, &owners, ask, revision, tokens);
+    let p = session.project();
+    super::cmd::say_unreadable(&mut a.result, p, &p.boards[board]);
+    Ok(a)
 }
 
 /// [`reply`] from a check and its owners; `tokens` are the board's.

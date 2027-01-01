@@ -182,6 +182,7 @@ pub fn estimate(a: &Body, b: &Body) -> Option<Distance> {
     let (d, p, q, i, j) = best?;
     Some(Distance {
         nm: round_nm(d),
+        pm: round_nm(d * 1000.0),
         exact: false,
         bound: 0,
         a: round(p),
