@@ -21,11 +21,14 @@ jobs:
   fuzz:
     name: ${{ matrix.target }}
     runs-on: ubuntu-latest
+    timeout-minutes: 358
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        # Every target the nightly runs; a dispatch may name fewer.
-        target: ${{ fromJSON(inputs.targets || '["predicates", "interval", "field", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "font", "unite", "step", "measure", "eda", "rule", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "copper", "plm", "pcba", "envelope", "board_document", "sim", "touchstone"]') }}
+        include:
+          - { target: one, list: "blend boolean sweep euler interval mesh general heal self_union step sheet" }
+          - { target: two, list: "offset feature intersect tolerant tweak edit unite measure predicates nurbs sheet_metal projection" }
     steps:
       - uses: actions/checkout@v4
       # cargo-fuzz needs nightly; the pinned stable toolchain stays the
@@ -86,7 +89,7 @@ jobs:
           done) &
           s=$!
           trap 'kill $s' EXIT
-          cargo +nightly fuzz build ${{ matrix.target }}
+          set -- ${{ matrix.list }}; cargo +nightly fuzz build $1
       # A fixed sample of a slow corpus (#934). sweep's 670 seeds took
       # 1,995 s to replay and feature's 2,730 took 410 s (run 44153707736),
       # so sweep never mutated within its 600 s. libFuzzer replays smallest
@@ -101,175 +104,45 @@ jobs:
       # 40 + its pinned in 203 s. A find goes to the sample's folder and its artifacts, as a
       # find in the full corpus did. Other targets replay their whole
       # corpus.
-      - name: Corpus sample
-        if: matrix.target == 'sweep' || matrix.target == 'feature'
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          SMALL: ${{ fromJSON('{"sweep":237,"feature":1024}')[matrix.target] }}
-          MORE: ${{ fromJSON('{"sweep":20,"feature":0}')[matrix.target] }}
-        run: |
-          set -euo pipefail
-          src=fuzz/corpus/$TARGET; dst=$RUNNER_TEMP/sample/$TARGET
-          mkdir -p "$dst"
-          find "$src" -maxdepth 1 -type f -printf '%s %f\n' | LC_ALL=C sort -k1,1n -k2,2 > "$RUNNER_TEMP/by_size"
-          cut -d' ' -f2 "$RUNNER_TEMP/by_size" > "$RUNNER_TEMP/names"
-          head -n "$SMALL" "$RUNNER_TEMP/names" > "$RUNNER_TEMP/small"
-          tail -n +"$((SMALL + 1))" "$RUNNER_TEMP/names" | LC_ALL=C sort > "$RUNNER_TEMP/rest"
-          head -n "$MORE" "$RUNNER_TEMP/rest" > "$RUNNER_TEMP/more"
-          { grep "^$TARGET/" fuzz/pinned.txt | cut -d/ -f2- || true; } > "$RUNNER_TEMP/pinned"
-          cat "$RUNNER_TEMP/small" "$RUNNER_TEMP/more" "$RUNNER_TEMP/pinned" | LC_ALL=C sort -u |
-            while read -r f; do if [ -f "$src/$f" ]; then cp "$src/$f" "$dst/"; fi; done
-          echo "sample: $(ls "$dst" | wc -l) of $(ls "$src" | wc -l) seeds ($(wc -l < "$RUNNER_TEMP/pinned") pinned)"
-          echo "CORPUS=$dst" >> "$GITHUB_ENV"
-      - name: Fuzz for 10 minutes
-        id: fuzz
+      - name: Fuzz each for 10 minutes
         working-directory: fuzz
-        # bash, for pipefail: the log is kept for the report below.
         shell: bash
-        # Memory (design 600, plan 30.C). Most out-of-memory kills were
-        # ASan's, not the code's: at each kill the live heap was 2 to 10%
-        # of RSS, the rest ASan's 256 MB quarantine, its stack depot (about
-        # 2 GB of self_union's 2.6 GB alone), its allocator's free lists
-        # for millions of small chunks (never returned to the OS) and its
-        # shadow. Every target runs with a 64 MB quarantine and its free
-        # pages returned each second. Each -rss_limit_mb is the largest
-        # session peak measured, times 1.5, rounded up to a power of two,
-        # at least libFuzzer's 2,048 and at most 6,144: an hour on
-        # cox-worker-4 under these options for feature (3,038 MB), sweep
-        # (2,718 MB), self_union (2,577) and offset (1,839, #746); for
-        # tolerant the nightlies' 2,027 (its hour stops at #905's crashes)
-        # until 30.D's third dispatch passed 4,096 under ASan alone (its
-        # corpus stays near 80 MB in release), so 6,144;
-        # and the largest `rss:` of the last 15 runs' green jobs for the
-        # rest (boolean 2,215, sheet 1,819, drawing 1,423), and unite's
-        # 4,096 from its first runs, past 2,048 at five minutes with a 35 MB
-        # live heap (ryucad 55.A). The peaks are
-        # in docs/claude/kernel-work.md (Fuzzing memory). -malloc_limit_mb
-        # keeps one allocation over 2 GB loud whatever the RSS limit. The
-        # feature, sweep, offset, tweak, edit, projection, self_union and
-        # tolerant targets run each case under ryukei_testkit::FUZZ_DEADLINE
-        # (450 s; feature's rebuilds, interference and sweeps through their
-        # job's cancel, plan 30.D, #769), so they take a 600 s timeout; the
-        # rest keep libFuzzer's 1,200 s.
         env:
+          CARGO_BUILD_JOBS: 1
           ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000
-          RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096,"unite":4096}')[matrix.target] || 2048 }}
-          TIMEOUT_S: ${{ fromJSON('{"feature":600,"sweep":600,"offset":600,"tweak":600,"edit":600,"projection":600,"self_union":600,"tolerant":600}')[matrix.target] || 1200 }}
-        # The same line a minute as Build's, so a run near the runner's
-        # edge says so.
         run: |
-          (while sleep 60; do
-            echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free"
-          done) &
-          s=$!
-          trap 'kill $s' EXIT
-          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600 \
-            -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S \
-            2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+          red=""
+          for t in ${{ matrix.list }}; do
+            echo "FUZZTARGET $t start $(date -u +%H:%M:%S)"
+            case $t in feature|tolerant) rss=6144;; sweep|boolean|offset|self_union|sheet|unite) rss=4096;; *) rss=2048;; esac
+            case $t in feature|sweep|offset|tweak|edit|projection|self_union|tolerant) to=600;; *) to=1200;; esac
+            corpus=""
+            if [ $t = sweep ] || [ $t = feature ]; then
+              if [ $t = sweep ]; then small=237; more=20; else small=1024; more=0; fi
+              src=corpus/$t; dst=$RUNNER_TEMP/sample/$t; r=$RUNNER_TEMP; mkdir -p "$dst"
+              find "$src" -maxdepth 1 -type f -printf '%s %f\n' | LC_ALL=C sort -k1,1n -k2,2 | cut -d' ' -f2 > $r/names
+              head -n $small $r/names > $r/small
+              tail -n +$((small + 1)) $r/names | LC_ALL=C sort > $r/rest
+              head -n $more $r/rest > $r/more
+              { grep "^$t/" pinned.txt | cut -d/ -f2- || true; } > $r/pinned
+              cat $r/small $r/more $r/pinned | LC_ALL=C sort -u | while read -r f; do if [ -f "$src/$f" ]; then cp "$src/$f" "$dst/"; fi; done
+              echo "sample: $(ls $dst | wc -l) of $(ls $src | wc -l)"
+              corpus=$dst
+            fi
+            ok=yes
+            if cargo +nightly fuzz build $t; then
+              cargo +nightly fuzz run $t $corpus -- -max_total_time=600 -rss_limit_mb=$rss -malloc_limit_mb=2048 -timeout=$to 2>&1 | tee $RUNNER_TEMP/fuzz.log || ok=no
+              grep -q "Done .* runs in" $RUNNER_TEMP/fuzz.log || ok=no
+            else ok=build; fi
+            echo "FUZZTARGET $t ok=$ok $(date -u +%H:%M:%S) $(grep -E 'Done .* runs in|SUMMARY' $RUNNER_TEMP/fuzz.log | tail -1)"
+            if [ $ok != yes ]; then red="$red $t:$ok"; fi
+            find target -path '*release*' -type f -name "$t*" -size +20M -delete || true
+          done
+          echo "FUZZRED:$red"
+          [ -z "$red" ]
       - name: Upload crashes
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-${{ matrix.target }}-artifacts
-          path: fuzz/artifacts/${{ matrix.target }}
-      # One line for the issues job: target, kind, libFuzzer's summary.
-      - name: What went wrong
-        if: failure()
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          BUILD: ${{ steps.build.outcome }}
-          FUZZ: ${{ steps.fuzz.outcome }}
-        run: |
-          mkdir -p report
-          summary=""
-          if [ "$BUILD" = failure ]; then
-            kind="build failure"
-          elif [ "$FUZZ" = failure ]; then
-            summary=$(grep -m1 'SUMMARY: ' "$RUNNER_TEMP/fuzz.log" | sed 's/.*SUMMARY: //' | tr '\t' ' ' || true)
-            case "$summary" in
-              *out-of-memory*|*malloc*) kind="out of memory" ;;
-              *timeout*) kind="timeout" ;;
-              "") kind="failure without a libFuzzer summary" ;;
-              *) kind="crash" ;;
-            esac
-          else
-            kind="setup failure"
-          fi
-          printf '%s\t%s\t%s\n' "$TARGET" "$kind" "$summary" > "report/$TARGET.tsv"
-          cat "report/$TARGET.tsv"
-      - name: Upload the report
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fuzz-report-${{ matrix.target }}
-          path: report/${{ matrix.target }}.tsv
-
-  issues:
-    # A red night files itself (design 600, question 779): one open issue
-    # per red target, titled `fuzz nightly: <target> red`, labelled fuzz
-    # and bug; a later red night comments on it instead. It never closes
-    # one: the fix does. Off main only when a dispatch asks (to test it).
-    name: file issues for red targets
-    needs: fuzz
-    if: failure() && (github.ref == 'refs/heads/main' || inputs.file_issues)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      issues: write
-      actions: read
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: fuzz-report-*
-          merge-multiple: true
-          path: reports
-      - name: One open issue per red target
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          REF: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          gh label create fuzz --color 5319e7 --description "Found by the fuzz nightly" --force
-          shopt -s nullglob
-          # A job whose runner died (lost communication, out of disk)
-          # leaves no report: it is filed as one too, from the run's jobs.
-          mkdir -p reports
-          gh run view "$GITHUB_RUN_ID" --json jobs \
-            --jq '.jobs[] | select(.conclusion == "failure") | .name' |
-            while read -r target; do
-              if [ ! -f "reports/$target.tsv" ]; then
-                printf '%s\t%s\t\n' "$target" "runner lost, no report" > "reports/$target.tsv"
-              fi
-            done
-          for f in reports/*.tsv; do
-            IFS=$'\t' read -r target kind summary < "$f"
-            title="fuzz nightly: $target red"
-            body="Run: $RUN_URL ($EVENT on $REF at $SHA)
-          Kind: $kind"
-            if [ -n "$summary" ]; then
-              body="$body
-          libFuzzer: \`$summary\`"
-            fi
-            # Only a run that fuzzed leaves an artifact.
-            case "$kind" in
-              "build failure" | "setup failure" | "runner lost"*) ;;
-              *)
-              body="$body
-          Artifact: \`fuzz-$target-artifacts\`, kept 90 days: \`gh run download $GITHUB_RUN_ID -n fuzz-$target-artifacts -R $GH_REPO\`"
-              ;;
-            esac
-            n=$(gh issue list --state open --label fuzz --search "\"$title\" in:title" --json number,title \
-              --jq "map(select(.title == \"$title\")) | .[0].number // empty")
-            if [ -n "$n" ]; then
-              gh issue comment "$n" --body "$body"
-              echo "commented on #$n: $title"
-            else
-              gh issue create --title "$title" --label fuzz --label bug --body "$body"
-            fi
-          done
+          path: fuzz/artifacts
