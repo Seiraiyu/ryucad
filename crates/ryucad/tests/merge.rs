@@ -1463,6 +1463,37 @@ fn conflicts(r: &Repo) -> Vec<(String, String)> {
         .collect()
 }
 
+/// #2886: each side moved the project somewhere else, and one changed it.
+/// Following renames, Git leaves every file unmerged in all three folders;
+/// what each side has is listed where it is, and the folder both left,
+/// which holds nobody's change, isn't.
+#[test]
+fn a_folder_both_sides_moved_the_project_from_holds_no_change() {
+    let r = Repo::new("cad");
+    r.ryucad(&["part", "create", "pin"]);
+    r.ryucad(&["props", "set", "pin", "number=100-1"]);
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "theirs"]);
+    r.git(&["mv", "cad", "shop"]);
+    at(&r, "shop").ryucad(&["props", "set", "pin", "number=100-2"]);
+    r.commit("to shop");
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["mv", "cad", "mech"]);
+    r.commit("to mech");
+    let (code, text) = r.git_status(&["-c", "merge.renames=true", "merge", "theirs"]);
+    assert_eq!(code, 1, "{text}");
+    for (sub, by) in [("mech", "theirs"), ("shop", "ours")] {
+        let v = at(&r, sub).ryucad(&["merge", "status"]);
+        let list = v["conflicts"].as_array().unwrap();
+        assert!(!list.is_empty(), "{sub}");
+        for c in list {
+            assert_eq!(c["deleted_by"], by, "{sub}: {c}");
+            let id = c["id"].as_str().unwrap();
+            assert!(!id.starts_with("../"), "{sub}: {c}");
+        }
+    }
+}
+
 /// An imported file one side changed and the other moved with the project,
 /// or deleted, is shown by its hashes: it may be many megabytes.
 #[test]
