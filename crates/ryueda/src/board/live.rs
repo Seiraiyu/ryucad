@@ -2967,32 +2967,46 @@ pub(crate) mod tests {
     }
 
     /// #2930: a track a hole cuts in two, one half of which joins two
-    /// tracks lying too close. Joined they are a short and no gap;
-    /// apart, a gap again. The kept check says so at each step, as the
-    /// edit's track has both its halves' islands read.
+    /// pairs of tracks whose far ends lie too close. Joined they are a
+    /// short and no gap; apart, a gap again. What the half touches is
+    /// resolved again by the copper's edit, so judged anyway; the far ends
+    /// are only on its island.
     #[test]
     fn a_track_cut_in_two_joins_what_either_half_touches() {
         use crate::board::shapes::tests::placed_on;
         use crate::error::Code;
         const MM: i64 = 1_000_000;
-        // Either half may be the track's first piece.
-        for at in [12 * MM, 18 * MM] {
+        // Either half may be the track's first piece: one way, and mirrored
+        // about the hole.
+        for way in [-1, 1] {
             let (_d0, p0, id) = placed_on(2, &[]);
             let [a, b] = two_nets(&drc::check(&p0, &p0.boards[&id]).unwrap());
-            let y = 30 * MM;
+            let at = |x: i64, y: i64| [15 * MM + way * x, 30 * MM + y];
+            let (near_y, far_y) = (3 * MM, 3 * MM + 250_000);
             let mut files: std::collections::BTreeMap<String, String> = [
-                ("holes/h", hole_file([15 * MM, y], MM)),
-                // 50 um apart, both crossed by one half.
-                ("tracks/m1", track_file(&a, [at, y - MM], [at, y + MM])),
+                ("holes/h", hole_file(at(0, 0), MM)),
+                (
+                    "tracks/m1",
+                    track_file(&a, at(2 * MM, 0), at(2 * MM, near_y)),
+                ),
                 (
                     "tracks/m2",
-                    track_file(&b, [at + 250_000, y - MM], [at + 250_000, y + MM]),
+                    track_file(&b, at(4 * MM, 0), at(4 * MM, far_y)),
+                ),
+                // Their far ends, 50 um apart.
+                (
+                    "tracks/n1",
+                    track_file(&a, at(2 * MM, near_y), at(3_500_000, near_y)),
+                ),
+                (
+                    "tracks/n2",
+                    track_file(&b, at(4 * MM, far_y), at(2_500_000, far_y)),
                 ),
             ]
             .into_iter()
             .map(|(k, v)| (format!("boards/b/{k}.json"), v))
             .collect();
-            let cut = track_file(&a, [10 * MM, y], [20 * MM, y]);
+            let cut = track_file(&a, at(-5 * MM, 0), at(5 * MM, 0));
             let list = |f: &std::collections::BTreeMap<String, String>| -> Vec<(String, String)> {
                 f.clone().into_iter().collect()
             };
@@ -3001,7 +3015,7 @@ pub(crate) mod tests {
             let near = |c: &BoardCheck| {
                 c.findings
                     .iter()
-                    .any(|f| f.code == Code::DrcClearance && f.refs == ["b:track/m1", "b:track/m2"])
+                    .any(|f| f.code == Code::DrcClearance && f.refs == ["b:track/n1", "b:track/n2"])
             };
             assert!(near(live.check()));
             let path = "boards/b/tracks/a1.json";
@@ -3018,12 +3032,12 @@ pub(crate) mod tests {
                 assert_eq!(
                     near(&fresh),
                     !on,
-                    "a fresh check, at {at}, the track there: {on}"
+                    "a fresh check, {way}, the track there: {on}"
                 );
                 assert_eq!(
                     said(live.check()),
                     said(&fresh),
-                    "at {at}, the track there: {on}"
+                    "{way}, the track there: {on}"
                 );
             }
         }
