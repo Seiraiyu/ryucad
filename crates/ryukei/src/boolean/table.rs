@@ -218,9 +218,12 @@ struct Triple {
     index: usize,
     point: Point3,
     face: FaceRef,
-    /// How far along the stretch the crossing may be from the point where
-    /// the three faces meet ([`slide`]).
+    /// How far the crossing may be from the point where the three faces
+    /// meet ([`slide`]).
     slide: f64,
+    /// Whether it crosses steeply enough for that to be one point alone
+    /// ([`STEEP`]).
+    steep: bool,
 }
 
 /// A point to cluster into a global vertex, by priority: an operand's
@@ -1367,12 +1370,14 @@ fn triple_points(
                         .place(f, Point2::new(u, v), 0.0)
                         .map_err(|e| fail(e, p.a, f))?;
                     if place != Place::Outside {
+                        let slide = slide(&s.curve, surface, point, Point2::new(u, v), tol);
                         out.push(Triple {
                             pair: pi,
                             index: k,
                             point,
                             face: f,
-                            slide: slide(&s.curve, surface, point, Point2::new(u, v), tol),
+                            slide,
+                            steep: slide * STEEP <= tol,
                         });
                     }
                 }
@@ -1393,21 +1398,24 @@ fn triple_points(
 /// normal, and the foot, the true point and the crossing make a right
 /// triangle with the true point and the crossing along the surface: its
 /// hypotenuse is `tol` over the sine of the curve's angle to the surface.
-/// At most ten `tol`, which only lets fewer crossings be taken for one:
-/// shallower, the curve may turn along so long a slide.
+/// Infinite where the curve runs along the surface.
 fn slide(curve: &Curve, surface: &Surface, p: Point3, uv: Point2, tol: f64) -> f64 {
-    let most = 10.0 * tol;
     let d = curve.eval(curve.project(p).param).d1;
-    let Some(n) = surface.normal(uv.x, uv.y) else {
-        return tol;
-    };
-    let (rise, run) = (d.dot(n.get()).abs(), d.length());
-    if rise * most > tol * run {
-        tol * run / rise
-    } else {
-        most
+    match surface.normal(uv.x, uv.y) {
+        Some(n) if d.dot(n.get()) != 0.0 => tol * d.length() / d.dot(n.get()).abs(),
+        _ => f64::INFINITY,
     }
 }
+
+/// The least sine of the angle a stretch crosses a third face at for the
+/// crossing to be taken for another stretch's. A curve that leaves a
+/// surface at sine `s` comes back to it no nearer than `2 s r`, `r` the
+/// radius of its curvature against the surface's. Two points of the same
+/// three faces are on each of their curves, so at this sine they are
+/// `r / 10` apart, and two crossings known to `tol / s` each, 0.4 µm
+/// between them at the resolution, can't be of two points unless `r` is
+/// under 4 µm.
+const STEEP: f64 = 0.05;
 
 /// A stretch's hits on a third face's surface, where the search over its
 /// whole range was uncertain and an end of it lies at a vertex of that
@@ -1708,8 +1716,8 @@ fn same_triples(cands: &[Cand], pairs: &[Pair], triples: &[Triple]) -> Vec<Vec<u
 /// Two candidates are one when closer than the sum of their reaches (each
 /// at least its radius); two operand vertices `apart` says are distinct
 /// never are. Then each of `same`'s groups ([`same_triples`]) is one too,
-/// unless two crossings along one pair's curve are in different clusters
-/// of it. Three faces' every common point is on all three curves, so two
+/// unless one of its crossings is too shallow ([`STEEP`]), or two along
+/// one pair's curve are in different clusters of it. Three faces' every common point is on all three curves, so two
 /// such points near enough to be taken for each other show there, and the
 /// group is left as the first rule has it: which crossing is whose would
 /// be a guess.
@@ -1766,6 +1774,7 @@ fn clusters(
             };
             let root = find(&mut parent, i);
             roots.insert(root);
+            one &= triples[t].steep;
             one &= *along.entry(triples[t].pair).or_insert(root) == root;
         }
         let roots: Vec<usize> = roots.into_iter().collect();
@@ -2927,6 +2936,7 @@ mod coincident_points_tests {
             point: Point3::new(x, 0.0, 0.0),
             face: f(2 - pair),
             slide: 5e-8,
+            steep: true,
         };
         let of = |triples: &[Triple]| {
             let cands: Vec<Cand> = (0..triples.len()).map(Cand::Triple).collect();
@@ -2957,6 +2967,12 @@ mod coincident_points_tests {
             [0, 0, 0, 3, 3, 3]
         );
         assert_eq!(of(&[triple(0, 0.0), triple(1, 1.1e-7)]), [0, 1]);
+        let shallow = Triple {
+            slide: f64::INFINITY,
+            steep: false,
+            ..triple(1, 6e-8)
+        };
+        assert_eq!(of(&[triple(0, 0.0), shallow, triple(2, 3e-8)]), [0, 1, 2]);
     }
 
     fn gv(p: Point3, tolerance: f64) -> Gv {
