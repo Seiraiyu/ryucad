@@ -1,0 +1,42 @@
+STEP check
+{"ok":true,"result":{"commit":"0d432a22094f","protocol":5,"ryucad":"0.13.8-pre.1","ryukei":"0.13.8-pre.1","ski
+ok   #2344 the 2 mm notch is cut (1047161.559 mm3, whole cone 1047197.55)
+ok   #2344 the 0.1 mm notch is cut (314.1534158 mm3, whole cone 314.1593)
+ok         half a steep cone, 0.001 mm off its axis (1047.397551 mm3)
+ok         a quarter cut out, 0.001 mm off its axis (1570.996307 mm3)
+ok   #2327 an unchanged release with an import: no warning
+ok   #2286 check block --holes: 4 s
+ok   #2286 check housing-body --holes: 4 s
+check exit 0
+STEP mass cols
+{"error":{"code":"measure_failed","details":{"entities":["cols"],"face":"93f36bbdebc2d613de0260568569af26","kernel":"can't measure: face 93f36bbdebc2d613de0260568569af26 doesn't mesh finely enough: its edges don't bound a region: they may cross","reason":"face_unmeshed"},"message":"can't measure cols: can't measure: face 93f36bbdebc2d613de0260568569af26 doesn't mesh finely enough: its edges don't bound a region: they may cross"},"ok":false,"warnings":[]}
+exit 1
+STEP known
+522 exit 1 in 1 s
+b2583 exit 0 in 1 s
+285 exit 1 in 7 s
+cone exit 0 in 15 s
+round exit 0 in 22 s
+round same as round-new
+STEP byhand
+steep exit 0
+seed1819 exit 0
+refused exit 0
+k2351 exit 0
+k2352 exit 0
+needle exit 0
+offaxis exit 0
+near exit 0
+moved exit 0
+k2353 exit 0
+same   k2351
+DIFFERS k2352
+DIFFERS k2353
+DIFFERS moved
+DIFFERS near
+same   needle
+DIFFERS refused
+same   offaxis.n
+same   seed1819
+same   steep
+ALL-DONE

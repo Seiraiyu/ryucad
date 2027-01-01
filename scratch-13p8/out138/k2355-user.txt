@@ -1,0 +1,15 @@
+new cut LOST {"add": [], "rebuild": ["cylinder h: the cut with h changes nothing of c: skipped, the feature builds without it"], "check": [], "stl": [true, []], "volume": 2829011.800319972}
+new intersect error {"add": [], "rebuild": "1 feature(s) failed to rebuild", "check": "check_failed", "stl": [false, []], "volume": 2829011.800319972}
+new join error {"add": [], "rebuild": "1 feature(s) failed to rebuild", "check": "check_failed", "stl": [false, []], "volume": 2829011.800319972}
+old cut LOST {"add": [], "rebuild": ["cylinder h: the cut with h changes nothing of c: skipped, the feature builds without it"], "check": [], "stl": [true, []], "volume": 2829011.800319972}
+old intersect error {"add": [], "rebuild": "1 feature(s) failed to rebuild", "check": "check_failed", "stl": [false, []], "volume": 2829011.800319972}
+old join error {"add": [], "rebuild": "1 feature(s) failed to rebuild", "check": "check_failed", "stl": [false, []], "volume": 2829011.800319972}
+moved 0.001 mm along x LOST 2829011.800319972
+moved 0.01 mm along x LOST 2829011.800319972
+moved 0.1 mm along x LOST 2829011.800319972
+moved 1 mm along x LOST 2829011.800319972
+moved -0.001 mm along x LOST 2829011.800319972
+moved -0.01 mm along x LOST 2829011.800319972
+moved -0.1 mm along x LOST 2829011.800319972
+moved -1 mm along x LOST 2829011.800319972
+24 round layouts, 600 cuts: {'cut': 600, 'LOST': 0, 'error': 0} default turn: ['cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut']

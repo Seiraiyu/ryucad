@@ -1,0 +1,5 @@
+{"ok":true,"result":{"commit":"d85789c14a6d","protocol":5,"ryucad":"0.13.7","ryukei":"0.13.7","skills":{"count":6,"hash"
+#2553 two loops of 25: 50 answered ok, the part lists 45; doctor finds 0 orphans -> LOST
+busy: no write lock in this version
+#2620: no write lock in this version
+#2587 Ctrl+C on a rebuild that fell back (panel): running True, ended 2.5 s later, exit 0, ok, answered None, warnings ['runtime folder /home/stonelyd/rel13p7/tmp/c138.fell.d3hd6sq4/file/run: Not a directory (

@@ -1,0 +1,5 @@
+0 0
+daemon stopped after 0.004
+the daemon is gone
+ended 5.2 s exit 0 {"ok":true,"result":{"model":["p"],"parts":[{"features":0,"kind":"part","part":"p","revision":"dccb5d8faef24e04751352312337566f"}]},"warnings":["daemon unavailable: No such file or directory (os error 2); ran in process"]}
+

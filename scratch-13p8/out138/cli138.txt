@@ -1,0 +1,5 @@
+{"ok":true,"result":{"commit":"0d432a22094f","protocol":5,"ryucad":"0.13.8-pre.1","ryukei":"0.13.8-pre.1","skills":{"cou
+#2553 two loops of 25: 50 answered ok, the part lists 50; doctor finds 0 orphans -> RIGHT
+busy: daemon (4, 'busy', '30.0 s'), --no-daemon (4, 'busy', '30.0 s'); a read meanwhile exit 0 in 0.0 s; parts ['p']; once free exit 0; no-daemon said '' -> RIGHT
+#2620 Ctrl+C on a waiting write: exit -2, parts 4 s after the lock frees ['p'] -> RIGHT
+#2587 Ctrl+C on a rebuild that fell back (panel): running True, ended 0.1 s later, exit 4, cancelled, answered None, warnings ['runtime folder /home/stonelyd/rel13p7/tmp/c138.fell.kd4fmppj/file/run: Not a directory (

@@ -1,0 +1,6 @@
+0 0
+daemon stopped after 0.004
+still waiting at 12 s
+ended 12.1 s exit 0 {"ok":true,"result":{"model":["p"],"parts":[{"features":0,"kind":"part","part":"p","revision":"dccb5d8faef24e04751352312337566f"}]},"warnings":[]}
+ryucad: waiting for the project's daemon to start
+

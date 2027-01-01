@@ -1,0 +1,5 @@
+leave: agent set 25 mm
+1 s after the close: open
+after the choice: gone
+lock freed, 3 s later: gone
+x is now 25 mm
