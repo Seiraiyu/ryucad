@@ -24,6 +24,7 @@ pub mod prefs;
 pub mod publish;
 pub mod rpc;
 pub mod stdio;
+pub mod stopped;
 pub mod timings;
 
 use serde::Serialize;
