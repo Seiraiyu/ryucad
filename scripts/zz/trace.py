@@ -65,3 +65,21 @@ for m, v in sorted(after.items(), key=lambda x: -sum(b for a, b in x[1]))[:8]:
     print(f"TRACE {name} held by {m}: {len(v)} times, begins {pc(st,.1):.0f}/{pc(st,.5):.0f}/{pc(st,.9):.0f} ms after a write ended, for {pc(du,.5):.1f} ms, most {max(du):.1f}")
 sd = [(e - s) / 1000 for s, e, m in sync]
 if sd: print(f"TRACE {name} syncs {len(sd)} median {pc(sd,.5):.1f} p99 {pc(sd,.99):.1f} most {max(sd):.1f} ms")
+
+# Every step of the longest writes, and what the same disk did then.
+try: stalls = [tuple(map(int, l.split())) for l in open(sys.argv[4])]
+except (IndexError, OSError): stalls = []
+if stalls:
+    d = [(b - a) / 1000 for a, b in stalls]
+    print(f"TRACE {name} disk probe: {len(d)} small writes, median {pc(d,.5):.2f} p99 {pc(d,.99):.1f} most {max(d):.1f} ms; over 50 ms {sum(x>50 for x in d)}")
+longest = [c for c in cmds if c[4] - c[1] > 100000]
+hit = sum(any(b - a > 50000 and a < c[4] and b > c[1] for a, b in stalls) for c in longest)
+print(f"TRACE {name} commands over 100 ms: {len(longest)}, the disk probe stalled over 50 ms during {hit}")
+for c in longest:
+    print(f"TRACE {name} LONG {c[0]} {(c[4]-c[1])/1000:.0f} ms, disk probe: " + ', '.join(f"{(a-c[3])/1000:.0f}..{(b-c[3])/1000:.0f}" for a, b in stalls if b - a > 20000 and a < c[4] and b > c[1]))
+    last = c[3]
+    for t, e, k, x in ev:
+        if c[3] <= t <= c[4]:
+            if t - last > 5000: print(f"TRACE {name} LONG      {(t-last)/1000:.1f} ms before: {e} {x}")
+            last = t
+    if c[4] - last > 5000: print(f"TRACE {name} LONG      {(c[4]-last)/1000:.1f} ms after: {[x[1:] for x in ev if x[0] <= c[4]][-1]}")

@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        modes: [aftershown, aftershownany]
+        modes: [aftershownany]
     timeout-minutes: ${{ inputs.runner == 'ryucad-bars' && 34 || 100 }}
     defaults:
       run:

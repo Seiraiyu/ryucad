@@ -86,3 +86,13 @@ ed(D, '                        drop(writing);\n                        drop(core
 ed(D, '        if sent.is_err() {\n            if let Some(s) = subscribed {', f'        {T}("sent", {C}, "-");\n        if sent.is_err() {{\n            if let Some(s) = subscribed {{')
 ed(D, '        let mut core = watcher.core.lock();\n        let before = core.live.snapshot();\n', f'        let mut core = watcher.core.lock();\n        {T}("locked", 1, "watcher");\n        let before = core.live.snapshot();\n')
 ed(D, '        drop(core);\n        // Idle only with', f'        drop(core);\n        {T}("free", 1, "watcher");\n        // Idle only with')
+
+# Scratch (#2612): the steps before a write has the lock.
+ed(D, '    let asked = Instant::now();\n    let mut c = core.lock();\n    let mut waited = asked.elapsed();\n',
+   f'    let asked = Instant::now();\n    let mut c = core.lock();\n    {T}("step", 9, "has the core");\n    let mut waited = asked.elapsed();\n')
+ed(D, '    let Some(prepared) = prepared else {\n', f'    {T}("step", 9, "prepared");\n    let Some(prepared) = prepared else {{\n')
+ed(D, '        r => return (core, r),\n    }\n    drop(core);\n', f'        r => return (core, r),\n    }}\n    {T}("step", 9, "another holds the write lock");\n    drop(core);\n')
+L = 'crates/ryu-session/src/lock.rs'
+ed(L, '    let Some(file) = open(&path) else {\n', f'    {T}("step", 9, "opening the lock file");\n    let Some(file) = open(&path) else {{\n')
+ed(L, '    match file.try_lock() {\n', f'    {T}("step", 9, "locking it");\n    match file.try_lock() {{\n')
+ed(L, '    let _ = std::fs::write(&writer, me.to_string());\n', f'    {T}("step", 9, "naming the writer");\n    let _ = std::fs::write(&writer, me.to_string());\n    {T}("step", 9, "named");\n')

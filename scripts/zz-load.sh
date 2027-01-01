@@ -41,8 +41,10 @@ for word in $ARGS; do
           f=$top/target/perf-$m-$b.data
           sudo "$PERF" record -q -a -g --call-graph fp -e cpu-clock -F 199 -o "$f" sleep 900 & rec=1; sleep 1
         fi
+        python3 "$top/scripts/zz/probe.py" "$ZZ_DIR/probe-file" "$ZZ_DIR/probe" & probe=$!
         t "$b" ZZ_MODE="${m/reopen/model}"
-        [ ! -f "$ZZ_AGENT" ] || python3 "$top/scripts/zz/trace.py" "$ZZ_TRACE" "$ZZ_AGENT" "$m $b $r"
+        kill $probe; wait $probe 2>/dev/null || true
+        [ ! -f "$ZZ_AGENT" ] || python3 "$top/scripts/zz/trace.py" "$ZZ_TRACE" "$ZZ_AGENT" "$m $b $r" "$ZZ_DIR/probe"
         if [ -n "$rec" ]; then
           sudo pkill -INT -x sleep || true; wait || true
           for how in "--no-children --percent-limit 0.4" "--children --percent-limit 1.5"; do
