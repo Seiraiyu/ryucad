@@ -277,7 +277,7 @@ fn unmerged(
 
 /// The path to `to` from the folder `from`, both relative to the work
 /// tree (`from` is `""`, or ends in `/`): `../cad/ryucad.json`.
-fn path_from(from: &str, to: &str) -> String {
+pub(crate) fn path_from(from: &str, to: &str) -> String {
     let (mut from, mut to) = (from, to);
     while let (Some((a, f)), Some((b, t))) = (from.split_once('/'), to.split_once('/'))
         && a == b
@@ -309,6 +309,15 @@ fn moved_from(
         .and_then(|b| json_of(b));
     let project = manifest.as_ref().and_then(|m| m["project"].as_str());
     crate::git::moved_from(repo, state, project)
+}
+
+/// `files` in a message: the first five, and how many more.
+pub(crate) fn named(files: &[String]) -> String {
+    let mut named = files.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > 5 {
+        named += &format!(" and {} more", files.len() - 5);
+    }
+    named
 }
 
 /// A warning for each folder a side moved the project from where the merge
@@ -343,10 +352,7 @@ fn left_warnings(
         if files.is_empty() {
             continue;
         }
-        let mut named = files.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-        if files.len() > 5 {
-            named += &format!(" and {} more", files.len() - 5);
-        }
+        let named = named(&files);
         let e = Error::new(
             Code::MergeFilesLeft,
             format!(

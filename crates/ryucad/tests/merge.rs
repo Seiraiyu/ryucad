@@ -1540,6 +1540,101 @@ fn a_part_added_where_a_moved_project_was_is_a_warning() {
     }
 }
 
+/// `check`'s `files_left_behind` findings in the project `r`, which passes.
+fn left_behind(r: &Repo, args: &[&str]) -> Vec<Value> {
+    let v = r.ryucad(&[&["check"], args].concat());
+    assert_eq!(v["passed"], true, "{v}");
+    let all = v["findings"].as_array().unwrap();
+    let left = all.iter().filter(|f| f["code"] == "files_left_behind");
+    left.cloned().collect()
+}
+
+/// #2903: a part picked, or merged, onto a branch that moved the project
+/// lands where the project was, and Git commits it with no conflict. Only
+/// `check` can say so after that, by the project's ID or without one.
+#[test]
+fn a_part_picked_to_where_a_moved_project_was_is_warned_of() {
+    for (numbered, how) in [
+        (false, "cherry-pick"),
+        (true, "cherry-pick"),
+        (false, "merge"),
+    ] {
+        let r = Repo::new("cad");
+        r.ryucad(&["part", "create", "pin"]);
+        if numbered {
+            // Gives the project its ID.
+            r.ryucad(&["props", "set", "pin", "number=100-1"]);
+        }
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "move"]);
+        r.git(&["mv", "cad", "mech"]);
+        r.commit("move");
+        let mech = at(&r, "mech");
+        assert_eq!(left_behind(&mech, &[]), [] as [Value; 0]);
+        r.git(&["checkout", "-q", "main"]);
+        r.ryucad(&["part", "create", "bolt"]);
+        r.commit("a bolt");
+        r.git(&["checkout", "-q", "move"]);
+        match how {
+            "merge" => r.git(&["merge", "-q", "--no-edit", "main"]),
+            _ => r.git(&["cherry-pick", "main"]),
+        };
+        let bolt = "parts/bolt/part.json";
+        let found = left_behind(&mech, &[]);
+        assert_eq!(found.len(), 1, "{numbered} {how}: {found:?}");
+        assert_eq!(found[0]["severity"], "warning");
+        assert_eq!(found[0]["files"], json!([format!("../cad/{bolt}")]));
+        let was = if numbered {
+            "project was in"
+        } else {
+            "may have been in"
+        };
+        let message = found[0]["message"].as_str().unwrap();
+        assert!(message.contains(was), "{message}");
+        // Another part's check is not about it.
+        assert_eq!(left_behind(&mech, &["pin"]), [] as [Value; 0]);
+        // Put in the project, there is nothing to say.
+        fs::create_dir_all(mech.root.join("parts/bolt")).unwrap();
+        r.git(&["mv", &format!("cad/{bolt}"), &format!("mech/{bolt}")]);
+        assert_eq!(left_behind(&mech, &[]), [] as [Value; 0]);
+    }
+}
+
+/// Folders that are right to hold part files outside the project: test
+/// data, a library beside it, a part kept as the project has it, and what
+/// is left of another project.
+#[test]
+fn part_files_where_the_project_never_was_are_not_warned_of() {
+    let r = Repo::new("cad");
+    r.ryucad(&["part", "create", "pin"]);
+    r.ryucad(&["props", "set", "pin", "number=100-1"]);
+    let part = fs::read(r.root.join("parts/pin/part.json")).unwrap();
+    let put = |folder: &str| {
+        let at = r.top.join(folder).join("parts/pin");
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("part.json"), &part).unwrap();
+    };
+    put("tests/data");
+    put("cad/docs/example");
+    for other in ["library", "old"] {
+        put(other);
+        fs::write(
+            r.top.join(other).join("ryucad.json"),
+            r#"{"kind": "ryucad.project", "schema": 1, "project": "0123456789abcdef0123456789abcdef"}"#,
+        )
+        .unwrap();
+    }
+    r.commit("base");
+    r.git(&["mv", "cad", "mech"]);
+    r.commit("move");
+    // The part as the project has it, where the project was.
+    put("cad");
+    r.commit("a copy");
+    r.git(&["rm", "-q", "old/ryucad.json"]);
+    r.commit("the old project is test data now");
+    assert_eq!(left_behind(&at(&r, "mech"), &[]), [] as [Value; 0]);
+}
+
 /// #2894: a file left unmerged where a moved project was (#2886), then
 /// staged there as it is, no longer unmerged: its change still isn't in
 /// the project, until someone makes it there.

@@ -113,6 +113,64 @@ pub(crate) fn moved_from(
     Ok((alike.into_iter().map(|x| x.1).collect(), false))
 }
 
+/// A folder the project was in before it moved, which holds files of a
+/// project still.
+pub(crate) struct Left {
+    /// By path from the project now (`../cad/parts/p/part.json`).
+    pub files: Vec<String>,
+    /// Whether the folder's `ryucad.json` had this project's ID. Else it
+    /// had none, and went in the commit that brought the project here.
+    pub known: bool,
+}
+
+/// What Git holds in folders the project was in before it moved, and the
+/// project doesn't have as it is there (#2903): a cherry-pick or a merge
+/// puts a part the other branch added in the old folder, with no conflict.
+/// A folder with part files and no `ryucad.json` is not enough, as test
+/// data or a library may be one: the history of `HEAD` has to show the
+/// project there, which is read only when there is such a folder.
+pub(crate) fn left_where_it_was(repo: &Repo, working: &Files) -> Result<Vec<Left>> {
+    use crate::doc::project::{MANIFEST, project_file};
+    let staged = repo.staged_paths();
+    let mut folders = std::collections::BTreeSet::new();
+    for path in staged.iter().filter(|p| p.ends_with(".json")) {
+        for (i, _) in path.match_indices("parts/") {
+            let (folder, rel) = path.split_at(i);
+            if (folder.is_empty() || folder.ends_with('/')) && project_file(rel) {
+                folders.insert(folder);
+            }
+        }
+    }
+    folders.remove(repo.prefix());
+    for path in &staged {
+        if let Some(folder) = path.strip_suffix(MANIFEST) {
+            folders.remove(folder);
+        }
+    }
+    if folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let id = |bytes: &[u8]| -> Option<String> {
+        let v: Value = serde_json::from_slice(bytes).ok()?;
+        v["project"].as_str().map(str::to_owned)
+    };
+    let project = working.get(MANIFEST).and_then(|b| id(b));
+    let folders: Vec<String> = folders.into_iter().map(str::to_owned).collect();
+    let mut out = Vec::new();
+    for (folder, known) in repo.was_in(&folders, |b| id(b).map(|i| Some(i) == project))? {
+        let files: Vec<String> = repo
+            .staged_in(&folder)?
+            .into_iter()
+            .filter(|(rel, b)| !working.get(rel).is_some_and(|w| same_text(w, b)))
+            .map(|(rel, _)| crate::validate::path_from(repo.prefix(), &format!("{folder}{rel}")))
+            .collect();
+        if !files.is_empty() {
+            out.push(Left { files, known });
+        }
+    }
+    Ok(out)
+}
+
 /// The repository holding the project at `root`, or `not_a_git_repo`.
 pub fn repo(root: &Path) -> Result<Repo> {
     ryu_git::repo::repo(root)

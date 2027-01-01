@@ -9,7 +9,7 @@ use crate::Layout;
 use ryu_doc::error::{Code, Error, Result};
 use ryu_session::fresh::Files;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -645,6 +645,104 @@ impl<L: Layout> Repo<L> {
                 out.insert(rel.to_owned(), self.read(e.id)?);
             }
         }
+        Ok(out)
+    }
+
+    /// The path in the work tree of every file the index holds settled.
+    pub fn staged_paths(&self) -> Vec<String> {
+        use gix::index::entry::Stage;
+        let Ok(index) = self.repo.open_index() else {
+            return Vec::new();
+        };
+        index
+            .entries()
+            .iter()
+            .filter(|e| e.stage() == Stage::Unconflicted)
+            .map(|e| e.path(&index).to_string())
+            .collect()
+    }
+
+    /// Those of `folders` (each `""`, or ending in `/`) the project was in
+    /// at some commit `HEAD` comes from: the folder had a manifest `mine`
+    /// says is the project's (`Some(true)`), or one that can't say
+    /// (`None`) which a commit took away as the project came where it is
+    /// now. Each with whether the manifest said so. Reads every commit
+    /// until all are found, so a caller asks only of folders that hold
+    /// something.
+    pub fn was_in(
+        &self,
+        folders: &[String],
+        mine: impl Fn(&[u8]) -> Option<bool>,
+    ) -> Result<Vec<(String, bool)>> {
+        let Some(head) = self.head() else {
+            return Ok(Vec::new());
+        };
+        let mut left: Vec<&String> = folders.iter().collect();
+        let mut out = Vec::new();
+        // What a commit has: the project here, and each folder's manifest.
+        type Has = (bool, Vec<Option<gix::ObjectId>>);
+        let mut trees: HashMap<gix::ObjectId, std::rc::Rc<Has>> = HashMap::new();
+        let mut has = |commit: gix::ObjectId| -> Result<std::rc::Rc<Has>> {
+            let commit = self.repo.find_commit(commit).map_err(git_error)?;
+            let id = commit.tree_id().map_err(git_error)?.detach();
+            if let Some(h) = trees.get(&id) {
+                return Ok(h.clone());
+            }
+            let tree = commit.tree().map_err(git_error)?;
+            let at = |folder: &str| self.entry(&tree, &format!("{folder}{}", L::MANIFEST));
+            let here = at(&self.prefix)?.is_some();
+            let there = folders.iter().map(|f| at(f)).collect::<Result<_>>()?;
+            let h = std::rc::Rc::new((here, there));
+            trees.insert(id, h.clone());
+            Ok(h)
+        };
+        let mut said: HashMap<gix::ObjectId, Option<bool>> = HashMap::new();
+        let mut says = |blob: gix::ObjectId| -> Result<Option<bool>> {
+            if let Some(s) = said.get(&blob) {
+                return Ok(*s);
+            }
+            let s = mine(&self.read(blob)?);
+            said.insert(blob, s);
+            Ok(s)
+        };
+        let walk = self.repo.rev_walk([head.id]).all().map_err(git_error)?;
+        for info in walk {
+            if left.is_empty() {
+                break;
+            }
+            let info = info.map_err(git_error)?;
+            let now = has(info.id)?;
+            for (i, folder) in folders.iter().enumerate() {
+                if !left.contains(&folder) {
+                    continue;
+                }
+                let found = match now.1[i] {
+                    Some(blob) => (says(blob)? == Some(true)).then_some(true),
+                    None if now.0 => {
+                        let mut moved = None;
+                        for p in info.parent_ids.iter() {
+                            // A shallow clone names parents it doesn't have.
+                            if !self.repo.has_object(*p) {
+                                continue;
+                            }
+                            let before = has(*p)?;
+                            if let (false, Some(blob)) = (before.0, before.1[i])
+                                && says(blob)?.is_none()
+                            {
+                                moved = Some(false);
+                            }
+                        }
+                        moved
+                    }
+                    None => None,
+                };
+                if let Some(known) = found {
+                    left.retain(|f| *f != folder);
+                    out.push((folder.clone(), known));
+                }
+            }
+        }
+        out.sort();
         Ok(out)
     }
 

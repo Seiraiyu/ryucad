@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 44] = [
+pub const CODES: [(&str, &str); 45] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
@@ -47,6 +47,7 @@ pub const CODES: [(&str, &str); 44] = [
     ("mesh_faults", "error"),
     ("cache_mismatch", "error"),
     ("unmerged_path", "error"),
+    ("files_left_behind", "warning"),
     ("instance_obsolete", "warning"),
     ("insert_behind", "warning"),
     ("insert_obsolete", "warning"),
@@ -108,6 +109,40 @@ fn interference_not_checked(asm: &Id) -> Value {
             "{asm}: interference isn't checked unless asked: run `ryucad interference {asm}`, or `ryucad check --interference`"
         ),
     })
+}
+
+/// `files_left_behind` for each folder the project was in before it moved
+/// where Git holds project files it doesn't have (#2903), with `ids` only
+/// theirs and the project's own.
+fn left_behind(session: &Session, ids: Option<&[Id]>) -> Result<Vec<Value>> {
+    let Some(repo) = crate::git::Repo::open(session.root())? else {
+        return Ok(Vec::new());
+    };
+    let working = crate::activity::snapshot(session.root())?;
+    let mut out = Vec::new();
+    for mut left in crate::git::left_where_it_was(&repo, &working)? {
+        if let Some(ids) = ids {
+            left.files.retain(
+                |f| match f.rsplit_once("parts/").map(|x| x.1.split_once('/')) {
+                    Some(Some((p, _))) => ids.iter().any(|id| id.as_str() == p),
+                    _ => true,
+                },
+            );
+        }
+        if left.files.is_empty() {
+            continue;
+        }
+        let was = if left.known { "was" } else { "may have been" };
+        out.push(json!({
+            "code": "files_left_behind", "severity": severity("files_left_behind"),
+            "files": left.files,
+            "message": format!(
+                "{} project file(s) are in a folder this project {was} in before it moved, so it doesn't have them: {} (move what it needs into the project with `git mv`, or `git rm` them)",
+                left.files.len(), crate::validate::named(&left.files)
+            ),
+        }));
+    }
+    Ok(out)
 }
 
 /// `mate_out_of_limits` for each mate of assembly `p` whose driven value
@@ -1128,6 +1163,7 @@ fn report(
             }
         }
     }
+    findings.extend(left_behind(session, part.map(|_| &ids[..]))?);
     // A modify/delete kept and added while the merged list still leaves it
     // out (issue #90): unmerged for ryucad, though not for Git's index.
     for c in crate::validate::kept_unlisted_now(session)? {
