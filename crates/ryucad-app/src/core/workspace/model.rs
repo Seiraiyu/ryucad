@@ -379,7 +379,7 @@ impl Workspace {
         self.fetch_holes(part);
     }
 
-    /// Fetches display meshes by the batch (`MESH_BATCH` to a request, a
+    /// Fetches display meshes by the batch (`mesh_batch` to a request, a
     /// part's solids as an assembly's occurrences, #801), at
     /// [`Model::fetch_level`]: a part with one changed feature sends one
     /// mesh, and a body already asked for at its current hash isn't asked
@@ -420,7 +420,7 @@ impl Workspace {
                 self.fetch_one(&part, label, quality.clone(), key.clone(), hash.clone());
                 continue;
             }
-            for batch in asked.chunks(MESH_BATCH) {
+            for batch in asked.chunks(mesh_batch(asked.len())) {
                 let req = Request::MeshGet {
                     part: part.clone(),
                     feature: None,
@@ -436,7 +436,8 @@ impl Workspace {
                     .iter()
                     .map(|(k, h, _)| (k.clone(), h.clone()))
                     .collect();
-                self.send(req, Route::Model(model::Asked::Meshes(asked)));
+                let why = Route::Model(model::Asked::Meshes(asked));
+                self.send_meshes(req, why, batch.len());
             }
         }
     }
@@ -453,12 +454,23 @@ impl Workspace {
     }
 
     /// `part`'s meshes were cancelled, as the window asked: said once,
-    /// with a way to load the rest (#2574).
+    /// however many requests they were in (#2492), with a way to load the
+    /// rest (#2574).
     pub(super) fn meshes_cancelled(&mut self, part: &str, e: Error) {
         let now = Instant::now();
         self.toasts.cancelled(part, now);
-        self.errors.push(e);
-        self.error_at = Some(now);
+        if !std::mem::replace(&mut self.cancel_said, true) {
+            self.errors.push(e);
+            self.error_at = Some(now);
+        }
+    }
+
+    /// Finer meshes were cancelled: said once, however many requests they
+    /// were in. What is drawn stays as it is.
+    pub(super) fn levels_cancelled(&mut self, e: Error) {
+        if !std::mem::replace(&mut self.cancel_said, true) {
+            self.fail(e);
+        }
     }
 
     /// Each of a failed batch's bodies asked for again in a request of
@@ -498,12 +510,12 @@ impl Workspace {
             before: None,
         };
         self.model.mesh_requests += 1;
-        self.send(req, Route::Model(model::Asked::Mesh(key, hash)));
+        self.send_meshes(req, Route::Model(model::Asked::Mesh(key, hash)), 1);
     }
 
     /// Fetches bodies' meshes at the levels of detail the view wants,
     /// in the order given (nearest first), each body and level once: a
-    /// part's bodies at one level by the batch (`MESH_BATCH` to a
+    /// part's bodies at one level by the batch (`mesh_batch` to a
     /// request), meshed side by side as first meshes are (#876: a
     /// flattened board's 4,300 refinements went one request a body, on
     /// about one core). A part's lone body, and an assembly's own key,
@@ -533,7 +545,7 @@ impl Workspace {
             }
         }
         for ((part, level), bodies) in groups {
-            for batch in bodies.chunks(MESH_BATCH) {
+            for batch in bodies.chunks(mesh_batch(bodies.len())) {
                 self.fetch_level(&part, batch.to_vec(), level);
             }
         }
@@ -561,8 +573,9 @@ impl Workspace {
             before: None,
         };
         self.model.level_requests += 1;
-        let hashes = bodies.into_iter().map(|(_, h)| h).collect();
-        self.send(req, Route::Model(model::Asked::Levels(hashes, level)));
+        let hashes: Vec<String> = bodies.into_iter().map(|(_, h)| h).collect();
+        let n = hashes.len();
+        self.send_meshes(req, Route::Model(model::Asked::Levels(hashes, level)), n);
     }
 
     /// The part `id`, if the window knows it.
@@ -982,6 +995,10 @@ impl Model {
                 };
                 let bodies = match decoded {
                     Ok(Some(Ok(bodies))) => bodies,
+                    Err(e) if e.code == Code::Cancelled => {
+                        fx.then(Then::LevelsCancelled(e));
+                        Vec::new()
+                    }
                     Ok(Some(Err(e))) | Err(e) => {
                         fx.fail(e);
                         Vec::new()
@@ -1096,14 +1113,8 @@ impl Model {
         let Some(instances) = result["instances"].as_object() else {
             return;
         };
-        let triple = |v: &Value| [0, 1, 2].map(|k| v[k].as_f64().unwrap_or_default());
         for (id, i) in instances {
-            let p = &i["pose"];
-            let pose = crate::core::model::Pose::of(
-                triple(&p["origin_m"]),
-                triple(&p["z"]),
-                triple(&p["x"]),
-            );
+            let pose = Pose::from_json(&i["pose"]);
             self.preview.insert((part.to_owned(), id.clone()), pose);
         }
         self.generation += 1;

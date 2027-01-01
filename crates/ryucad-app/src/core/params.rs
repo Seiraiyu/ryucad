@@ -5,7 +5,7 @@
 //! keeping what was typed: saved again if nobody changed what it changes,
 //! else listed instead of overwriting it.
 
-use crate::core::edit::{Again, Changed, Field, put_back, settle, slots, still_listed};
+use crate::core::edit::{Again, Changed, Field, Opened, put_back, settle, slots, still_listed};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -29,6 +29,8 @@ pub struct Param {
 /// The parameters of one part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub part: String,
     /// The part revision they were read at.
     pub revision: String,
@@ -88,6 +90,7 @@ impl Params {
             })
             .collect();
         Params {
+            opened: Opened::default(),
             part: text(&v["part"]),
             revision: text(&v["revision"]),
             params,
@@ -134,6 +137,7 @@ impl Params {
     /// did, and the new parameter kept unless one by its name came.
     pub fn reloaded(&self, v: &Value, unit: &str) -> Params {
         let mut fresh = Params::from_list(v, unit);
+        fresh.opened = self.opened;
         fresh.new_name.clone_from(&self.new_name);
         fresh.new_value.clone_from(&self.new_value);
         for mine in self.params.iter().filter(|p| p.field.dirty()) {
@@ -194,11 +198,12 @@ impl Params {
             let mut all = of.params.iter().map(|p| &p.field);
             all.find(|f| f.name == name).cloned()
         };
+        let same = self.opened.is(sent.opened);
         let mut now = self.clone();
         for p in &mut now.params {
             let (s, r) = (field(sent, &p.field.name), field(&read, &p.field.name));
             if let (Some(s), Some(r)) = (s, r) {
-                settle(&mut p.field, &s, Some(&r.read));
+                settle(&mut p.field, &s, Some(&r.read), same);
             }
         }
         let new = sent.new_name.trim();

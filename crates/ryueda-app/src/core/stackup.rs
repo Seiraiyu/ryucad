@@ -135,6 +135,13 @@ impl Layer {
     }
 }
 
+/// An answer's layers, top down.
+fn layers_of(v: &Value) -> Vec<Layer> {
+    (v["layers"].as_array().into_iter().flatten())
+        .map(Layer::of)
+        .collect()
+}
+
 /// A number with no trailing zeros (`4.4`, `35`).
 fn trim(x: f64) -> String {
     let s = format!("{x:.4}");
@@ -191,6 +198,8 @@ pub struct Stackup {
     /// The extras as the board's own last answer had them, kept apart from
     /// a proposal's answer: what `dirty` compares with.
     base: Extras,
+    /// The board's own layers, for what an edit changed ([`Stackup::own`]).
+    base_layers: Vec<Layer>,
     /// The board's copper roughness (ryueda 12.D), not edited here but
     /// carried through every proposal so Apply keeps it.
     roughness_nm: Option<i64>,
@@ -212,6 +221,7 @@ impl Stackup {
             .map(str::to_owned);
         self.revision = v["revision"].as_str().map(str::to_owned);
         self.roughness_nm = v["roughness_nm"].as_i64();
+        self.base_layers = layers_of(v);
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
         let board = Extras {
             finish: s("finish"),
@@ -275,13 +285,17 @@ impl Stackup {
         if let Some(e) = &self.editing {
             return e.clone();
         }
-        self.answer
-            .as_ref()
-            .and_then(|a| a["layers"].as_array())
-            .into_iter()
-            .flatten()
-            .map(Layer::of)
-            .collect()
+        self.answer.as_ref().map(layers_of).unwrap_or_default()
+    }
+
+    /// The board's own layer that row `k` of `rows` shown is, `None` for
+    /// one the board hasn't got. Pairs come and go above the bottom
+    /// copper ([`Stackup::add_pair`]), so that one is found from the end.
+    pub fn own(&self, k: usize, rows: usize) -> Option<&Layer> {
+        match k + 1 == rows {
+            true => self.base_layers.last(),
+            false => (self.base_layers.split_last()?.1).get(k),
+        }
     }
 
     /// Starts editing from what is shown.
@@ -409,18 +423,35 @@ impl Stackup {
         if total <= 0.0 {
             return Vec::new();
         }
-        let mut heights: Vec<f32> = layers
-            .iter()
-            .map(|l| ((l["thickness_nm"].as_f64().unwrap_or(0.0) / total) as f32 * height).max(min))
+        // The layers at least `min` tall share what the thin ones leave,
+        // in proportion; one that falls under `min` then is a thin one too.
+        let thick: Vec<f64> = (layers.iter())
+            .map(|l| l["thickness_nm"].as_f64().unwrap_or(0.0))
             .collect();
-        // Squeeze the layers drawn to scale so the whole still fits.
-        let over: f32 = heights.iter().sum::<f32>() - height;
-        let scaled: f32 = heights.iter().filter(|h| **h > min).sum();
-        if over > 0.0 && scaled > over {
-            for h in heights.iter_mut().filter(|h| **h > min) {
-                *h -= over * *h / scaled;
+        let mut thin = vec![false; thick.len()];
+        let scale = loop {
+            let free = (thick.iter().zip(&thin)).filter(|(_, thin)| !**thin);
+            let (n, sum) = free.fold((0, 0.0), |(n, sum), (t, _)| (n + 1, sum + t));
+            let left = height - min * (thin.len() - n) as f32;
+            let scale = if sum > 0.0 {
+                f64::from(left.max(0.0)) / sum
+            } else {
+                0.0
+            };
+            let mut more = false;
+            for (t, thin) in thick.iter().zip(&mut thin) {
+                if !*thin && t * scale < f64::from(min) {
+                    (*thin, more) = (true, true);
+                }
             }
-        }
+            if !more {
+                break scale;
+            }
+        };
+        let heights = (thick.iter().zip(&thin)).map(|(t, thin)| match thin {
+            true => min,
+            false => (t * scale) as f32,
+        });
         let mut top = 0.0;
         layers
             .iter()
@@ -524,7 +555,26 @@ mod tests {
         let sum: f32 = b.iter().map(|x| x.height).sum();
         assert!((sum - 200.0).abs() < 0.5, "{sum}");
         assert!(b[3].height > b[1].height * 4.0);
+        // As short as the tile draws it, every label still has its room.
+        let b = s.section(122.0, 14.0);
+        assert!(b.iter().all(|x| x.height >= 14.0 - 1e-3), "{b:?}");
+        let sum: f32 = b.iter().map(|x| x.height).sum();
+        assert!((sum - 122.0).abs() < 0.5, "{sum}");
         assert_eq!((b[2].kind, b[2].label.as_str()), ("copper", "15.2 µm"));
+    }
+
+    #[test]
+    fn a_shown_row_finds_the_boards_own_layer_with_a_pair_added() {
+        let mut s = Stackup::default();
+        s.read(&answer());
+        s.add_pair();
+        let rows = s.layers().len();
+        assert_eq!(rows, 9);
+        let own = |k| s.own(k, rows).map(|l| l.name.clone().unwrap_or_default());
+        assert_eq!(own(0).as_deref(), Some("top"));
+        assert_eq!(own(5).as_deref(), Some(""), "the last prepreg");
+        assert_eq!((own(6), own(7)), (None, None), "the pair is new");
+        assert_eq!(own(8).as_deref(), Some("bottom"));
     }
 
     #[test]

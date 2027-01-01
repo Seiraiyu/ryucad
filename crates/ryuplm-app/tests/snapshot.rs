@@ -7,6 +7,7 @@ use common::{catalogue, daemon, ecos, gpu, one_at_a_time, priced};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use ryu_app::testing::drawn_afresh;
 use ryuplm_app::ui::app::App;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -123,7 +124,7 @@ fn the_window_looks_as_it_did_in_both_themes() {
     let root = catalogue("snapshot", 300);
     for (dark, name) in [(false, "window-light"), (true, "window-dark")] {
         let mut h = loaded(&root, dark, None);
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         looks_as_it_did(&img, name);
     }
 }
@@ -137,7 +138,7 @@ fn the_window_with_compliance_and_costs_looks_as_it_did() {
     let root = priced("snapshot-compliance", 60);
     for (dark, name) in [(false, "compliance-light"), (true, "compliance-dark")] {
         let mut h = loaded(&root, dark, Some("2026-06-15"));
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         looks_as_it_did(&img, name);
     }
 }
@@ -182,6 +183,34 @@ fn the_window_with_ecos_looks_as_it_did() {
     let root = ecos("snapshot-ecos", 60, 12);
     for (dark, name) in [(false, "ecos-light"), (true, "ecos-dark")] {
         let mut h = with_an_eco(&root, dark);
+        let img = drawn_afresh(&mut h);
+        looks_as_it_did(&img, name);
+    }
+}
+
+/// The message of a window closed with a write unanswered (#2628), over the
+/// window it holds: `ryu_app::closing`'s, the same in every product's.
+#[test]
+fn a_window_that_is_not_saved_yet_looks_as_it_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = ryuplm_app::core::link::find_root(&catalogue("snapshot-closing", 300)).unwrap();
+    for (dark, name) in [(false, "closing-light"), (true, "closing-dark")] {
+        let mut h = loaded(&root, dark, None);
+        let held = ryu_session::lock::try_take::<ryuplm::Plm>(&root, "import.run").unwrap();
+        assert!(held.is_some());
+        h.state_mut().opened_mut().unwrap().undo();
+        let window = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+        window.or_default().events.push(egui::ViewportEvent::Close);
+        h.step();
+        std::thread::sleep(ryu_app::closing::BRIEFLY);
+        // Past its fading in.
+        for _ in 0..20 {
+            h.step();
+        }
+        h.get_by_label(ryu_app::closing::TITLE);
         let img = h.render().unwrap();
         looks_as_it_did(&img, name);
     }
@@ -263,7 +292,7 @@ fn looks_review_pictures() {
         set("ui.contrast", contrast);
         for (dark, theme) in [(false, "light"), (true, "dark")] {
             let mut h = loaded(&root, dark, None);
-            let img = h.render().unwrap();
+            let img = drawn_afresh(&mut h);
             img.save(dir.join(format!("look-{name}-{theme}.png")))
                 .unwrap();
         }

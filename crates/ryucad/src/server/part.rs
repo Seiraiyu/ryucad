@@ -121,7 +121,7 @@ pub(crate) fn part_delete(
             fs::remove_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
         }
         // A daemon sees its own removal whatever file events say (#263).
-        crate::doc::source::note_written(&dir);
+        crate::doc::source::note_removed(&dir);
     }
     session.reload()?;
     Ok(json!({"part": id, "deleted": true}))

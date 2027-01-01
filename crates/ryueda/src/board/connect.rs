@@ -210,7 +210,7 @@ impl Connectivity {
         let mut items: Diff<Item> = BTreeMap::new();
         let mut holes: Diff<Hole> = BTreeMap::new();
         let mut pads_gone: Vec<(String, String)> = Vec::new();
-        let mut pads_new: Vec<((String, String), String)> = Vec::new();
+        let mut pads_new: Vec<((String, String), layout::PadName)> = Vec::new();
         let mut pad_infos: Vec<&super::shapes::PadInfo> = Vec::new();
         let mut yards_gone: Vec<&str> = Vec::new();
         let mut yards_new: Vec<&super::shapes::CourtyardInfo> = Vec::new();
@@ -250,7 +250,7 @@ impl Connectivity {
                         pads_new.extend(p.pads.iter().map(|pd| {
                             (
                                 (pd.occurrence.clone(), pd.pad.clone()),
-                                pd.reference.clone(),
+                                layout::PadName::of(pd),
                             )
                         }));
                     }

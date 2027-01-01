@@ -24,6 +24,7 @@ pub mod prefs;
 pub mod publish;
 pub mod rpc;
 pub mod stdio;
+pub mod stopped;
 pub mod timings;
 
 use serde::Serialize;
@@ -169,6 +170,8 @@ pub(crate) mod testing {
     use serde::{Deserialize, Serialize};
     use serde_json::{Map, Value, json};
 
+    const INTERNAL: ryu_doc::error::Code = ryu_doc::error::Code::Internal;
+
     pub struct Test;
 
     /// Where [`Test`]'s `slow` request is: 0 not started, 1 waiting
@@ -304,6 +307,27 @@ pub(crate) mod testing {
             // answered: the order requests held the lock in (#849).
             if let Some(n) = req.1.get("order").and_then(Value::as_u64) {
                 session.get_or_insert_with(Vec::new).push(n.to_string());
+            }
+            // Panics as it is answered, or refuses with a detail its code
+            // doesn't declare, as a value or as text, which panics as the
+            // answer is written in a debug build (#1958).
+            match req.0.as_str() {
+                "panic" => panic!("lost the thread"),
+                "undeclared" => {
+                    let e = ryu_doc::error::Error::new(INTERNAL, "refused");
+                    return Err(e.with("no_such_detail", 1));
+                }
+                "undeclared_raw" => {
+                    return Ok(crate::rpc::Answer {
+                        raw: Some(crate::rpc::Raw::Error {
+                            code: INTERNAL,
+                            message: "refused".into(),
+                            details: r#"{"no_such_detail":1}"#.into(),
+                        }),
+                        ..crate::rpc::Answer::json(Value::Null)
+                    });
+                }
+                _ => {}
             }
             // Marks a change for the watcher to publish (#849).
             if req.0 == "mark" {

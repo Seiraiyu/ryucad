@@ -460,7 +460,7 @@ fn the_release_gate_runs_by_hand_and_on_no_schedule() {
     for want in [
         "workflow_dispatch:",
         "uses: ./.github/workflows/full.yml",
-        "group: nightly",
+        "group: nightly-${{ github.ref }}",
         "sh scripts/nightly-issues.sh",
         "issues: write",
     ] {

@@ -16,7 +16,7 @@ use ryucad::doc::id::Id;
 use ryucad::server::init;
 use ryucad::session::Session;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn id(s: &str) -> Id {
@@ -767,6 +767,72 @@ fn a_warm_fetches_what_the_team_built() {
     let missing = cli_with(&b, &run, &cb, &[], &["cache", "warm", "nope"]);
     assert_eq!(missing["error"]["code"], "not_found", "{missing}");
     for (root, cache) in [(&a, &ca), (&b, &cb)] {
+        cli(root, &run, cache, &["daemon", "stop"]);
+    }
+}
+
+/// #2548: a warm whose first question isn't answered in time waits and
+/// asks again, and builds nothing; one whose cache never answers builds
+/// everything and says that is why; and a body is the same bytes whichever
+/// way it came.
+#[test]
+fn a_warm_waits_once_for_a_slow_cache() {
+    let fake = fake_cache::Fake::start();
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let at = |n: &str| (dir.path().join(n), dir.path().join(format!("cache-{n}")));
+    let machines = [at("a"), at("b"), at("c")];
+    for (root, cache) in &machines {
+        plate(root, &run, cache);
+    }
+    let (a, ca) = &machines[0];
+    cli(a, &run, ca, &["config", "set", "cache.remote", &fake.url]);
+    for (root, cache) in &machines {
+        cli(root, &run, cache, &["daemon", "stop"]);
+    }
+    let as_release = |(root, cache): &(PathBuf, PathBuf), token: &str, args: &[&str]| {
+        let env = [
+            ("RYUCAD_CACHE_IDENTITY", RELEASE),
+            ("RYUCAD_CACHE_TOKEN", token),
+        ];
+        let v = cli_with(root, &run, cache, &env, args);
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    let warm = ["cache", "warm"];
+    let first = as_release(&machines[0], fake_cache::WRITE, &warm);
+    assert_eq!((&first["built"], &first["skipped"]), (&json!(3), &json!(0)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while fake.held() < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(fake.held(), 3, "{first}");
+    let reads = |fake: &fake_cache::Fake| fake.count("GET", "/") + fake.count("POST", "/");
+    let next = reads(&fake);
+    fake.with(|s| s.mute = next..next + 1);
+    let slow = as_release(&machines[1], fake_cache::READ, &warm);
+    assert_eq!(
+        (&slow["built"], &slow["fetched"], &slow["skipped"]),
+        (&json!(0), &json!(2), &json!(0)),
+        "{slow}"
+    );
+    let next = reads(&fake);
+    fake.with(|s| s.mute = next..usize::MAX);
+    let dead = as_release(&machines[2], fake_cache::READ, &warm);
+    assert_eq!(
+        (&dead["built"], &dead["fetched"], &dead["skipped"]),
+        (&json!(3), &json!(0), &json!(3)),
+        "{dead}"
+    );
+    fake.with(|s| s.mute = 0..0);
+    let hashes = machines.each_ref().map(|m| {
+        let r = as_release(m, fake_cache::READ, &["rebuild", "p"]);
+        r["parts"][0]["solids"].clone()
+    });
+    assert!(hashes[0][0]["hash"].is_string(), "{}", hashes[0]);
+    assert_eq!(hashes[0], hashes[1], "fetched");
+    assert_eq!(hashes[0], hashes[2], "built");
+    for (root, cache) in &machines {
         cli(root, &run, cache, &["daemon", "stop"]);
     }
 }

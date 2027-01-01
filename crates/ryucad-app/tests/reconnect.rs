@@ -192,6 +192,43 @@ fn a_reconnected_window_stays_in_xray() {
     assert!(ws.model.xray);
 }
 
+/// #2666: announcements are numbered from the daemon's start, so a new
+/// daemon's numbers are lower than those the window heard before: none of
+/// them is taken for an older one.
+#[test]
+fn a_new_daemons_low_numbers_are_heard() {
+    let p = Project::new().with_part();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    frames(&mut ws, |ws| ws.idle());
+    let seq = |ws: &Workspace| ws.session.people.get(ws.me()).unwrap().seq;
+    for i in 0..40 {
+        ws.set_xray(i % 2 == 0);
+        frames(&mut ws, |ws| ws.idle());
+    }
+    let before = seq(&ws);
+    assert!(before >= 40, "{before}");
+    p.ok(&["daemon", "stop"]);
+    frames(&mut ws, |ws| ws.lost);
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    // An agent's change to the window, told by a notification alone.
+    p.ok(&["xray", "on"]);
+    frames(&mut ws, |ws| ws.model.xray);
+    p.ok(&["xray", "off"]);
+    frames(&mut ws, |ws| !ws.model.xray);
+    // The window's own, by its answer.
+    ws.set_xray(true);
+    frames(&mut ws, |ws| ws.idle() && ws.model.xray);
+    assert!(ws.session.people.get(ws.me()).unwrap().xray);
+    // Another participant's, whichever of the old session's IDs it has.
+    p.ok(&["status", "looking"]);
+    frames(&mut ws, |ws| {
+        (ws.session.people.others(ws.me()))
+            .any(|p| p.status.as_ref().is_some_and(|s| s.0 == "looking"))
+    });
+    let after = seq(&ws);
+    assert!(0 < after && after < before, "{after} against {before}");
+}
+
 /// #2281: the new daemon lists the part at the revision the window has
 /// loaded, so nothing asked for its meshes again: blank for good. `end`
 /// ends the daemon with the window's requests unanswered.

@@ -155,6 +155,7 @@ impl Branches {
     /// Takes the answer to one of this sub-state's requests (design
     /// 541, "Typed handles"); what it does elsewhere goes in `fx`.
     pub(super) fn answer(&mut self, why: Asked, answer: Result<Answer>, fx: &mut Effects) {
+        self.rev += 1;
         // The merge's status is the tree's (#1503).
         if matches!(why, Asked::Merge | Asked::Resolve) {
             self.merge_rev += 1;

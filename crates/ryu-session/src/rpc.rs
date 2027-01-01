@@ -3,8 +3,10 @@
 //! product's error in `data`, and an answer's raw bytes right after its
 //! response line.
 
+use ryu_doc::address::redact;
 use ryu_doc::error::{Code, Error, Result};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 /// What a request answers: its JSON result and, for some requests, raw
 /// bytes sent right after the response line. A result with bytes says so
@@ -135,8 +137,8 @@ pub fn parse_request_line(line: &str) -> (Value, Result<(String, Option<Value>)>
 
 /// One JSON-RPC response line.
 pub fn rpc_response(id: Value, result: &Result<Value>) -> String {
-    match result {
-        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+    let line = match result {
+        Ok(r) => return result_line(&id, r),
         Err(e) => {
             ryu_doc::error::details::check(e);
             json!({
@@ -146,7 +148,28 @@ pub fn rpc_response(id: Value, result: &Result<Value>) -> String {
             })
         }
     }
-    .to_string()
+    .to_string();
+    said(line)
+}
+
+/// `line` as it is sent: no address in it with a credential (#2687).
+pub(crate) fn said(line: String) -> String {
+    if let Cow::Owned(l) = redact(&line) {
+        return l;
+    }
+    line
+}
+
+/// The JSON-RPC response line of a result.
+pub(crate) fn result_line(id: &Value, result: &Value) -> String {
+    said(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
+}
+
+/// In a debug build, panics where a raw error's details aren't declared.
+pub(crate) fn check_raw(raw: &Raw) {
+    if let Raw::Error { code, details, .. } = raw {
+        ryu_doc::error::details::check_raw(*code, details);
+    }
 }
 
 /// Writes one JSON-RPC response line for a raw answer, without its line
@@ -162,7 +185,7 @@ pub fn write_raw_response(
     match raw {
         Raw::Result(text) => {
             write!(w, r#"{{"id":{id},"jsonrpc":"2.0","result":"#)?;
-            w.write_all(text.as_bytes())?;
+            w.write_all(redact(text).as_bytes())?;
             w.write_all(b"}")
         }
         Raw::Error {
@@ -172,14 +195,14 @@ pub fn write_raw_response(
         } => {
             ryu_doc::error::details::check_raw(*code, details);
             let code = serde_json::to_string(code).map_err(std::io::Error::other)?;
-            let message = Value::from(message.as_str()).to_string();
+            let message = said(Value::from(message.as_str()).to_string());
             write!(
                 w,
                 r#"{{"error":{{"code":{RPC_ERROR},"data":{{"code":{code},"#
             )?;
             if details != "null" {
                 w.write_all(br#""details":"#)?;
-                w.write_all(details.as_bytes())?;
+                w.write_all(redact(details).as_bytes())?;
                 w.write_all(b",")?;
             }
             write!(

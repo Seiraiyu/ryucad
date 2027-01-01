@@ -497,6 +497,11 @@ impl Pose {
         z: [0.0, 0.0, 1.0],
     };
 
+    /// A pose as the daemon writes one.
+    pub fn from_json(v: &Value) -> Pose {
+        Pose::of(triple(&v["origin_m"]), triple(&v["z"]), triple(&v["x"]))
+    }
+
     /// The pose with its origin at `origin`, its z along `z` and its x
     /// along `x` made perpendicular to it, as the daemon builds poses.
     pub fn of(origin: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Pose {
@@ -513,6 +518,20 @@ impl Pose {
             z[0] * x[1] - z[1] * x[0],
         ];
         Pose { origin, x, y, z }
+    }
+
+    /// Whether both are one placement, as two of the daemon's answers give
+    /// it: one may write the axes as they are stored and another made unit,
+    /// so [`Pose::of`] rounds them differently (#2541).
+    pub fn is_at(&self, other: &Pose) -> bool {
+        const NEAR: f64 = 1e-9;
+        [
+            (self.origin, other.origin),
+            (self.x, other.x),
+            (self.z, other.z),
+        ]
+        .iter()
+        .all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() <= NEAR))
     }
 
     /// A direction in the part's frame, in the model's.
@@ -701,9 +720,7 @@ impl Part {
                             solve: i.get("solve").map(|s| {
                                 (text(&s["state"]), s["dof"].as_u64().unwrap_or_default())
                             }),
-                            pose: i.get("pose").map(|p| {
-                                Pose::of(triple(&p["origin_m"]), triple(&p["z"]), triple(&p["x"]))
-                            }),
+                            pose: i.get("pose").map(Pose::from_json),
                             project: i["rev"]["project"].as_str().map(str::to_owned),
                             dependency: i["rev"]["project"].as_str().map(str::to_owned),
                             outdated: None,
@@ -2333,7 +2350,8 @@ impl Model {
     /// The bodies `refs` cover, as [`Model::occurrence_bodies`] of each,
     /// every body once with the index of the last reference covering it.
     /// One pass over the solids of each assembly named, however many
-    /// references name it (#2428).
+    /// references name it (#2428); with few, a solid whose key starts as
+    /// none of them is passed over before its key is split (#2530).
     pub fn bodies_among(&self, refs: &[&str]) -> Vec<(BodyKey, usize)> {
         let mut named: BTreeMap<&str, HashMap<&str, usize>> = BTreeMap::new();
         for (i, r) in refs.iter().enumerate() {
@@ -2346,7 +2364,14 @@ impl Model {
             let Some(p) = self.parts.get(asm).filter(|p| p.assembly) else {
                 continue;
             };
+            let few: Vec<&str> = match paths.len() {
+                0..=8 => paths.keys().copied().collect(),
+                _ => Vec::new(),
+            };
             for s in &p.solids {
+                if !few.is_empty() && !few.iter().any(|path| s.id.starts_with(path)) {
+                    continue;
+                }
                 let Some((o, _)) = p.split_key(&s.id) else {
                     continue;
                 };
@@ -2434,6 +2459,16 @@ mod tests {
                     assert_eq!(got, want, "{a} {b} {c}");
                 }
             }
+        }
+        // Past the few whose starts are compared, the same.
+        let many: Vec<String> = (0..20).map(|k| format!("top/gone{k}")).collect();
+        let keys = |refs: &[&str]| -> BTreeSet<BodyKey> {
+            m.bodies_among(refs).into_iter().map(|(k, _)| k).collect()
+        };
+        for r in refs {
+            let mut all: Vec<&str> = many.iter().map(String::as_str).collect();
+            all.push(r);
+            assert_eq!(keys(&all), keys(&[r]), "{r}");
         }
         assert_eq!(m.bodies_among(&["top/s1"]).len(), 6);
         assert!(m.bodies_among(&[]).is_empty());

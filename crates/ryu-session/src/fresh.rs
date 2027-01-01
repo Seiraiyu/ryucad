@@ -116,11 +116,25 @@ impl Stamps {
         }
     }
 
+    /// The file at `rel` under `root` holds `bytes`, as [`Stamps::frozen`]
+    /// stamps one, without the others being stamped again.
+    fn lay(&mut self, root: &Path, rel: &str, bytes: Bytes) {
+        let path = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+        let stamp = Stamp {
+            modified: None,
+            len: bytes.len() as u64,
+            bytes: Arc::clone(&bytes),
+        };
+        self.stamps.insert(path, stamp);
+        Arc::make_mut(&mut self.files).insert(rel.to_owned(), bytes);
+    }
+
     /// Checks every file in `files` (each with its metadata, as
     /// [`read_dir`] gives them) against its stamp, reading only those whose
     /// size or time moved or whose time is too recent to trust. Returns
     /// what changed, relative to `root`, sorted: `created`, `modified` or
-    /// `deleted`.
+    /// `deleted`. One that fails (a file removed since it was listed)
+    /// changes no stamp, so the next finds what it found (#2366).
     pub fn scan(
         &mut self,
         root: &Path,
@@ -183,9 +197,11 @@ impl Stamps {
             .into_par_iter()
             .map(|(path, modified, len)| {
                 let bytes = fs::read(&path).map_err(|e| Error::io(&path, &e));
-                (path, modified, len, bytes)
+                bytes.map(|bytes| (path, modified, len, bytes))
             })
             .collect();
+        // Every one read, or no stamp changes.
+        let read = read.into_iter().collect::<Result<Vec<_>>>()?;
         if self.stamps.is_empty() && self.files.is_empty() {
             // The first scan: every file is new, and the maps are built
             // whole rather than a file at a time.
@@ -193,7 +209,7 @@ impl Stamps {
             let mut files = Vec::with_capacity(read.len());
             let mut stamps = Vec::with_capacity(read.len());
             for (path, modified, len, bytes) in read {
-                let bytes: Arc<[u8]> = bytes?.into();
+                let bytes: Arc<[u8]> = bytes.into();
                 let rel = relative(root, &path);
                 files.push((rel.clone(), Arc::clone(&bytes)));
                 created.push((rel, "created"));
@@ -213,7 +229,7 @@ impl Stamps {
             return Ok(created);
         }
         for (path, modified, len, bytes) in read {
-            let bytes: Arc<[u8]> = bytes?.into();
+            let bytes: Arc<[u8]> = bytes.into();
             let old = self.stamps.get(&path);
             let change = match old {
                 None => Some("created"),

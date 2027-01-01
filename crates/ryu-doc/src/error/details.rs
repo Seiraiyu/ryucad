@@ -456,6 +456,8 @@ details! {
         key("kernel", Str, "What ryukei said, as text."),
         key("feature", Str, "The feature being built."),
         key("panic", Str, "The panic's message."),
+        key("written", Arr, "The project's files already written or removed when a panic stopped a write partway."),
+        key("unwritten", Arr, "The files that write hadn't reached, where it said which it meant to write."),
         key("part", Str, "The part being built."),
         key("tag", Str, "The tag at fault."),
         key("created", Any, "What was created."),
@@ -1825,6 +1827,13 @@ details! {
         key("given", Str, "The reference as given."),
         key("candidates", Arr, "Each object it names, in the form the command reads."),
         key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
+    ],
+    DependencyUrlCredential => [
+        key("param", Str, "The parameter that holds the address, when it is being added: `url`."),
+        key("project", Str, "The dependency's project ID."),
+        key("alias", Str, "The library's alias."),
+        key("path", Str, "The file that holds the address."),
+        key("pointer", Str, "The address's JSON pointer in the project's file."),
     ],
     Busy => [
         key("pid", Num, "The process writing to the project."),

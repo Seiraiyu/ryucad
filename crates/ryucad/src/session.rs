@@ -22,6 +22,7 @@
 use crate::activity::Files;
 use crate::assembly::{Model, Pins, Rebuild, Store};
 use crate::doc::assembly::Rev;
+use crate::doc::files::{Feature, PartFile};
 use crate::doc::id::Id;
 use crate::doc::project::{Part, Project};
 use crate::error::{Error, Result};
@@ -105,6 +106,9 @@ pub struct Session {
     /// The project's cycles of assemblies, by the epoch and the pins they
     /// were found from.
     cycles: Option<(u64, String, Arc<crate::assembly::Cycles>)>,
+    /// The assembly a batch adds instances and mates to, as its last add
+    /// left it (#1931).
+    growing: Option<crate::growing::Growing>,
     /// Other worktrees' project files as last read, by their project
     /// folders: what a compare, diff or merge preview with a worktree
     /// reads, checked as this session's own files are.
@@ -123,7 +127,7 @@ pub struct Session {
     /// rebuilds, by what it was counted from (the epoch, the names learnt,
     /// the models and verdicts kept, the files kept open): counted again
     /// only when one of them moves.
-    fixed_key: Option<[u64; 7]>,
+    fixed_key: Option<[u64; 8]>,
     /// Where this session's writes go (see [`Sink`]).
     sink: Sink,
 }
@@ -242,6 +246,7 @@ impl Session {
             epoch: 0,
             labels: None,
             cycles: None,
+            growing: None,
             worktrees: BTreeMap::new(),
             fixed_key: None,
             job: Job::default(),
@@ -277,6 +282,23 @@ impl Session {
     pub fn with_budget(mut self, max: u64) -> Session {
         self.store.budget.max = max;
         self
+    }
+
+    /// A budget of `max` bytes for a session that has none (no daemon's),
+    /// until [`Session::hold_everything`]; whether it was given one. Passing
+    /// it says nothing: nobody set it.
+    pub(crate) fn hold_within(&mut self, max: u64) -> bool {
+        if self.store.budget.on() {
+            return false;
+        }
+        self.store.budget.max = max;
+        self.store.budget.too_small = true;
+        true
+    }
+
+    /// Takes [`Session::hold_within`]'s budget away.
+    pub(crate) fn hold_everything(&mut self) {
+        self.store.budget = Default::default();
     }
 
     /// Lets go of what the budget doesn't cover, once a request has
@@ -316,6 +338,7 @@ impl Session {
             self.caches.verdicts(),
             crate::import::opened_bytes(),
             self.store.results.len() as u64,
+            self.caches.file_styles().looks(),
         ];
         if self.fixed_key == Some(key) {
             return;
@@ -339,6 +362,7 @@ impl Session {
             occurrences: self.store.assembly_occurrences(&self.project),
             opened_bytes: key[5],
             verdicts: key[4],
+            file_looks: key[7],
         };
         self.fixed_key = Some(key);
     }
@@ -425,6 +449,7 @@ impl Session {
             epoch: 0,
             labels: None,
             cycles: None,
+            growing: None,
             worktrees: BTreeMap::new(),
             fixed_key: None,
             job: from.job.clone(),
@@ -838,6 +863,119 @@ impl Session {
         }
     }
 
+    /// What it keeps of assembly `part` while a batch adds to it and
+    /// nothing else (#1931): `None` once anything else was written.
+    pub(crate) fn growing(&mut self, part: &Id) -> Option<&mut crate::growing::Growing> {
+        let epoch = self.epoch;
+        self.growing
+            .as_mut()
+            .filter(|g| g.epoch == epoch && g.part == *part)
+    }
+
+    /// Notes that the last write added a feature to assembly `part`, if
+    /// this session defers its solves: the next add may be cheaper.
+    pub(crate) fn grew(&mut self, part: &Id) {
+        #[cfg(test)]
+        if crate::growing::testing::OFF.get() {
+            return;
+        }
+        if self.defers_solves() {
+            self.growing = Some(crate::growing::Growing::new(part.clone(), self.epoch));
+        }
+    }
+
+    /// Writes instance or mate `f` as feature `id`, listed last, of the
+    /// assembly this session is growing, and takes both files in without
+    /// reading the assembly again (#1931): just what `save::save` leaves.
+    /// `false`, with nothing written, when it isn't growing `part` or `f`
+    /// changes more of it than its own entry (`Project::grow`).
+    pub(crate) fn grow(&mut self, part: &Id, id: &Id, f: &Feature) -> Result<bool> {
+        if self.growing(part).is_none() || !self.defers_solves() {
+            return Ok(false);
+        }
+        let Some(mut g) = self.growing.take() else {
+            return Ok(false);
+        };
+        let mut pieces = match g.pieces.take() {
+            Some(p) => p,
+            None => match self.project.pieces(&self.files(), part) {
+                Some(p) => p,
+                None => return Ok(false),
+            },
+        };
+        let p = self.project.part(part)?;
+        let Ok(file) = &p.file else {
+            return Ok(false);
+        };
+        // The item numbers `save::save` would leave: the same, but for a
+        // part the assembly places for the first time.
+        let mut items = file.items.clone();
+        let mut same = true;
+        if let Feature::Instance(i) = f {
+            let key = crate::doc::files::item_key(&i.part, &i.rev);
+            if !items.contains_key(&key) {
+                let before = ryupdm::items::placed(p);
+                let mut after = before.clone();
+                if !after.contains(&key) {
+                    after.push(key);
+                }
+                items = ryupdm::items::assigned(&items, &before, &after, true);
+                same = false;
+            }
+        }
+        let kept = g.list.take().filter(|_| same);
+        let list = match kept.and_then(|l| crate::growing::listed_after(&l, id)) {
+            Some(l) => l,
+            None => {
+                let mut list = PartFile {
+                    kind: file.kind,
+                    features: file.features.clone(),
+                    items: items.clone(),
+                };
+                list.features.push(id.clone());
+                crate::doc::canonical::to_string(&list.to_json())
+            }
+        };
+        let list_bytes = list.clone().into_bytes();
+        let bytes = crate::doc::canonical::to_string(&f.to_json()).into_bytes();
+        let one = (id, &bytes[..]);
+        if !(self.project).grow(part, &mut pieces, one, &list_bytes, items) {
+            return Ok(false);
+        }
+        let root = self.root().to_path_buf();
+        for (path, bytes) in [
+            (crate::doc::project::feature_path(&root, part, id), bytes),
+            (crate::doc::project::part_path(&root, part), list_bytes),
+        ] {
+            let rel = self.rel(&path);
+            let bytes = Bytes::from(bytes);
+            self.fresh.lay(&rel, Arc::clone(&bytes));
+            if let Sink::Capture { writes, .. } = &mut self.sink {
+                writes.insert(rel, Some(bytes));
+            }
+        }
+        self.after_change();
+        // The files read whole again say the same.
+        debug_assert!(
+            (self.project.pieces(&self.files(), part)).is_some_and(|p| p == pieces)
+                && self.project.parts[part]
+                    .file
+                    .as_ref()
+                    .is_ok_and(|f| { crate::doc::canonical::to_string(&f.to_json()) == list }),
+            "{part} grown by {id} isn't what its files hold"
+        );
+        g.epoch = self.epoch;
+        g.pieces = Some(pieces);
+        g.list = Some(list);
+        if let Feature::Instance(i) = f {
+            g.placeable.insert((i.part.clone(), i.rev.clone()));
+        }
+        self.growing = Some(g);
+        #[cfg(test)]
+        crate::growing::testing::GREW.set(crate::growing::testing::GREW.get() + 1);
+        Ok(true)
+    }
+
     /// The features noted to be judged for having no effect, taken.
     pub(crate) fn take_no_effect(&mut self) -> Vec<crate::mate::Judge> {
         match &mut self.sink {
@@ -910,8 +1048,8 @@ impl Session {
                 root: &self.project.root.clone(),
                 stamps: self.fresh.stamps(),
             };
-            self.project.reload_from(&held, &paths)?;
-            self.after_change();
+            let loaded = self.project.reload_from(&held, &paths);
+            self.loaded(loaded, &changes)?;
         }
         Ok(changes)
     }
@@ -932,10 +1070,20 @@ impl Session {
                 root: &root,
                 stamps: self.fresh.stamps(),
             };
-            self.project.reload_from(&held, &paths)?;
-            self.after_change();
+            let loaded = self.project.reload_from(&held, &paths);
+            self.loaded(loaded, &changes)?;
         }
         Ok(changes)
+    }
+
+    /// After `changes` were `loaded`; ones that couldn't be are the next
+    /// check's again, or the project would stay as it was before them.
+    fn loaded(&mut self, loaded: Result<()>, changes: &[(String, &'static str)]) -> Result<()> {
+        if loaded.is_err() {
+            self.fresh.owe(changes.to_vec());
+        }
+        self.after_change();
+        loaded
     }
 
     /// What a change to the files lets go: the results their writes made
@@ -959,6 +1107,8 @@ impl Session {
             .summaries
             .retain(|id, (key, ..)| current(id, key));
         self.store.budget.retain(|id| live.contains_key(id));
+        let styles = self.caches.file_styles_mut();
+        styles.retain(|id| live.contains_key(id));
         self.caches.changed(Moved::Files);
     }
 
@@ -2046,9 +2196,12 @@ impl ryu_session::fresh::Tracked for crate::Cad {
     }
 }
 
-/// The project's folders as they are on disk, and its files' bytes as
-/// the scan just read them: a part that changed is loaded again without
-/// opening every file it has (issue #25: thousands of opens per write).
+/// The project's files as the scan just read them: a part that changed is
+/// loaded again without opening every file it has (issue #25: thousands of
+/// opens per write). The disk adds only what no scan reads: files the
+/// project doesn't track, and empty folders. A tracked file that came or
+/// went since the scan is the next one's to report, and until then the
+/// project and the stamps agree (#2366).
 struct Held<'a> {
     root: &'a Path,
     stamps: &'a Stamps,
@@ -2056,11 +2209,26 @@ struct Held<'a> {
 
 impl crate::doc::source::Source for Held<'_> {
     fn list(&self, dir: &str) -> Result<Vec<(String, crate::doc::source::Kind)>> {
-        crate::doc::source::Folder(self.root).list(dir)
+        use crate::doc::source::{Folder, Kind, join};
+        let mut out: BTreeMap<String, Kind> = BTreeMap::new();
+        for (name, kind) in Folder(self.root).list(dir)? {
+            let rel = join(dir, &name);
+            let theirs = match kind {
+                Kind::File => !tracks(&rel),
+                Kind::Dir => !self.new_since(&rel)?,
+                Kind::Other => true,
+            };
+            if theirs {
+                out.insert(name, kind);
+            }
+        }
+        out.extend(list_files(&self.stamps.snapshot(), dir));
+        Ok(out.into_iter().collect())
     }
 
     fn is_dir(&self, dir: &str) -> Result<bool> {
-        crate::doc::source::Folder(self.root).is_dir(dir)
+        Ok(self.holds(dir)
+            || (crate::doc::source::Folder(self.root).is_dir(dir)? && !self.new_since(dir)?))
     }
 
     fn read(&self, rel: &str) -> Result<Option<Vec<u8>>> {
@@ -2070,51 +2238,75 @@ impl crate::doc::source::Source for Held<'_> {
             .fold(self.root.to_path_buf(), |p, s| p.join(s));
         match self.stamps.bytes(&path) {
             Some(b) => Ok(Some(b.to_vec())),
+            None if tracks(rel) => Ok(None),
             None => crate::doc::source::Folder(self.root).read(rel),
         }
     }
+}
+
+impl Held<'_> {
+    /// Whether the scan read a file in the folder `dir` or below it.
+    fn holds(&self, dir: &str) -> bool {
+        let under = format!("{dir}/");
+        let files = self.stamps.snapshot();
+        let first = files.range(under.clone()..).next();
+        first.is_some_and(|(p, _)| p.starts_with(&under))
+    }
+
+    /// Whether the folder `dir` came since the scan: the disk has tracked
+    /// files in it, and the scan none.
+    fn new_since(&self, dir: &str) -> Result<bool> {
+        use crate::doc::source::{Folder, Kind, Source, join};
+        if self.holds(dir) {
+            return Ok(false);
+        }
+        let on_disk = Folder(self.root).list(dir)?;
+        Ok(on_disk
+            .iter()
+            .any(|(name, kind)| matches!(kind, Kind::File) && tracks(&join(dir, name))))
+    }
+}
+
+/// The entries of the folder `dir` among `files`, sorted by name.
+fn list_files(files: &Files, dir: &str) -> Vec<(String, crate::doc::source::Kind)> {
+    use crate::doc::source::Kind;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    let prefix: String = dir
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}/"))
+        .collect();
+    // Each entry's first file, then on past everything under it: no
+    // character falls between `/` and `0`, so `<name>0` comes after
+    // every `<name>/…` and before any other name. Listing `parts`
+    // walked every file of every part (107,500 at design 192's
+    // benchmark, issue #235).
+    let mut from: std::ops::Bound<String> = Included(prefix.clone());
+    let mut out: Vec<(String, Kind)> = Vec::new();
+    while let Some((path, _)) = files.range::<String, _>((from.clone(), Unbounded)).next() {
+        let Some(rest) = path.strip_prefix(&prefix) else {
+            break;
+        };
+        match rest.split_once('/') {
+            Some((name, _)) => {
+                out.push((name.to_owned(), Kind::Dir));
+                from = Included(format!("{prefix}{name}0"));
+            }
+            None => {
+                out.push((rest.to_owned(), Kind::File));
+                from = Excluded(path.clone());
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// The files as last read, without copying them: what the session reads
 /// on its own while polling (release states, for `pdm.changed`).
 impl crate::doc::source::Source for Session {
     fn list(&self, dir: &str) -> Result<Vec<(String, crate::doc::source::Kind)>> {
-        use crate::doc::source::Kind;
-        use std::ops::Bound::{Excluded, Included, Unbounded};
-        let prefix: String = dir
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("{s}/"))
-            .collect();
-        // Each entry's first file, then on past everything under it: no
-        // character falls between `/` and `0`, so `<name>0` comes after
-        // every `<name>/…` and before any other name. Listing `parts`
-        // walked every file of every part (107,500 at design 192's
-        // benchmark, issue #235).
-        let files = self.fresh.stamps().snapshot();
-        let mut from: std::ops::Bound<String> = Included(prefix.clone());
-        let mut out: Vec<(String, Kind)> = Vec::new();
-        loop {
-            let next = files.range::<String, _>((from.clone(), Unbounded)).next();
-            let Some((path, _)) = next else {
-                break;
-            };
-            let Some(rest) = path.strip_prefix(&prefix) else {
-                break;
-            };
-            match rest.split_once('/') {
-                Some((name, _)) => {
-                    out.push((name.to_owned(), Kind::Dir));
-                    from = Included(format!("{prefix}{name}0"));
-                }
-                None => {
-                    out.push((rest.to_owned(), Kind::File));
-                    from = Excluded(path.clone());
-                }
-            }
-        }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
+        Ok(list_files(&self.fresh.stamps().snapshot(), dir))
     }
 
     fn read(&self, rel: &str) -> Result<Option<Vec<u8>>> {
@@ -2322,7 +2514,59 @@ mod tests {
         assert!(s.rescan().unwrap().is_empty());
     }
 
-    use crate::doc::files::{Feature, Manifest, PartFile, Placement, Primitive, PrimitiveType};
+    /// #2366: a file that comes or goes between the check and the load is
+    /// the next check's to report, so the load reads what the check read.
+    #[test]
+    fn a_load_reads_the_files_the_check_read() {
+        use crate::doc::source::Source;
+        let dir = project();
+        let root = dir.path();
+        std::fs::create_dir(root.join("parts/empty")).unwrap();
+        std::fs::write(root.join("parts/stray.txt"), "stray").unwrap();
+        let fresh = Fresh::open::<crate::Cad>(root).unwrap();
+        let stamps = fresh.stamps();
+        let held = Held { root, stamps };
+        let load = || Project::load_par(root, &held).unwrap();
+        let (features, parts) = ("parts/p/features", held.list("parts").unwrap());
+        let (before, listed) = (load(), held.list(features).unwrap());
+        assert!(!listed.is_empty());
+        // As the disk has them, while nothing moves.
+        let disk = crate::doc::source::Folder(root);
+        assert_eq!(parts, disk.list("parts").unwrap());
+        assert_eq!(listed, disk.list(features).unwrap());
+
+        // Away: a feature's file, then the whole part; and another part come.
+        std::fs::remove_file(root.join(features).join(&listed[0].0)).unwrap();
+        assert_eq!(held.list(features).unwrap(), listed);
+        let revision = |p: &Project| p.parts[&id("p")].revision.clone();
+        assert_eq!(revision(&load()), revision(&before));
+        std::fs::rename(root.join("parts/p"), root.join("parts/q")).unwrap();
+        assert_eq!(held.list("parts").unwrap(), parts);
+        assert!(held.is_dir("parts/p").unwrap() && !held.is_dir("parts/q").unwrap());
+        assert_eq!(held.read("parts/q/part.json").unwrap(), None);
+        assert_eq!(revision(&load()), revision(&before));
+        assert_eq!(load().parts.len(), before.parts.len());
+    }
+
+    /// A change the project couldn't be loaded from is loaded once it can
+    /// be, and refused until then.
+    #[test]
+    fn a_load_that_fails_is_tried_again() {
+        let dir = project();
+        let mut s = Session::open(dir.path()).unwrap();
+        let (manifest, away) = (dir.path().join(MANIFEST), dir.path().join("away"));
+        std::fs::rename(&manifest, &away).unwrap();
+        for _ in 0..2 {
+            let e = s.refresh_changes().unwrap_err();
+            assert_eq!(e.code, Code::ProjectNotFound);
+        }
+        std::fs::rename(&away, &manifest).unwrap();
+        s.refresh_changes().unwrap();
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.project().parts.contains_key(&id("p")));
+    }
+
+    use crate::doc::files::{Manifest, Placement, Primitive, PrimitiveType};
     use crate::doc::project::{MANIFEST, feature_path, part_path, write_json};
     use crate::error::Code;
     use crate::rebuild::rebuild_part;

@@ -6,6 +6,10 @@ edition.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# What the windows' tests share (`testing`): only tests turn it on.
+testing = ["dep:egui_kittest", "dep:image"]
+
 [dependencies]
 # eframe 0.37's egui and egui_tiles, so ryucad-app's and ryueda-app's
 # types are these crates' own. No eframe here: a product's app picks the
@@ -19,3 +23,10 @@ ryu-doc = { path = "../ryu-doc" }
 ryu-math = { path = "../ryu-math" }
 ryu-session = { path = "../ryu-session" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# Only for `testing`.
+egui_kittest = { version = "0.37", default-features = false, features = ["wgpu"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+# Quit's answer to AppKit (`quit`); eframe already brings it in.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"

@@ -7,8 +7,8 @@
 //! stale; each cache bounds itself when it is filled (meshes by the mesh
 //! budget, least recently used first; projections and sections at their
 //! `MAX`; flats and sweeps by count). **By state** (the merge status, the
-//! release branch, release states and results, ryupdm's structure,
-//! worktree counts, merge previews): keyed by what they were read from,
+//! release branch, history walks, release states and results, ryupdm's
+//! structure, worktree counts, merge previews): keyed by what they were read from,
 //! and given only while that key is what the caller reads now, here, in
 //! the getters. [`Caches::changed`] is where a move lets entries go.
 
@@ -77,9 +77,14 @@ pub struct Caches {
     worktree_changes: BTreeMap<String, usize>,
     /// How far apart commits are, for `branch.list` and `worktree.list`.
     apart: crate::branch::Apart,
+    /// The commits that touch the project or a part, for `history.log`.
+    walks: crate::git::Walks,
     /// The last merge previews, by the key of what each was made from,
     /// most recently made first.
     previews: Vec<(String, serde_json::Value)>,
+    /// The colours parts' imported files give them, by part, each checked
+    /// against what it was made from when read.
+    file_styles: crate::file_styles::Kept,
     /// Warnings the revision a request named gives its answer (a stale
     /// `annotation:<id>`), taken by `server::answer_live`.
     rev_warnings: Vec<Value>,
@@ -109,7 +114,9 @@ impl Caches {
             structure: self.structure.clone(),
             worktree_changes: BTreeMap::new(),
             apart: Default::default(),
+            walks: Default::default(),
             previews: Vec::new(),
+            file_styles: Default::default(),
             rev_warnings: Vec::new(),
         }
     }
@@ -157,6 +164,10 @@ impl Caches {
         &mut self.apart
     }
 
+    pub(crate) fn walks_mut(&mut self) -> &mut crate::git::Walks {
+        &mut self.walks
+    }
+
     pub fn meshes(&self) -> &crate::mesh::Cache {
         &self.meshes
     }
@@ -183,6 +194,14 @@ impl Caches {
 
     pub fn sections_mut(&mut self) -> &mut crate::drawing::section::Cache {
         &mut self.sections
+    }
+
+    pub(crate) fn file_styles(&self) -> &crate::file_styles::Kept {
+        &self.file_styles
+    }
+
+    pub(crate) fn file_styles_mut(&mut self) -> &mut crate::file_styles::Kept {
+        &mut self.file_styles
     }
 
     pub fn mass(&self) -> &crate::mass::Cache {

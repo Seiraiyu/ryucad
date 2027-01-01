@@ -12,7 +12,7 @@ use crate::endpoint::Endpoint;
 use crate::job::{Ask, Job};
 use crate::live::{Kind, Live};
 use crate::notify::{self, Subscriber, Topics};
-use crate::rpc::{Answer, Raw, parse_request_line, rpc_response, write_raw_response};
+use crate::rpc::{Answer, Raw, parse_request_line, result_line, rpc_response, write_raw_response};
 use interprocess::local_socket::{ListenerOptions, Stream, prelude::*};
 use ryu_doc::error::{Code, Error, Result};
 use serde_json::{Value, json};
@@ -549,7 +549,7 @@ fn serve<P: Serve>(
         });
         let mut shutdown = false;
         let mut subscribed = None;
-        let result = match req.map(|(m, ask, r)| (P::control(&r), m, ask, r)) {
+        let answer = || match req.map(|(m, ask, r)| (P::control(&r), m, ask, r)) {
             Ok((Control::Status { timings }, ..)) => Ok(Answer::json(status(state, timings))),
             Ok((Control::Shutdown, ..)) => {
                 shutdown = true;
@@ -648,14 +648,28 @@ fn serve<P: Serve>(
             }
             Err(e) => Err(e),
         };
-        let sent = match result {
-            Ok(Answer {
-                raw: Some(raw),
-                binary,
-                ..
-            }) => conn.send_raw(&id, &raw, binary.as_deref()),
-            Ok(a) => conn.send_with(&rpc_response(id, &Ok(a.result)), a.binary.as_deref()),
-            Err(e) => conn.send_with(&rpc_response(id, &Err(e)), None),
+        // A panic is answered like any other failure (#1958): the thread
+        // that died of one left its client waiting for ever, the thread
+        // reading the connection keeping it open.
+        let result = caught(answer).unwrap_or_else(|e| {
+            let key = lock(&watch).running.take();
+            if let Some(k) = key {
+                lock(&state.running).remove(&k);
+            }
+            // As a product's own guard does: whatever the panic left half
+            // done, the next request opens the session anew.
+            state.core.lock().session = None;
+            Err(e)
+        });
+        let (line, answer) = caught(|| line_of(&id, &result)).map_or_else(
+            |e| (Some(rpc_response(id.clone(), &Err(e))), None),
+            |line| (line, result.ok()),
+        );
+        let binary = answer.as_ref().and_then(|a| a.binary.as_deref());
+        let sent = match (&line, answer.as_ref().and_then(|a| a.raw.as_ref())) {
+            (Some(line), _) => conn.send_with(line, binary),
+            (None, Some(raw)) => conn.send_raw(&id, raw, binary),
+            (None, None) => unreachable!("an answer is a line or raw text"),
         };
         if sent.is_err() {
             if let Some(s) = subscribed {
@@ -705,6 +719,26 @@ fn serve<P: Serve>(
             let _busy = state.core.lock();
             stop(state, "asked to shut down, nothing left running");
         }
+    }
+}
+
+/// What `f` gives, or the `internal` error its panic is.
+fn caught<T>(f: impl FnOnce() -> T) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|panic| crate::stopped::internal(&*panic))
+}
+
+/// The response line of `result`, or `None` for a raw answer, which is
+/// written piece by piece once it is checked here. In a debug build an
+/// error whose details aren't declared panics here.
+fn line_of(id: &Value, result: &Result<Answer>) -> Option<String> {
+    match result {
+        Ok(Answer { raw: Some(raw), .. }) => {
+            crate::rpc::check_raw(raw);
+            None
+        }
+        Ok(a) => Some(result_line(id, &a.result)),
+        Err(e) => Some(rpc_response(id.clone(), &Err(e.clone()))),
     }
 }
 
@@ -1134,6 +1168,57 @@ mod tests {
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["id"], "x");
         assert!(v["result"]["pid"].is_number(), "{v}");
+    }
+
+    /// `method`'s answer on an agent's connection, and then
+    /// `daemon.status`'s on the same one. A daemon that never answers
+    /// fails here, after a minute, rather than hanging the test.
+    fn answered(endpoint: &Endpoint<Test>, method: &'static str) -> (Result<Value>, Result<Value>) {
+        let mut c = agent(endpoint);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut ask = |method| {
+                let params = json!({});
+                c.call(&Basic { method, params }).unwrap()
+            };
+            let first = ask(method);
+            let _ = tx.send((first, ask("daemon.status")));
+        });
+        rx.recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("`{method}` was never answered: {e}"))
+    }
+
+    /// #1958: a panic outside a product's own guard ended the connection's
+    /// thread and left its client waiting for ever.
+    #[test]
+    fn a_panic_while_a_request_is_answered_is_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = serving(dir.path());
+        let (e, next) = answered(&endpoint, "panic");
+        let e = e.unwrap_err();
+        assert_eq!(e.code, Code::Internal);
+        assert_eq!(e.details["panic"], "lost the thread");
+        assert!(next.unwrap()["pid"].is_number());
+        // The lock is free, for another connection too.
+        assert!(answered(&endpoint, "any").0.is_ok());
+    }
+
+    /// The same for a panic as the answer is written: a detail its code
+    /// doesn't declare, which only a debug build checks.
+    #[test]
+    fn a_panic_while_an_answer_is_written_is_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = serving(dir.path());
+        for method in ["undeclared", "undeclared_raw"] {
+            let (e, next) = answered(&endpoint, method);
+            let e = e.unwrap_err();
+            assert_eq!(e.code, Code::Internal, "{method}");
+            match cfg!(debug_assertions) {
+                true => assert!(e.message.contains("no_such_detail"), "{}", e.message),
+                false => assert_eq!(e.message, "refused"),
+            }
+            assert!(next.unwrap()["pid"].is_number());
+        }
     }
 
     /// Starts `method` on its own connection with progress and `token`,

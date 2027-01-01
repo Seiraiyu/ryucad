@@ -4819,7 +4819,10 @@ name = "ryu-app"
 version = "0.0.0"
 dependencies = [
  "egui",
+ "egui_kittest",
  "egui_tiles",
+ "image",
+ "objc2 0.6.5",
  "ryu-doc",
  "ryu-math",
  "ryu-session",
@@ -5077,6 +5080,7 @@ dependencies = [
  "rfd",
  "ryu-app",
  "ryu-math",
+ "ryu-session",
  "ryucad",
  "ryucad-app",
  "ryupdm",
@@ -5380,6 +5384,8 @@ dependencies = [
  "egui_kittest",
  "egui_tiles",
  "image",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "pollster 0.4.0",
  "rfd",
  "ryu-app",

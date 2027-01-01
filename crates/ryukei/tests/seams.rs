@@ -2,11 +2,12 @@
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::check;
-use ryukei::geom::{Rigid, Vector3};
-use ryukei::heal::{HealOptions, heal, seamed};
+use ryukei::geom::{Frame, Point3, Rigid, Surface, Vector3};
+use ryukei::heal::{HealOptions, Loop, heal, seamed};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei_testkit::right::{assert_right, volume};
 
 /// Issue #298: NIST STC 07 (AP242 edition 3) heals and checks, but
 /// heal::seamed couldn't cut its countersink cone (half-angle about 59
@@ -58,6 +59,11 @@ fn comes_back(what: &str, b: &Body) {
         heal(OpKey(90), &s, &HealOptions::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
     assert_eq!(check(&h), [], "{what}");
     assert_eq!(h.counts(), b.counts(), "{what}");
+    let (got, right) = (volume(&h), volume(b));
+    assert!(
+        (got - right).abs() <= 1e-6 * right,
+        "{what}: {got:e}, not {right:e}"
+    );
     for v in h.vertices() {
         let t = h.vertex(v).unwrap().tolerance.get();
         assert!(t < 1.5e-8, "{what}: a vertex's tolerance is {t:e}");
@@ -94,6 +100,7 @@ fn planed_cone(r: f64, flats: &[f64], lean: f64) -> Body {
         .collect();
     let (b, _) = boolean(OpKey(82), BooleanOp::Subtract, &cone, &tools).unwrap();
     assert_eq!(check(&b), []);
+    assert_right("planed", BooleanOp::Subtract, &cone, &tools, &b);
     b
 }
 
@@ -133,6 +140,7 @@ fn a_cone_notched_by_a_cone_at_its_apex_comes_back() {
     let d: Vec<u8> = (0..96).map(|_| (g.next_u64() >> 56) as u8).collect();
     let case = ryukei_testkit::boolean_bytes::boolean_case(&d).unwrap();
     let (b, _) = boolean(OpKey(9), case.op, &case.target, &case.tools()).unwrap();
+    assert_right("seed 300", case.op, &case.target, &case.tools(), &b);
     comes_back("seed 300", &b);
 }
 
@@ -149,4 +157,180 @@ fn a_block_with_a_steep_cone_on_its_top_comes_back() {
     comes_back("seed 178's union", &case.body);
     let (b, _) = ryukei::blend::blend(OpKey(9), &case.body, &case.blends).unwrap();
     comes_back("seed 178", &b);
+}
+
+/// #2706: a hole leaving a cone at half a degree, and one at 1.2 degrees.
+/// Nearly half a turn round such a hole is at the tips of the long thin
+/// oval it ends in, between two of the seam's samples, which read as a
+/// step past the far side: no line crossed the oval and the hole's wall
+/// was refused. Which turns of the bore about its own axis that hit was
+/// chance: 9 and 12 of 24.
+#[test]
+fn a_long_shallow_holes_wall_is_cut_open_at_every_turn() {
+    for ([base, tall], r, up, z) in [
+        (
+            [0.026329738756867394, 0.04645184839334678],
+            0.00011516943527531999,
+            0.39048500270350706,
+            [
+                -0.49901246595562804,
+                -0.0317160581592322,
+                0.8660142322593338,
+            ],
+        ),
+        (
+            [0.03033059719708982, 0.07737317868458407],
+            0.0009709806915510693,
+            0.7835200456525782,
+            [
+                -0.38504261423346403,
+                0.023009096097047297,
+                0.922611926392162,
+            ],
+        ),
+    ] {
+        let cone = primitive::cone(OpKey(1), base, tall, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let len = 6.0 * (base + tall);
+        let middle = Rigid::translation(Vector3::new(0.0, 0.0, -len / 2.0));
+        let rod = primitive::cylinder(OpKey(5), r, len, &middle).unwrap().0;
+        let at = Point3::new(base * (1.0 - up), 0.0, up * tall);
+        let z = Vector3::new(z[0], z[1], z[2]);
+        let x = z.cross(Vector3::new(0.0, 0.0, 1.0));
+        let x = x / x.length();
+        let (mut made, mut refused) = (0, Vec::new());
+        for k in 0..24 {
+            let (s, c) = ryukei::math::sin_cos(f64::from(k) * core::f64::consts::TAU / 24.0 + 0.01);
+            let place = Rigid::from_frame(&Frame::new(at, z, x * c + z.cross(x) * s).unwrap());
+            let tool = Tool {
+                key: ToolKey(1),
+                body: &rod,
+                place,
+            };
+            // Some turns' cuts are refused (#2583).
+            let Ok((cut, _)) = boolean(OpKey(9), BooleanOp::Subtract, &cone, &[tool]) else {
+                continue;
+            };
+            made += 1;
+            assert_eq!(check(&cut), []);
+            if let Err(e) = seamed(&cut, 1e-7) {
+                refused.push((k, e));
+            }
+        }
+        assert!(made > 0 && refused.is_empty(), "{made} made, {refused:?}");
+    }
+}
+
+/// #2706 as well: a hole through a cone's rim, whose edge passes 0.06 to
+/// 0.4 mm from the cone's tip. There it turns nearly half way round the
+/// tip between two samples, so whether the wall goes round the cone was
+/// misread both ways: a seam where none belongs, or none where one does.
+/// With its rim cut open the wall needs one just where it holds the tip.
+#[test]
+fn a_cone_with_its_rim_cut_has_a_seam_just_where_it_holds_its_tip() {
+    let mut seen = [0, 0];
+    for (base, tall, r, o, z, x) in [
+        (
+            0.017366710090985362,
+            0.012113918848472677,
+            0.0009836025910664541,
+            [
+                -0.0004682343399935374,
+                0.006204356660216588,
+                0.007773845016465468,
+            ],
+            [0.02587331646156575, 0.7886024714505394, -0.6143587824043706],
+            [0.35181006882897153, -0.58243211367337, -0.7328045499534819],
+        ),
+        (
+            0.009350325105207929,
+            0.008221705713782383,
+            0.0009881080559239839,
+            [
+                0.004327806325925165,
+                0.0036249337721381454,
+                0.0032577647766194573,
+            ],
+            [0.5621763962131741, 0.3893929072696582, -0.729610076211158],
+            [0.8226961834800779, -0.1732449903234865, 0.5414398978789143],
+        ),
+        (
+            0.06222009034061982,
+            0.0632563260681096,
+            0.00489453684241768,
+            [
+                -0.04524663606411351,
+                -0.02703367295516393,
+                0.009671045443118179,
+            ],
+            [0.6029998302393365, 0.42063072451410466, 0.6778355245382695],
+            [
+                0.7437264926259998,
+                0.010923540466521109,
+                -0.6683947788769039,
+            ],
+        ),
+        (
+            0.010627994986062386,
+            0.01627829303367826,
+            0.0025331829337842007,
+            [
+                -0.0006304523527689387,
+                -0.0033561371475558373,
+                0.011047978836207699,
+            ],
+            [
+                -0.47256841562700963,
+                -0.3385960490032674,
+                -0.8136533710070616,
+            ],
+            [-0.1355892623757641, 0.9401899825587031, -0.3125033577814197],
+        ),
+    ] {
+        let cone = primitive::cone(OpKey(1), base, tall, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let len = 14.0 * base;
+        let middle = Rigid::translation(Vector3::new(0.0, 0.0, -len / 2.0));
+        let rod = primitive::cylinder(OpKey(5), r, len, &middle).unwrap().0;
+        let [z, x] = [z, x].map(|[a, b, c]| Vector3::new(a, b, c));
+        let o = Point3::new(o[0], o[1], o[2]);
+        let place = Rigid::from_frame(&Frame::new(o, z, x).unwrap());
+        let tip = Point3::new(0.0, 0.0, tall) - o;
+        let drilled = (tip - z * tip.dot(z)).length() < r;
+        for (op, holds) in [
+            (BooleanOp::Subtract, !drilled),
+            (BooleanOp::Intersect, drilled),
+        ] {
+            let tool = Tool {
+                key: ToolKey(1),
+                body: &rod,
+                place,
+            };
+            let (cut, _) = boolean(OpKey(9), op, &cone, &[tool]).unwrap();
+            let shape = seamed(&cut, 1e-7).unwrap();
+            let seams = shape
+                .faces
+                .iter()
+                .filter(|f| matches!(shape.surfaces[f.surface], Surface::Cone(_)))
+                .map(|f| {
+                    let mut edges: Vec<usize> = f
+                        .loops
+                        .iter()
+                        .flat_map(|l| match l {
+                            Loop::Edges(uses) => uses.iter().map(|u| u.edge).collect(),
+                            Loop::Vertex(_) => vec![],
+                        })
+                        .collect();
+                    edges.sort_unstable();
+                    edges.windows(2).filter(|w| w[0] == w[1]).count()
+                })
+                .sum::<usize>();
+            assert_eq!(seams, usize::from(holds), "{op:?} with a bore of {r:e}");
+            seen[usize::from(holds)] += 1;
+            comes_back(&format!("{op:?} with a bore of {r:e}"), &cut);
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
 }
