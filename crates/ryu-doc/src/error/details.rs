@@ -3841,10 +3841,12 @@ pub fn check_raw(code: Code, details: &str) {
 
 /// Checks one key as [`super::Error::with`] adds it (#2848): a debug build
 /// panics where the error is made, so a test needn't bring it all the way
-/// to an answer. A release build does nothing.
+/// to an answer. A release build does nothing, nor does a fuzz build, whose
+/// debug assertions are on: fuzzing looks for other faults, and its
+/// targets call [`check`] on what they answer.
 #[cfg_attr(debug_assertions, track_caller)]
 pub fn check_key(code: Code, key: &str, value: &Value) {
-    if !cfg!(debug_assertions) || keys(code).is_none() {
+    if !cfg!(debug_assertions) || cfg!(fuzzing) || keys(code).is_none() {
         return;
     }
     if let Some(p) = problem(code, key, value) {
