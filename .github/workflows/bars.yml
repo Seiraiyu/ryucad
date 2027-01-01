@@ -1,76 +1,38 @@
 name: Bars
 
-# Dispatch only: a crate's strict bars on the persistent self-hosted runner,
-# a quieter machine than a shared worker (ryuplm-release 1.A, design 934).
-# Each run prints the load and the CPU beside its numbers. windows-latest
-# and macos-latest (hosted, so indicative only) measure what only they show
-# (#1050, #1389).
-
+# Scratch, never merged: does the point test's misreading of pinched outlines (#2416) change a boolean?
 on:
   workflow_dispatch:
-    inputs:
-      crate:
-        description: The crate whose bar test runs
-        default: ryuplm
-      test:
-        description: The test target
-        default: bar
-      bars:
-        description: The strict switch's variable
-        default: RYUPLM_BARS
-      runs:
-        description: How many times to run it
-        default: "5"
-      args:
-        description: Arguments after the test binary's `--` (a filter, `--ignored`)
-        default: ""
-      runner:
-        description: The self-hosted runner's label
-        type: choice
-        default: cpp-v3-runner-1
-        options:
-          - cpp-v3-runner-1
-          - arc-runner-x86
-          - windows-latest
-          - macos-latest
 
 permissions:
   contents: read
 
+env:
+  PROPTEST_RNG_SEED: "7275"
+  CARGO_TERM_COLOR: never
+
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
+  pinch:
+    name: pinch ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: { part: [0,1,2] }
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
-        run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS || echo "== run $k FAILED"
-          done
+      - uses: actions/checkout@v4
+        with: { path: judging, ref: 19ef666141e2769e1dda2a64321cc33adec67c08 }
+      - run: |
+          cp judging/sets/zz_j2aim.rs judging/sets/zz_j2l2.rs crates/ryukei/tests/; cp -r judging/sets/j2 judging/sets/turns crates/ryukei/tests/; rustup toolchain install
+          mkdir -p /tmp/s2344/out /tmp/s2344/px
+          for t in zz_j2aim zz_j2l2; do cargo test -p ryukei --release --test $t --no-run; cp $(ls -t target/release/deps/$t-* | grep -v '\.d$' | head -1) /tmp/s2344/N_${t#zz_}; done
+          python3 -c 'print("\n".join(f"A{i} {o}" for i in range(15000) for o in "SIU"))' > /tmp/s2344/aim.all
+          R=$PWD/judging/sets; T=$PWD/crates/ryustep/tests; cd crates/ryukei; export RAYON_NUM_THREADS=1
+          V=N bash $R/list.sh $T | grep -E "^(aim|box) " > /tmp/s2344/lines; wc -l /tmp/s2344/lines
+          awk "NR % 3 == ${{ matrix.part }}" /tmp/s2344/lines | xargs -P4 -L1 sh -c 'PXLOG="/tmp/s2344/px/$(echo "$*" | tr " " -)" sh '$R'/one.sh '$T' "$@"' x
+          cd /tmp/s2344/px; echo "PXTOTAL $(cat * | wc -l) misread $(cat * | grep -vc "flips 0 ") differ $(cat * | grep -c DIFF)"; wc -l /tmp/s2344/out/* | tail -1; grep -h "DIFF\|flips [1-9]" * | head -200
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "px-${{ matrix.part }}", path: /tmp/s2344, retention-days: 7 }

@@ -62,7 +62,7 @@ pub(crate) fn point_in_face_near(
         // Only lone vertices, or no loops at all: the whole surface.
         return Ok(Place::Inside);
     };
-    l.locate(uv, &targets(&l.chains), None)
+    l.locate(surface, uv, &targets(&l.chains), None)
 }
 
 /// Where a tolerant loop turns at a tolerant vertex: the end of one
@@ -153,6 +153,9 @@ struct Loops {
     corners: Vec<Corner>,
     periods: [Option<f64>; 2],
     left_is_inside: bool,
+    /// Two crossings closer than this on the surface can't be ordered:
+    /// twice the largest tolerance of the face's edges.
+    pair: f64,
 }
 
 #[cfg(test)]
@@ -173,6 +176,7 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
     let mut gaps = Vec::new();
     let mut joints = Vec::new();
     let mut corners = Vec::new();
+    let mut pair = crate::tol::LINEAR_RESOLUTION;
     for l in body.face_loops(face) {
         let first = chains.len();
         let mut tolerant = false;
@@ -181,6 +185,7 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
             let pc = fi.pcurve.ok_or(Failure::Uncertain)?;
             let e = &body.edges[fi.edge];
             tolerant |= e.tolerance.get() > crate::tol::TOUCH_TOLERANCE;
+            pair = pair.max(e.tolerance.get());
             let [s0, s1] = e.interval.map(|t| pc.param(t));
             let (a, b) = match fi.sense {
                 Sense::Forward => (s0, s1),
@@ -209,6 +214,7 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
         corners,
         periods: [pu, pv],
         left_is_inside: f.sense == Sense::Forward,
+        pair: 2.0 * pair,
     }))
 }
 
@@ -218,6 +224,7 @@ impl Loops {
     /// chains a ray can't reach.
     fn locate(
         &self,
+        surface: &crate::geom::Surface,
         uv: Point2,
         targets: &[Point2],
         tree: Option<&BoxTree>,
@@ -238,6 +245,24 @@ impl Loops {
             tree,
         };
         for &target in targets {
+            let d = moved(target, uv, self.periods) - uv;
+            let d = (d.length() > 0.0).then(|| d / d.length());
+            // Whether two crossings this far along the ray are one place.
+            let same = |a: f64, b: f64| {
+                let Some(d) = d else { return false };
+                let at = |t: f64| surface.point(uv.x + d.x * t, uv.y + d.y * t);
+                at(a).distance(at(b)) <= self.pair
+            };
+            if PINCH.load(core::sync::atomic::Ordering::Relaxed) {
+                let (new, old) = (ray.crossing(uv, target, &same), ray.first_crossing(uv, target));
+                if let (Some(a), Some(b)) = (new, old) && a != b {
+                    FLIPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(left) = new {
+                    return Ok(if left == self.left_is_inside { Place::Inside } else { Place::Outside });
+                }
+                continue;
+            }
             if let Some(left) = ray.first_crossing(uv, target) {
                 return Ok(if left == self.left_is_inside {
                     Place::Inside
@@ -352,7 +377,7 @@ impl FaceIndex {
             }
         }
         match &self.loops {
-            Ok(Some(l)) => l.locate(uv, &self.targets, Some(&self.chain_tree)),
+            Ok(Some(l)) => l.locate(surface, uv, &self.targets, Some(&self.chain_tree)),
             Ok(None) => Ok(Place::Inside),
             Err(e) => Err(*e),
         }
@@ -532,6 +557,20 @@ fn transversal(piece: &crate::geom::chain2::Piece2, s: f64, d: Vector2) -> bool 
     len > 0.0 && d.cross(tau).abs() > MIN_CROSSING * len
 }
 
+#[doc(hidden)]
+pub static PINCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[doc(hidden)]
+pub static FLIPS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// `target` moved by whole periods next to `p`.
+fn moved(target: Point2, p: Point2, periods: [Option<f64>; 2]) -> Point2 {
+    let shift = |x: f64, near: f64, per: Option<f64>| match per {
+        Some(q) => x + ((near - x) / q).round() * q,
+        None => x,
+    };
+    Point2::new(shift(target.x, p.x, periods[0]), shift(target.y, p.y, periods[1]))
+}
+
 struct Rays<'a> {
     chains: &'a [Chain2],
     /// Where consecutive pcurves of a loop within `TOUCH_TOLERANCE` end
@@ -556,6 +595,10 @@ impl Rays<'_> {
     /// (so `p` is on the pcurve's left), `None` when the ray settles
     /// nothing.
     fn first_crossing(&self, p: Point2, target: Point2) -> Option<bool> {
+        self.crossing(p, target, &|_, _| false)
+    }
+
+    fn crossing(&self, p: Point2, target: Point2, same: &dyn Fn(f64, f64) -> bool) -> Option<bool> {
         let shift = |x: f64, near: f64, per: Option<f64>| match per {
             Some(q) => x + ((near - x) / q).round() * q,
             None => x,
@@ -703,9 +746,16 @@ impl Rays<'_> {
             }
         }
         hits.sort_by(|x, y| x.0.lo().total_cmp(&y.0.lo()));
-        let (first, left) = *hits.first()?;
+        // Opposite crossings nearer each other than their edges are known
+        // cancel, in whichever order they came.
+        let mid = |x: &Interval| 0.5 * (x.lo() + x.hi());
+        let mut k = 0;
+        while k + 1 < hits.len() && hits[k].1 != hits[k + 1].1 && same(mid(&hits[k].0), mid(&hits[k + 1].0)) {
+            k += 2;
+        }
+        let (first, left) = *hits.get(k)?;
         let clear = |x: &Interval| x.lo() > first.hi();
-        if hits[1..].iter().all(|h| clear(&h.0)) && unsettled.iter().all(clear) {
+        if hits[k + 1..].iter().all(|h| clear(&h.0)) && unsettled.iter().all(clear) {
             Some(left)
         } else {
             None

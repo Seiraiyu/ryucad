@@ -107,7 +107,35 @@ pub fn boolean_with(
     tools: &[Tool],
     work: &Work,
 ) -> Result<(Body, Journal), Error> {
-    crate::work::run(work, |m| boolean_in(key, op, target, tools, m))
+    // Scratch: each boolean once as it is and once with crossed pairs
+    // cancelled, and a line of $PXLOG for it. Answers as it is.
+    use crate::intersect::{FLIPS, PINCH};
+    use core::sync::atomic::Ordering::SeqCst;
+    use std::io::Write;
+    let Ok(log) = std::env::var("PXLOG") else {
+        return crate::work::run(work, |m| boolean_in(key, op, target, tools, m));
+    };
+    let old = crate::work::run(work, |m| boolean_in(key, op, target, tools, m));
+    FLIPS.store(0, SeqCst);
+    PINCH.store(true, SeqCst);
+    let new = crate::work::run(work, |m| boolean_in(key, op, target, tools, m));
+    PINCH.store(false, SeqCst);
+    let flips = FLIPS.load(SeqCst);
+    let text = |r: &Result<(Body, Journal), Error>| match r {
+        Ok((b, _)) => format!("{b:?}"),
+        Err(e) => format!("refused {e:?}"),
+    };
+    let hash = |s: &str| s.bytes().fold(0xcbf29ce484222325u64, |h, x| (h ^ u64::from(x)).wrapping_mul(0x100000001b3));
+    let (x, y) = (text(&old), text(&new));
+    let say = |r: &Result<(Body, Journal), Error>, t: &str| match r {
+        Ok((b, _)) => format!("ok f{} {:016x}", b.faces().count(), hash(t)),
+        Err(_) => t.chars().filter(|c| !c.is_whitespace()).take(80).collect(),
+    };
+    let line = format!("PX {} flips {flips} {op:?} | {} | {}\n", if x == y { "same" } else { "DIFF" }, say(&old, &x), say(&new, &y));
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(log) {
+        let _ = f.write_all(line.as_bytes());
+    }
+    old
 }
 
 /// The union of a file's solids (ryustep's, plan 14.C) under `work`:
