@@ -18,6 +18,8 @@ pub struct Opening {
     /// What this window's participant showed before the window came: no
     /// one has just opened it.
     pub(super) found: Option<String>,
+    /// `part.uses` has been asked of this daemon.
+    pub(super) asked_uses: bool,
     /// Bumped whenever anything here changes.
     pub generation: u64,
 }

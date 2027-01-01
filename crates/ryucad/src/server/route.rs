@@ -56,6 +56,7 @@ pub(crate) fn dispatch(
             },
         ),
         Request::PartList {} => Ok(part_list(session)),
+        Request::PartUses {} => Ok(part_uses(session)),
         Request::FeatureAdd {
             part,
             ty,
