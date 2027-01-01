@@ -22,11 +22,12 @@ name: CI
 # does. Merge groups read main's caches and never save their own
 # (their ref is gh-readonly-queue/main/..., not main).
 #
-# A push to main cancels main's older run still in progress, so a burst
-# of merges runs the newest commit, not a queue of runs, one a commit.
-# Each pull request's own run tested it before it merged, and a
-# cancelled main run's commits are covered by the newer run, which
-# includes them.
+# A run on main is finished, never cancelled: when each merge cancelled
+# the run before it, a busy day went eleven hours without one finishing
+# (2027-01-01). While one runs, GitHub keeps only the newest push
+# waiting, so a burst of merges makes one more run, not one a commit,
+# and its commit includes the ones between. A red run opens an issue, or
+# comments on the open one (the `main-red` job).
 #
 # A pull request that changes only the pages, animations and issue forms
 # scripts/ci-skip.sh lists runs none of it (the `changes` job). Every job
@@ -39,13 +40,13 @@ on:
   merge_group:
 
 concurrency:
-  # A new push to a pull request cancels its run in progress, and a push
-  # to main cancels main's (one group per branch). A merge group has no
-  # pull request number, so its group is its own commit; the event keeps
-  # it apart from main's push of that same commit after the queue lands
-  # it.
+  # A new push to a pull request cancels its run in progress; main's runs
+  # finish, one at a time, the newest push waiting (one group per
+  # branch). A merge group has no pull request number, so its group is its
+  # own commit; the event keeps it apart from main's push of that same
+  # commit after the queue lands it.
   group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref || github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -68,8 +69,7 @@ jobs:
     # (the README and other top-level pages, the animations, the issue
     # forms) runs nothing else. Anything else, and any doubt, runs it
     # all: this job failing too, which is why the others ask for "not
-    # false". Pushes to main and merge groups always run it all: a push
-    # cancels main's older run, whose code it then stands for.
+    # false". Pushes to main and merge groups always run it all.
     name: what changed
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -193,8 +193,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash scripts/ci-skip.sh hide
       - name: room on the disk
-        # The build and its archive, side by side.
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+        # The build and its archive, side by side, take about 26 GB. Clearing
+        # takes a minute and a half, so only a small disk is cleared.
+        run: |
+          free=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
+          echo "$free GB free"
+          if [ "$free" -lt 60 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+            df -h /
+          fi
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -246,6 +253,9 @@ jobs:
       - name: a software graphics adapter (lavapipe) for the apps' tests
         run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - uses: actions/download-artifact@v4
+        # It once stood still until the job's limit, 24 minutes. A slow one
+        # has taken 12, and most take 1 to 5.
+        timeout-minutes: 15
         with:
           name: nextest-linux-x64
       # Extracted into this checkout's target/, at the path it was built
@@ -330,6 +340,8 @@ jobs:
       - name: a software graphics adapter (lavapipe) for the apps' tests
         run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - uses: actions/download-artifact@v4
+        # As the slices.
+        timeout-minutes: 15
         with:
           name: nextest-linux-x64
       - run: >-
@@ -425,6 +437,8 @@ jobs:
         with:
           tool: nextest@0.9.154
       - uses: actions/download-artifact@v4
+        # Seconds, and a minute at the slowest.
+        timeout-minutes: 5
         with:
           name: nextest-windows
       - run: >-
@@ -634,3 +648,25 @@ jobs:
         env:
           PYTHON: python
       - run: twine check --strict python/dist/*
+
+  main-red:
+    # main's own run is the one that runs every test on what merged, so a
+    # red one is said at once: an issue, or a comment on the open one. The
+    # fix closes it.
+    name: report a red main
+    needs: [changes, fmt, clippy, build-linux-x64, test-linux-x64, window-linux-x64, build-windows, test-windows, test, doc, ryupdm-core, ryuplm-core, fuzz-check, python]
+    # A job past its time limit counts as cancelled, so that is asked too.
+    if: ${{ !cancelled() && github.event_name == 'push' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh scripts/main-red.sh "$RUN"
+        env:
+          RUN: ${{ github.run_id }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}

@@ -30,6 +30,7 @@ The design is document 1366 in the Coxswain planning project `ryucad-ryukei` ("S
 - **Pitfalls.** One line each in `ryueda-pitfalls/references/pitfalls.md`, `- **title** (#N): what happens; what to do instead.`, and their issues carry the `agent-pitfall` label. A fix's PR removes its line, and `scripts/skills-pitfalls.sh crates/ryueda/skills` (two `gh` calls) at each release cut catches what it missed.
 - **Traps with no issue.** A rule that is meant but easy to trip over is listed with its plan (`(16.F)`), not an issue, and the guide's opening says so (#2147).
 - **The rule for later plans.** A plan that adds or changes a command updates the skills in the same PR; the drift tests fail otherwise.
+- **The skills' golden** (`tests/golden/skills.txt`) is a line for each skill file, its name and `sha256sum`'s hash, with an empty line between each two, so branches that change different skills merge without a conflict. `the_skills_hash_the_same_everywhere` names each file added, removed or changed, and checks `HASH` against the files.
 
 ## Uniform writes (decided in ryueda 15.A)
 

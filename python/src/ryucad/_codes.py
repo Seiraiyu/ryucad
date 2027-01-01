@@ -567,6 +567,7 @@ class Code(str, Enum):
     STACKUP_ROLE = "stackup_role"
     STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_SCOPE_UNRELIABLE = "rule_scope_unreliable"
+    RULE_SCOPE_EMPTY = "rule_scope_empty"
     KEPT_CHECK_DIFFERED = "kept_check_differed"
     RULE_BELOW_PRESET = "rule_below_preset"
     WAIVER_EXCEEDED = "waiver_exceeded"
@@ -1364,6 +1365,7 @@ EXIT: dict[Code, int] = {
     Code.STACKUP_ROLE: 1,
     Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_SCOPE_UNRELIABLE: 1,
+    Code.RULE_SCOPE_EMPTY: 1,
     Code.KEPT_CHECK_DIFFERED: 1,
     Code.RULE_BELOW_PRESET: 1,
     Code.WAIVER_EXCEEDED: 1,

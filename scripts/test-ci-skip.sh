@@ -77,11 +77,11 @@ grep -q "if: github.event_name == 'pull_request' && github.event.pull_request.ba
 
 # Every job but these waits for the answer, and hides the paths first if it
 # checks out: a job added without either is caught here. (A test job whose
-# build was skipped is skipped with it.)
+# build was skipped is skipped with it, and main-red runs only for main.)
 wf="$here/../.github/workflows/ci.yml"
 awk '
   function done_() {
-    if (job == "" || job == "changes") return
+    if (job == "" || job == "changes" || job == "main-red") return
     if (!asks) { print job " doesn'"'"'t ask changes, nor a job that does"; bad = 1 }
     if (job != "fmt" && out && hide != out + 1) { print job " builds or tests without hiding the listed paths right after its checkout"; bad = 1 }
   }

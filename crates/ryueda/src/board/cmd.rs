@@ -835,6 +835,10 @@ pub fn drc_of(
     if waived > 0 {
         v["waived"] = json!(waived);
     }
+    // #2501: what an import's rounding alone made short, said.
+    if let Some(r) = c.import_rounding(&wanted, super::drc::CAP) {
+        v["import_rounding"] = r;
+    }
     // ryueda 16.A: codes the board's severities turned off, when any.
     if !c.off.is_empty() {
         v["off"] = json!(c.off);
@@ -1265,22 +1269,23 @@ pub fn status(session: &mut Session, board: &str) -> Result<Value> {
         .collect();
     let open: std::collections::BTreeSet<&str> =
         c.conn.report.opens.iter().map(|o| o.net.as_str()).collect();
-    let unplaced = c
-        .findings
-        .iter()
-        .filter(|f| f.code == Code::BoardUnplaced)
-        .count();
+    // Those past the cap too (#2769), as its totals are.
+    let by_code = c.by_code();
+    let unplaced = by_code.get("board_unplaced").copied().unwrap_or(0);
     let mut v = json!({
         "board": format!("board/{id}"),
         "revision": b.revision,
         "placed": b.placements.len(),
         "unplaced": unplaced,
         "nets": {"total": nets.len(), "open": open.len(), "routed": nets.len() - open.len()},
-        "findings": counts(&c.findings),
+        "findings": by_code,
         "errors": c.errors(),
         "warnings": c.warnings(),
         "incomplete": c.incomplete,
     });
+    if let Some(r) = c.import_rounding(&[], 0) {
+        v["import_rounding"] = r;
+    }
     if c.waived() > 0 {
         v["waived"] = json!(c.waived());
     }

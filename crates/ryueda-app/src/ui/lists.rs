@@ -230,6 +230,10 @@ pub fn findings(ui: &mut egui::Ui, w: &mut Window, kept: &mut FindingRows) {
         if let Some(b) = board {
             let (title, n) = lists::board_group(b);
             panel::strip(ui, Some(Icon::Glyph(Glyph::Board)), &title, &n.to_string());
+            // What DRC left out of that count (#2501).
+            if let Some(words) = &b.import_rounding {
+                none(ui, words);
+            }
             if n == 0 {
                 none(ui, "No findings");
             } else {
@@ -730,6 +734,25 @@ mod tests {
         let h = tile(w, false, |ui, w, k| findings(ui, w, &mut k.findings));
         let shows = count(&h, "Show");
         assert!((5..60).contains(&shows), "{shows} rows laid out");
+    }
+
+    /// #2501: the gaps DRC leaves out for an import's rounding are said
+    /// beside the count they aren't in, with findings and without.
+    #[test]
+    fn gaps_left_out_for_an_imports_rounding_are_said_in_the_tile() {
+        for found in [vec![], vec![finding(0)]] {
+            let mut w = board_with(found);
+            let b = w.board.as_mut().unwrap().scene.as_mut().unwrap();
+            b.rounded(
+                &json!({"import_rounding": {"count": 7, "message": "7 gaps are under the rule"}}),
+            );
+            let mut h = tile(w, false, |ui, w, k| findings(ui, w, &mut k.findings));
+            assert_eq!(count(&h, "7 gaps are under the rule"), 1);
+            let b = h.state_mut().0.board.as_mut().unwrap();
+            b.scene.as_mut().unwrap().rounded(&json!({}));
+            h.run_steps(4);
+            assert_eq!(count(&h, "7 gaps are under the rule"), 0);
+        }
     }
 
     /// Picking a finding says that one's words, in view under the list,

@@ -28,7 +28,7 @@ pub(crate) use geometry::{curved_orientation, outside_size_box};
 pub(crate) use intersect::{check_faces_in, check_overlaps_in, check_pairs_in, first_fault_in};
 pub use intersect::{check_intersections, check_intersections_with, check_overlaps};
 
-pub(crate) use marked::{first_fault_beside, first_outline_fault};
+pub(crate) use marked::{first_fault_beside, first_outline_fault, outline_passes_through};
 
 use crate::name::Name;
 use crate::topo::{Body, EdgeId, EntityId, FaceId, FinId, LoopId, RegionId, ShellId, VertexId};
@@ -131,6 +131,10 @@ pub enum Fault {
     /// runs back along itself, near the parameters `at`. From
     /// [`check_intersections`].
     EdgeMeetsItself { edge: EdgeId, at: [f64; 2] },
+    /// Two edges of a flat face's outline pass through each other, each by
+    /// more than their tolerances: the outline crosses itself. From
+    /// [`check_intersections`].
+    OutlineCrossesItself { face: FaceId, edges: [EdgeId; 2] },
     /// Two faces that may meet could not be checked: a surface with no
     /// implicit form not certified apart, or an intersection that stayed
     /// uncertain. From [`check_intersections`].
