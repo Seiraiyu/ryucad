@@ -53,7 +53,9 @@ The wrong shapes below are the ones we know of; there may be others. `ryucad che
 * `ryucad feature add` and `feature edit` don't warn when the part no longer builds (#2254). It is fixed on main, not in this release.
 * In the window, a click may need repeating if a request starts or ends during it, on three rows: the bar shown while comparing, the motion tile's Stop showing, and Cancel in the Check out dialog (#2195).
 * Boring a small block cut from a very large ring (78 m radius in our case) can leave faces that can't be meshed, though `rebuild` gives no warning, as in v0.13.7 (#2583). A fix is being tested for a later patch. `ryucad check` reports it, and STL export refuses.
-
-<!-- v0.13.8 known issue, agreed by the coxswain; place with the others -->
-- Ctrl+C on a long command can be missed if it comes just after the command reached the daemon and before the daemon has begun on it. The command then waits 5 seconds, says "cancel sent", and exits; the request is stopped as it leaves. Earlier versions miss it more often (#2768, open).
-- With `--no-daemon`, a write that waits for another process says nothing until it answers `busy` after 30 seconds (#2686). It is fixed on main, not in this release.
+* **Ctrl+C on a long command can be missed** if it comes just after the command reached the daemon and before the daemon has begun on it (#2768). The command then waits 5 seconds, says "cancel sent", and exits; the request is stopped as it leaves. No file changed in our tests. v0.13.7 does this too. We measured it with `ryueda`.
+* With `--no-daemon`, a write that waits for another process says nothing until it answers `busy` after 30 seconds (#2686). It is fixed on main, not in this release.
+* **Two of our own speed limits are missed in this release:**
+  * `ryucad interference` on a 10,000-part assembly with nothing stored yet took 129 s; our limit is 120 s (#2414). v0.13.6 was about as slow. It is fixed on main, not in this release.
+  * A script that starts one `ryucad` process per call took 1.29 times as long with a window open; our limit is 1.25. The figure varies a lot from run to run: in five more runs this release met the limits four times, and so did v0.13.7.
+* One of our tests holds an out-of-date value for the mass of an imported model, 4 parts in a billion off (#2389). v0.13.8 and v0.13.7 give the same mass, to the last bit.

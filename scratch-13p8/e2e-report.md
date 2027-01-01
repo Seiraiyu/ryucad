@@ -3,7 +3,7 @@
 **Result: v0.13.8-pre.1's fixes work, but the strict speed run missed two speed limits, and shipping with them waits for the owner.**
 
 - **The overlap check** (interference from nothing, 10,000 parts): 129.1 s, limit 120 s.
-- **`script_burst`** (a script beside an open window): 1.29 times as long in the release run, limit 1.25. Repeated, it passed 4 of 5 runs, as v0.13.7 did. The runner was loaded during these runs by something we don't know.
+- **`script_burst`** (a script beside an open window): 1.29 times as long in the strict speed run, limit 1.25. Repeated, it passed 4 of 5 runs, as v0.13.7 did. During the repeats the runner was loaded by something we don't know. In the strict speed run itself the test started at a load of 2.5, but right after our own build of it (#2815 changes that).
 
 A third miss in that run isn't a speed: a recorded mass is out of date, and v0.13.7 misses it in the same way.
 
@@ -20,7 +20,7 @@ Otherwise, v0.13.8-pre.1 passes its full tests, after one rerun of two jobs, and
 | windows-latest (x64) | passed |
 | summary job | passed |
 
-- **The release run, 53029216174, is green** on its second attempt: full tests, installers on all four platforms, and TestPyPI.
+- **The release run, 53029216174, is green** on its second attempt: full tests, installers on all four platforms, TestPyPI and PyPI, which has 0.13.8rc1 as a pre-release (job 164417648907), as for earlier release candidates.
 
 ## The two red jobs of the first attempt
 
@@ -31,22 +31,23 @@ Only these two jobs were rerun, on the coxswain's word. Both passed.
 | devcontainer | `a_whole_circles_sides_are_probed_well_off_it` | A time limit: 349 ms against 250 ms. The kernel is the same as v0.13.7's, and main already runs this limit in release builds only (#2065). We take it for a slow machine. |
 | ubuntu-latest | `ctrl_c_cancels_a_batch_and_writes_nothing` (ryueda) | A real, older weakness, filed as #2768: a cancel is lost if it arrives before the daemon has registered the request. |
 
-**How often a Ctrl+C is lost (#2768).** Run 53063796644: debug builds of both versions on one Linux runner, 520 tries each.
+**How often a Ctrl+C is lost (#2768).** Run 53063796644: debug builds of both versions on one Linux runner, 520 tries each. The table leaves out 30 tries a version at 100 ms, in which the signal ended the command before it had set up its handler, so no cancel was sent.
 
 | Ctrl+C after | Machine | v0.13.7 | v0.13.8 |
 |---|---|---|---|
 | 300 ms | quiet | 0 of 40 | 0 of 40 |
-| 300 ms | loaded | 189 of 300 | 22 of 300 |
+| 300 ms | loaded | 189 of 189 | 22 of 187 |
 | 600 ms | loaded | 29 of 30 | 28 of 30 |
 | 1 to 4 s | loaded | 0 of 120 | 0 of 120 |
 
 - No file changed after a cancel in either version. The command says "cancel sent" after 5 s and exits.
-- **Limits:** only ryueda was measured, not ryucad. No request ended at the very moment of the cancel. In 111 (v0.13.7) and 113 (v0.13.8) of the 300 loaded tries at 300 ms, the signal ended the command before it had set up its handler, so no cancel was sent.
+- **The loaded 300 ms row** counts only tries that got as far as handling the signal. There were 300 a version; in 111 (v0.13.7) and 113 (v0.13.8) the signal ended the command earlier. In 165 of v0.13.8's 187 the command stopped before it reached the daemon and wrote nothing.
+- **Limits:** v0.13.8 does better in that row only. At 600 ms both versions lose nearly every cancel. Only ryueda was measured, in debug builds, not ryucad. No request ended at the very moment of the cancel.
 - It isn't worse than in v0.13.7, so there is no pre.2. The release notes name it as open.
 
 ## The fixes, by hand
 
-**The CI e2e doesn't run these.** Both columns are the published Linux x64 archives on cox-worker-3 (18 cores). Nothing else was building there, except during the #1875 row.
+**The CI e2e doesn't run these.** Both columns are the published Linux x64 archives on cox-worker-3 (18 cores). Nothing else was building there, except during the #1875 row. The load average still read 78 as the window checks began, because other builds had stopped a minute before, and 12 falling to 9 during the rebuild times below.
 
 | Fix | v0.13.7 | v0.13.8-pre.1 |
 |---|---|---|
@@ -61,9 +62,13 @@ Only these two jobs were rerun, on the coxswain's word. Both passed.
 
 The window ran on a virtual screen with software drawing.
 
-- **Shapes and volumes are v0.13.7's.** The recorded results of the known issues, the checks by hand and the cone checks are the same, line for line, apart from times, folder names and the commit. So are #2567 (22 cases), #2641 (88 lines) and #2355 (68 of 360 whole-degree turns lose the hole, and a half turn cures all 68).
+- **Shapes and volumes are v0.13.7's.** The recorded results of the known issues, the checks by hand and the cone checks are the same as v0.13.7's, line for line, apart from times, folder names and the commit. (The log's DIFFERS lines for k2352, k2353, moved, near and refused compare with v0.13.6; those five files are byte for byte v0.13.7's.) So are #2567 (22 cases), #2641 (88 lines) and #2355 (68 of 360 whole-degree turns lose the hole, and a half turn cures all 68).
 - **None of those is fixed here, as the notes say.**
-- **Rebuild speed is the same,** three runs each in turn: 3.00 s in both for the plate with 400 hexagonal holes. The 200-hole panel took 0.215 s in v0.13.7 and 0.224 s here (medians).
+- **Rebuild speed: no slowdown that we can measure.**
+  - The plate with 400 hexagonal holes took 3.00 s in both versions (medians of three runs, in turn).
+  - The 200-hole panel was about 4% slower in all three pairs: 0.215, 0.215 and 0.215 s in v0.13.7, 0.223, 0.224 and 0.228 s here, with the same CPU time.
+  - **That didn't repeat.** 40 more pairs, in changing order on an idle machine, gave medians of 213.4 ms and 214.4 ms, and v0.13.8 was the slower in 23 of 40. Three small commands took the same time in both versions.
+  - No speed limit covers this panel.
 
 ## The strict speed run
 
@@ -71,7 +76,7 @@ The window ran on a virtual screen with software drawing.
 
 | Miss | Measured | Limit | What is known |
 |---|---|---|---|
-| `scale_bar`: interference from nothing, 10,000 parts | 129.1 s | 120 s | Known, #2414. The fix, #2511, is on main and not on this line. ryuplm-release-2p3b gives 122 to 134 s for v0.13.6's code. v0.13.7 wasn't measured. The load average was 39 when this step began, left over from the step before |
+| `scale_bar`: interference from nothing, 10,000 parts | 129.1 s | 120 s | Known, #2414. The fix, #2511, is on main and not on this line. ryuplm-release-2p3b gives 122 to 134 s for v0.13.6's code. v0.13.7 wasn't measured. The load average was 39 when this step began, left by our own step before it |
 | ryustep `smolhaj_body_5_weighs_in_bit_for_bit` | volume 2.142340501647e-6 m³ | 2.142340492182e-6 m³, exactly | Not a time: that took 19.2 s, limit 30 s. **The recorded value is out of date, and was in v0.13.7 too** (#2389). v0.13.7 gives the same volume, area and bounds to the last bit (run 53097576201, on ubuntu-latest; v0.13.8-pre.1 measured there and on the quiet runner). The value is 4 parts in a billion above the recorded one, far inside its bound of ± 3.83e-8 m³. Main recorded it again in #2411 |
 | ryucad-app `script_burst`: one process a call, with a window open | 1.29 times as long (1.29, 1.35 and 0.67) | 1.25 | The miss stands, but one run can't judge this test on that machine: see the repeats below |
 
@@ -84,7 +89,7 @@ The window ran on a virtual screen with software drawing.
 | main 6e58badd9 | **1.49**, 0.64, 0.55, 0.60, 0.66 | 0.91, **1.41**, 0.93, 0.99, 0.94 | 2 of 5 |
 
 - Over all 15 rounds the medians are 0.89 and 0.93 for v0.13.8-pre.1, and 0.88 and 0.91 for v0.13.7. Single rounds go from 0.31 to 2.65 for v0.13.8-pre.1 and from 0.32 to 2.58 for v0.13.7.
-- **The machine wasn't quiet:** the load average at the start of a run went from 6 to 58, from an unknown source. So this shows no slowdown, but it can't rule out a small one.
+- **The machine wasn't quiet:** the load average at the start of a run went from 6 to 58, from an unknown source. Three warm-up runs before them, one a version, all passed. So this shows no slowdown, but it can't rule out a small one.
 - One of main's two bad runs stopped at another check of the same test (how often the daemon may publish).
 - On an idle hosted machine main gave 0.96 and 0.95 (run 53097721609). v0.13.8 wasn't run there.
 
