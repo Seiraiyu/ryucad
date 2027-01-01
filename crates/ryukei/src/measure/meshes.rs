@@ -100,6 +100,13 @@ impl MeshTree {
         self.tree.in_box(lo, hi, out)
     }
 
+    /// The triangles in the tree's leaves whose boxes, grown by `pad`, the
+    /// segment `p`–`q` meets, by index, sorted: every one whose own box it
+    /// meets, and some beside them.
+    pub fn along(&self, p: Point3, q: Point3, pad: f64) -> Vec<u32> {
+        self.tree.along(p, q, pad)
+    }
+
     /// Whether some triangle of `self` and one of `other` lie within `d`
     /// of each other: what `nearest(other)`'s distance `<= d` answers,
     /// stopped at the first pair found.
@@ -329,6 +336,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every triangle a segment comes near is among those `along` gives:
+    /// held to points sampled on the segment.
+    #[test]
+    fn along_misses_no_triangle_near_the_segment() {
+        let (ball, _) =
+            crate::primitive::sphere(OpKey::from_bytes(b"s"), 0.005, &Rigid::IDENTITY).unwrap();
+        let m = MeshTree::new(mesh_of(&ball));
+        let (pad, mut met) = (5e-4, 0);
+        for w in probes(200).chunks(2) {
+            let found = m.along(w[0], w[1], pad);
+            assert!(found.is_sorted());
+            for k in 0..m.triangles().len() as u32 {
+                let near = (0..=40).any(|i| {
+                    let p = w[0] + (w[1] - w[0]) * (f64::from(i) / 40.0);
+                    m.to_triangle(p, k) <= pad
+                });
+                if near {
+                    met += 1;
+                    assert!(found.binary_search(&k).is_ok(), "{k} {w:?}");
+                }
+            }
+        }
+        assert!(met > 20, "{met}");
+        let none = MeshTree::new(Vec::new());
+        assert!(none.along(lo_hi().0, lo_hi().1, pad).is_empty());
     }
 
     #[test]
