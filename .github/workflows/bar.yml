@@ -18,6 +18,11 @@ jobs:
           cargo build -p ryueda --release; cp target/release/ryueda /tmp/ryueda-old
           git checkout -q HEAD -- crates; sha256sum /tmp/ryueda-*
           sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/f.log 2>&1 || tail -5 /tmp/f.log
-      - run: python3 .github/t48.py /tmp/ryueda-new /tmp/ryueda-old $PWD/target/import-corpus time beaglebone testcase1/ zuken-t4
-      - if: always()
-        run: python3 .github/t48.py /tmp/ryueda-new /tmp/ryueda-old $PWD/target/import-corpus same
+      - uses: actions/upload-artifact@v4
+        with: {name: bins, path: /tmp/ryueda-*, retention-days: 3}
+      - run: |
+          for f in cadence/beaglebone/BeagleBone_Black_RevB6_nologo174.xml cadence/zuken-t4/Board.cvg; do for r in 1 2; do for v in old new; do
+            rm -rf /tmp/p; mkdir /tmp/p; (cd /tmp/p; /tmp/ryueda-$v init > /dev/null
+            RYUEDA_NO_DAEMON=1 RYUEDA_PROFILE=/tmp/prof.txt /tmp/ryueda-$v import design $OLDPWD/target/import-corpus/$f > /dev/null)
+            sed "s#^#PF $(basename $(dirname $f)) $v $r #" /tmp/prof.txt | grep -E 'import|live|drc.all|check' | head -60; rm -f /tmp/prof.txt
+          done; done; done
