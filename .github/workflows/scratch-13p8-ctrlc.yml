@@ -1,0 +1,50 @@
+name: scratch-13p8-ctrlc
+# Throwaway, never merged: Ctrl+C on a batch, v0.13.7 against v0.13.8-pre.1, in turn on one runner.
+on:
+  push:
+    branches: [scratch/13p8-ctrlc]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: kit }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: v0.13.7 }
+      - uses: actions/checkout@v4
+        with: { path: new, ref: 0d432a22094f5401019b06412a44f4b40665ceb5 }
+      - name: build both
+        run: |
+          for t in old new; do
+            python3 kit/scratch-ctrlc/patch.py $t
+            (cd $t && rustup toolchain install && cargo test --locked -p ryueda --test cli --no-run --message-format=json | python3 -c '
+          import json,sys
+          for l in sys.stdin:
+              m=json.loads(l)
+              if m.get("reason")=="compiler-message": sys.stderr.write(m["message"].get("rendered") or "")
+              if m.get("executable") and m["target"]["name"]=="cli" and m["profile"]["test"]: print(m["executable"])
+          ' > ../$t.exe) || exit 1
+            cat $t.exe; sha256sum $(cat $t.exe) $t/target/debug/ryueda
+          done; df -h .; nproc
+      - name: measure, in turn
+        run: |
+          go() { (cd $1/crates/ryueda && SCRATCH_TAG="$1-$2" SCRATCH_N=$3 SCRATCH_AT_ONCE=$4 SCRATCH_DELAYS=$5 SCRATCH_OUT=$GITHUB_WORKSPACE/out.jsonl $(cat ../../../$1.exe) --exact scratch_measure --nocapture >/dev/null); }
+          for r in 1 2; do go old quiet 20 1 300; go new quiet 20 1 300; done
+          burn() { for i in $(seq 8); do (while :; do :; done) & done; }
+          burn
+          for r in 1 2 3; do
+            go old busy 100 8 300; go new busy 100 8 300
+            go new sweep 60 8 100,600,1000,1500,2500,4000; go old sweep 60 8 100,600,1000,1500,2500,4000
+          done
+          kill $(jobs -p) || true
+      - if: always()
+        run: python3 kit/scratch-ctrlc/table.py out.jsonl
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: out, path: out.jsonl }
