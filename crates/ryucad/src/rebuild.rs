@@ -1239,7 +1239,7 @@ pub fn not_a_solid(part: &Part, solids: &Solids, owner: &Id, role: &str, t: &Id)
 /// What a feature does to the solids it targets, and which: a body-
 /// making feature's operation and targets, or a hole's, which always
 /// cuts.
-fn operation(f: &Feature) -> (Operation, &[Id]) {
+pub(crate) fn operation(f: &Feature) -> (Operation, &[Id]) {
     match f {
         Feature::Hole(h) => (Operation::Cut, &h.targets),
         f => {

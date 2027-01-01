@@ -6,6 +6,7 @@
 use crate::core::workspace::Workspace;
 use eframe::egui;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Where a setting's value comes from, for people.
 fn source(ws: &Workspace, key: &str) -> &'static str {
@@ -107,32 +108,96 @@ fn toggle(ui: &mut egui::Ui, ws: &mut Workspace, key: &str, label: &str) -> bool
     changed
 }
 
-/// A whole number in a range, sent when the drag ends.
-fn number(ui: &mut egui::Ui, ws: &mut Workspace, key: &str, label: &str, range: (i64, i64)) {
-    let id = ui.make_persistent_id(("setting", key));
+/// A whole number in a range, sent when its field is left.
+fn number(
+    ui: &mut egui::Ui,
+    ws: &mut Workspace,
+    key: &'static str,
+    label: &str,
+    range: (i64, i64),
+) {
     let stored = ws
         .session
         .settings
         .get(key)
         .and_then(Value::as_i64)
         .unwrap_or(range.0);
-    let mut n = ui.data(|d| d.get_temp::<i64>(id)).unwrap_or(stored);
     let name = crate::ui::form::label(ui, label, false).on_hover_text(about(ws, key));
-    let r = ui
-        .add(egui::DragValue::new(&mut n).range(range.0..=range.1))
-        .labelled_by(name.id);
-    if r.changed() || r.dragged() {
-        ui.data_mut(|d| d.insert_temp(id, n));
-    }
-    let done = (r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged())) && n != stored;
-    if done {
+    if let Some(n) = number_field(ui, key, name.id, stored, range) {
         ws.set_config(key, json!(n));
-    }
-    if !r.dragged() && !r.has_focus() && !r.changed() {
-        ui.data_mut(|d| d.remove::<i64>(id));
     }
     ui.weak(source(ws, key));
     ui.end_row();
+}
+
+/// The numbers being typed or dragged and not saved yet, by their
+/// settings: each number, and whether its field was drawn this frame and
+/// still has it.
+#[derive(Clone, Default)]
+struct Numbers(BTreeMap<&'static str, (i64, bool)>);
+
+/// The field: the number to save, once, when it is let go of or left.
+/// While it is typed nothing is, since each key gives another number
+/// (`5`, `51`, `512`) and one below the range its least. Esc, or a field
+/// left with no number in it, leaves the setting as it was.
+fn number_field(
+    ui: &mut egui::Ui,
+    key: &'static str,
+    name: egui::Id,
+    stored: i64,
+    range: (i64, i64),
+) -> Option<i64> {
+    let mut all = numbers(ui.ctx());
+    let kept = all.0.remove(key).map(|(n, _)| n);
+    let mut n = kept.unwrap_or(stored);
+    let unread = std::cell::Cell::new(false);
+    let read = |text: &str| {
+        let n = ryu_app::number::read(text);
+        unread.set(n.is_none());
+        Some(n.unwrap_or(stored as f64))
+    };
+    let field = egui::DragValue::new(&mut n)
+        .range(range.0..=range.1)
+        .custom_parser(read);
+    let r = ui.add(field).labelled_by(name);
+    let kept = match unread.get() {
+        true => None,
+        false => kept.or(r.changed().then_some(n)).map(|_| n),
+    };
+    let held = r.dragged() || r.has_focus();
+    if let Some(n) = kept.filter(|_| held) {
+        all.0.insert(key, (n, true));
+    }
+    ui.data_mut(|d| d.insert_temp(numbers_id(), all));
+    let left = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    kept.filter(|n| !held && !left && *n != stored)
+}
+
+fn numbers_id() -> egui::Id {
+    egui::Id::unique("settings' numbers")
+}
+
+fn numbers(ctx: &egui::Context) -> Numbers {
+    ctx.data(|d| d.get_temp(numbers_id())).unwrap_or_default()
+}
+
+/// Once a frame, after the dialog: the numbers whose fields went before
+/// they were left, the dialog closed under them.
+fn numbers_left(ctx: &egui::Context) -> Vec<(&'static str, i64)> {
+    let mut all = numbers(ctx);
+    if all.0.is_empty() {
+        return Vec::new();
+    }
+    let mut left = Vec::new();
+    all.0.retain(|key, (n, held)| {
+        let drawn = std::mem::take(held);
+        if !drawn {
+            left.push((*key, *n));
+        }
+        drawn
+    });
+    ctx.data_mut(|d| d.insert_temp(numbers_id(), all));
+    left
 }
 
 /// A line of text, sent when it is entered or loses focus changed.
@@ -407,6 +472,9 @@ pub fn preferences(ctx: &egui::Context, ws: &mut Workspace, open: &mut bool, vie
             ui.separator();
             shared_cache(ui, ws);
         });
+    for (key, n) in numbers_left(ctx) {
+        ws.set_config(key, json!(n));
+    }
 }
 
 /// What the disk cache holds, as the Preferences window says it.
@@ -783,6 +851,23 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
     }
 }
 
+/// The opacity's slider and number. Its number is shown rounded, and only
+/// passed through stays as it is (#2809).
+fn opacity(ui: &mut egui::Ui, opacity: &mut f32) -> egui::Response {
+    let name = ui.label("Opacity");
+    let id = ui.scope_id().with("opacity typed");
+    let shown = ryu_app::number::Shown::new(ui.data(|d| d.get_temp(id)).unwrap_or(false));
+    let r = ui.add(
+        egui::Slider::new(opacity, 0.05..=1.0)
+            .custom_formatter(|n, decimals| shown.write(n, decimals))
+            .custom_parser(|text| shown.read(text)),
+    );
+    // What was typed counts until the number is left.
+    let typed = shown.typed() && r.has_focus();
+    ui.data_mut(|d| d.insert_temp(id, typed));
+    r.labelled_by(name.id)
+}
+
 /// Tools > Appearance: the colour and opacity of what is selected (a
 /// face, its solid or its part; an occurrence's solid or the occurrences
 /// above it), each shown on the model as it is dragged and written once
@@ -856,10 +941,7 @@ pub fn appearance(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                     write = Some("colour");
                 }
             });
-            let name = ui.label("Opacity");
-            let r = ui
-                .add(egui::Slider::new(&mut e.opacity, 0.05..=1.0))
-                .labelled_by(name.id);
+            let r = opacity(ui, &mut e.opacity);
             if r.changed() {
                 preview = Some(Preview {
                     colour: None,
@@ -1012,4 +1094,171 @@ pub fn clearance(
         c.shown = Some(k);
     }
     Some(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// The number stored, every one saved, and whether the dialog is open.
+    type State = (i64, Vec<i64>, bool);
+
+    fn field() -> Harness<'static, State> {
+        let mut h = Harness::builder().build_ui_state(
+            |ui, (stored, saved, open): &mut State| {
+                let mut save = Vec::new();
+                if *open {
+                    let name = ui.label("Mesh cache");
+                    if let Some(n) = number_field(ui, "mib", name.id, *stored, (16, 65536)) {
+                        save.push(n);
+                    }
+                }
+                save.extend(numbers_left(ui.ctx()).into_iter().map(|(_, n)| n));
+                for n in save {
+                    *stored = n;
+                    saved.push(n);
+                }
+                let _ = ui.button("elsewhere");
+            },
+            (1024, Vec::new(), true),
+        );
+        h.run_steps(2);
+        h
+    }
+
+    /// Types `text` over the number, a key at a time; `<` deletes one.
+    fn typed(h: &mut Harness<'_, State>, text: &str) {
+        h.get_by_role(egui::accesskit::Role::SpinButton).click();
+        h.run_steps(3);
+        for c in text.chars() {
+            match c {
+                '<' => h.key_press(egui::Key::Backspace),
+                c => h.event(egui::Event::Text(c.to_string())),
+            }
+            h.run_steps(2);
+        }
+        let saved = &h.state().1;
+        assert!(saved.is_empty(), "{text}: saved while typed: {saved:?}");
+    }
+
+    type Leave = fn(&mut Harness<'_, State>);
+    const WAYS: [(&str, Leave); 5] = [
+        ("Enter", |h| h.key_press(egui::Key::Enter)),
+        ("Tab", |h| h.key_press(egui::Key::Tab)),
+        ("a click", |h| h.get_by_label("elsewhere").click()),
+        ("closing the dialog", |h| h.state_mut().2 = false),
+        ("Esc", |h| h.key_press(egui::Key::Escape)),
+    ];
+
+    /// Typing 512 saves 512 once, not 16 (the least, for `5`) and 51 on
+    /// the way, however the field is left; Esc saves nothing.
+    #[test]
+    fn a_typed_setting_is_saved_once_when_its_field_is_left() {
+        for (how, leave) in WAYS {
+            let mut h = field();
+            typed(&mut h, "512");
+            leave(&mut h);
+            h.run_steps(4);
+            let want: &[i64] = if how == "Esc" { &[] } else { &[512] };
+            assert_eq!(h.state().1, want, "{how}");
+        }
+    }
+
+    /// The opacity's number passed through with Tab stays as it is, and one
+    /// typed is taken.
+    #[test]
+    fn an_opacity_only_passed_through_is_left_whole() {
+        let mut h = Harness::builder().build_ui_state(
+            |ui, (o, changes): &mut (f32, usize)| {
+                *changes += usize::from(opacity(ui, o).changed());
+                let _ = ui.button("elsewhere");
+            },
+            (1.0 / 3.0, 0),
+        );
+        h.run_steps(2);
+        for _ in 0..4 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        }
+        assert_eq!(*h.state(), (1.0 / 3.0, 0));
+        (h.get_all_by_role(egui::accesskit::Role::SpinButton).last())
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        h.event(egui::Event::Text("0.5".to_owned()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().0, 0.5);
+    }
+
+    /// A digit typed past what the opacity shows and deleted again is gone.
+    /// The next pass through leaves what was typed whole.
+    /// (0.53125 is exact as an `f32`: egui takes any other for a number
+    /// changed by something else, and shows it rounded at once.)
+    #[test]
+    fn a_digit_deleted_from_an_opacity_is_not_kept() {
+        for (text, want) in [("0.53125<", 0.5312), ("0.53125", 0.53125)] {
+            let mut h = Harness::builder().build_ui_state(
+                |ui, o: &mut f32| {
+                    opacity(ui, o);
+                },
+                1.0,
+            );
+            h.run_steps(2);
+            (h.get_all_by_role(egui::accesskit::Role::SpinButton).last())
+                .unwrap()
+                .click();
+            h.run_steps(3);
+            for c in text.chars() {
+                match c {
+                    '<' => h.key_press(egui::Key::Backspace),
+                    c => h.event(egui::Event::Text(c.to_string())),
+                }
+                h.run_steps(2);
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert_eq!(*h.state(), want, "{text}");
+            for _ in 0..4 {
+                h.key_press(egui::Key::Tab);
+                h.run_steps(3);
+            }
+            assert_eq!(*h.state(), want, "{text}, passed through");
+        }
+    }
+
+    /// A field left empty leaves the setting as it was.
+    #[test]
+    fn an_emptied_setting_is_left_as_it_was() {
+        for (how, leave) in WAYS {
+            let mut h = field();
+            typed(&mut h, "99<<");
+            leave(&mut h);
+            h.run_steps(4);
+            assert!(h.state().1.is_empty(), "{how}: {:?}", h.state().1);
+        }
+    }
+
+    /// A dragged one is saved once, when it is let go.
+    #[test]
+    fn a_dragged_setting_is_saved_when_let_go() {
+        let mut h = field();
+        let at = (h.get_by_role(egui::accesskit::Role::SpinButton))
+            .rect()
+            .center();
+        h.drag_at(at);
+        h.run_steps(2);
+        for x in [10.0, 20.0, 30.0] {
+            h.hover_at(at + egui::vec2(x, 0.0));
+            h.run_steps(2);
+        }
+        assert!(h.state().1.is_empty(), "saved while dragged");
+        h.drop_at(at + egui::vec2(30.0, 0.0));
+        h.run_steps(4);
+        assert_eq!(h.state().1.len(), 1, "{:?}", h.state().1);
+        assert!(h.state().1[0] > 1024);
+    }
 }

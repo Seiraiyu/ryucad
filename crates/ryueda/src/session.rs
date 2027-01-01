@@ -1295,6 +1295,18 @@ impl Session {
         Ok(())
     }
 
+    /// Reads the project again from the files as they are, every one
+    /// checked, though none changed: a write that stopped left the session
+    /// holding what it would have made.
+    pub(crate) fn reread(&mut self) -> Result<()> {
+        let changes = self.fresh.check_all::<crate::Eda>()?;
+        let loaded = load(&self.root, self.fresh.stamps(), &*self.pins);
+        let project = self.fresh.loaded(loaded, &changes)?;
+        self.set_project(project);
+        self.pins_key = pins_key(&self.root, &self.project.manifest);
+        Ok(())
+    }
+
     /// Takes in what this session just wrote.
     pub fn reload(&mut self) -> Result<()> {
         self.refresh_changes().map(drop)

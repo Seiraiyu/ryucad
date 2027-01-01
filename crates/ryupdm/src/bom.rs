@@ -392,8 +392,13 @@ pub fn flat(root: &Row, config: &crate::config::Config) -> Vec<Flat> {
 /// The reference parts under `root` (`role: reference`), which no BOM
 /// lists: each by project, part and revision, with how many occurrences
 /// every path from the root makes, in the order the walk meets them.
+/// Those inside an assembly bought whole are left out, as [`flat`] leaves
+/// out all it holds (#1991).
 pub fn references(root: &Row) -> Vec<Flat> {
     fn walk(row: &Row, times: u64, out: &mut Vec<Flat>) {
+        if row.buy() {
+            return;
+        }
         let times = times * row.count;
         for r in &row.references {
             let total = times * r.count;
@@ -1526,6 +1531,22 @@ pub(crate) mod tests {
         );
         assert!(findings(&root).is_empty());
         assert!(problems(&root).is_empty());
+        // #1991: what an assembly bought whole holds isn't listed, but the
+        // same part placed outside it is. Its own BOM lists none.
+        let mut bought = f.clone();
+        bought.insert(
+            "parts/sub/properties.json".into(),
+            canonical::to_string(&json!({"format": 3, "kind": "ryupdm.properties",
+                                         "make_buy": "buy"}))
+            .into_bytes(),
+        );
+        let root = read(&bought, "top", None);
+        assert_eq!(totals(references(&root)), ["can 2"]);
+        assert_eq!(
+            totals(flat(&root, &crate::config::Config::default())),
+            ["sub 2"]
+        );
+        assert!(references(&read(&bought, "sub", None)).is_empty());
         // A reference's own BOM is itself.
         assert_eq!(read(&f, "can", None).part.as_str(), "can");
         // #2261: where the project declares its own `role`, the same file

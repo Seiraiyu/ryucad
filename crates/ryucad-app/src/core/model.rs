@@ -1094,6 +1094,13 @@ pub struct Model {
     pub flat: Option<(BodyKey, Arc<WireBody>)>,
     /// Bumped whenever anything here changes, so views know to redraw.
     pub generation: u64,
+    /// How many of its bumps were meshes the tree's rows say nothing of
+    /// ([`Model::tree_rev`]).
+    quiet: u64,
+    /// The latest bumps in a row that were only bodies' meshes coming
+    /// ([`Model::take_mesh`]), oldest first: each generation, and the keys
+    /// that show the body ([`Model::arrived`]).
+    arrivals: Vec<(u64, Vec<BodyKey>)>,
     /// Bumped whenever only where occurrences sit changed (an explode, a
     /// playing motion): the picker follows it, the tree doesn't (#1515).
     pub poses: u64,
@@ -1635,11 +1642,42 @@ impl Model {
             .get(&body.hash)
             .map(|k| k.iter().cloned().collect())
             .unwrap_or_default();
-        for key in showing {
-            self.meshes.insert(key, Arc::clone(&body));
+        let faults = |b: &WireBody| b.mesh.as_ref().map_or(0, |m| m.faults.len());
+        let mut quiet = true;
+        for key in &showing {
+            let was = self.meshes.insert(key.clone(), Arc::clone(&body));
+            quiet &= was.map_or(0, |b| faults(&b)) == faults(&body);
+        }
+        if self.arrivals.last().is_some_and(|a| a.0 != self.generation) {
+            self.arrivals.clear();
         }
         self.generation += 1;
+        self.quiet += u64::from(quiet);
+        self.arrivals.push((self.generation, showing));
         true
+    }
+
+    /// The bodies whose meshes came since `generation`, when nothing else
+    /// moved it: what a picker made then takes
+    /// ([`crate::core::pick::Picker::take_arrived`]). `None` when
+    /// something else did, or nothing came.
+    pub fn arrived(&self, generation: u64) -> Option<impl Iterator<Item = &BodyKey>> {
+        let n = usize::try_from(self.generation.checked_sub(generation)?).ok()?;
+        let since = self.arrivals.get(self.arrivals.len().checked_sub(n)?..)?;
+        // Generations only rise, so these two being in place the rest are.
+        if since.first()?.0 != generation + 1 || since.last()?.0 != self.generation {
+            return None;
+        }
+        Some(since.iter().flat_map(|(_, keys)| keys))
+    }
+
+    /// Moves whenever something the tree's rows are built from may have
+    /// changed: the generation, less the meshes that came. Of a mesh the
+    /// rows say only how many faces it left out, so one that leaves out as
+    /// many as what it replaces (none, for the first) isn't counted, and
+    /// the rows aren't built again for every batch that comes (#2474).
+    pub fn tree_rev(&self) -> u64 {
+        self.generation - self.quiet
     }
 
     /// The solids whose meshes left faces out, which draw as holes, and
@@ -2276,6 +2314,16 @@ impl Model {
         self.shown_meshes(true)
     }
 
+    /// Those of [`Model::drawn`] whose keys are `keys`, in their order.
+    pub fn drawn_of<'a>(
+        &'a self,
+        keys: impl Iterator<Item = &'a BodyKey>,
+    ) -> impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)> {
+        let shown = self.shown();
+        keys.filter(move |k| shown.contains(&k.0.as_str()) && !self.is_hidden(k))
+            .filter_map(|k| Some((k, self.indexed(self.mesh_of(k)?), self.pose(k))))
+    }
+
     fn shown_meshes(&self, hidden: bool) -> impl Iterator<Item = (&BodyKey, &Arc<WireBody>, Pose)> {
         let shown = self.shown();
         self.meshes
@@ -2350,7 +2398,8 @@ impl Model {
     /// The bodies `refs` cover, as [`Model::occurrence_bodies`] of each,
     /// every body once with the index of the last reference covering it.
     /// One pass over the solids of each assembly named, however many
-    /// references name it (#2428).
+    /// references name it (#2428); with few, a solid whose key starts as
+    /// none of them is passed over before its key is split (#2530).
     pub fn bodies_among(&self, refs: &[&str]) -> Vec<(BodyKey, usize)> {
         let mut named: BTreeMap<&str, HashMap<&str, usize>> = BTreeMap::new();
         for (i, r) in refs.iter().enumerate() {
@@ -2363,7 +2412,14 @@ impl Model {
             let Some(p) = self.parts.get(asm).filter(|p| p.assembly) else {
                 continue;
             };
+            let few: Vec<&str> = match paths.len() {
+                0..=8 => paths.keys().copied().collect(),
+                _ => Vec::new(),
+            };
             for s in &p.solids {
+                if !few.is_empty() && !few.iter().any(|path| s.id.starts_with(path)) {
+                    continue;
+                }
                 let Some((o, _)) = p.split_key(&s.id) else {
                     continue;
                 };
@@ -2451,6 +2507,16 @@ mod tests {
                     assert_eq!(got, want, "{a} {b} {c}");
                 }
             }
+        }
+        // Past the few whose starts are compared, the same.
+        let many: Vec<String> = (0..20).map(|k| format!("top/gone{k}")).collect();
+        let keys = |refs: &[&str]| -> BTreeSet<BodyKey> {
+            m.bodies_among(refs).into_iter().map(|(k, _)| k).collect()
+        };
+        for r in refs {
+            let mut all: Vec<&str> = many.iter().map(String::as_str).collect();
+            all.push(r);
+            assert_eq!(keys(&all), keys(&[r]), "{r}");
         }
         assert_eq!(m.bodies_among(&["top/s1"]).len(), 6);
         assert!(m.bodies_among(&[]).is_empty());
@@ -3313,8 +3379,22 @@ mod tests {
         };
         // Asked for once, for all three keys showing body 1.
         assert_eq!(m.ask(want).len(), 1);
+        let (rev, generation) = (m.tree_rev(), m.generation);
         assert!(m.take_mesh("frame", wire.clone()));
         let key = |p: &str, s: &str| (p.to_owned(), s.to_owned());
+        // A first mesh, whole, changes no row of the tree (#2474); it is
+        // what came since.
+        assert_eq!((m.tree_rev(), m.generation), (rev, generation + 1));
+        let came: Vec<_> = m.arrived(generation).unwrap().collect();
+        let shows = [
+            key("bolt", "s"),
+            key("frame", "b1/s"),
+            key("frame", "b2/s"),
+            key("p", "s"),
+        ];
+        assert_eq!(came, shows.iter().collect::<Vec<_>>());
+        assert!(m.arrived(generation + 1).is_none(), "nothing since");
+        assert!(m.arrived(generation - 1).is_none(), "more than meshes");
         let shared = &m.meshes[&key("frame", "b2/s")];
         assert!(Arc::ptr_eq(shared, &m.meshes[&key("frame", "b1/s")]));
         assert!(Arc::ptr_eq(shared, &m.meshes[&key("p", "s")]));
@@ -3331,8 +3411,11 @@ mod tests {
         holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
         assert!(m.take_mesh("frame", holed.clone()));
         assert_eq!(m.missing_faces(), [(&key("bolt", "s"), 2)]);
+        // The tree's rows say what was left out, and that it came back.
+        assert_eq!(m.tree_rev(), rev + 1);
         assert!(m.take_mesh("frame", wire.clone()));
         assert!(m.missing_faces().is_empty());
+        assert_eq!(m.tree_rev(), rev + 2);
         // So does dropping every mesh.
         assert!(m.take_mesh("frame", holed.clone()));
         m.clear_meshes();

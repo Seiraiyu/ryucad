@@ -59,6 +59,19 @@ pub fn judge(g: &Graphic) -> Vec<Fault> {
             "/rotation_mdeg",
         ));
     }
+    if let Drawn::Text {
+        outline: Some(o), ..
+    } = &g.shape
+        && let Some(why) = super::outlined::fault(o)
+    {
+        out.push(
+            Fault::error(
+                Code::InvalidDocument,
+                format!("a text's outline that can't be drawn: {why}"),
+            )
+            .with("pointer", "/outline/polygons"),
+        );
+    }
     if let Some(why) = crate::footprint::undrawable(&g.shape) {
         out.push(
             Fault::error(
@@ -83,6 +96,7 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             hidden,
             mirrored,
             justify,
+            outline: _,
         } => {
             if *hidden {
                 return None;
@@ -90,17 +104,35 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             // Read mirrored, in the board's frame: a bottom layer's text
             // unless it says otherwise (#1814). Turned, then mirrored.
             let bottom = mirrored.unwrap_or(g.layer.ends_with(".bottom"));
-            let at0 =
-                super::text::aligned(text, [0, 0], 0, *size_nm, *thickness_nm, false, *justify)
-                    .ok()?;
+            let at0 = match g.shape.outline() {
+                Some(o) => super::outlined::shape(o)?,
+                None => {
+                    super::text::aligned(text, [0, 0], 0, *size_nm, *thickness_nm, false, *justify)
+                        .ok()?
+                }
+            };
+            // Reduced before it is turned or negated: a file's may be
+            // i64::MIN. Read from its own side, it reads at its own turn.
+            let own = i64::from(Mdeg::new(*rotation_mdeg).get());
+            let over = super::text::upright(&g.layer, own);
+            // Half a turn about its own middle, which an outline need not
+            // have on the text's place, as ryueda's own strokes do (#2331).
+            let at0 = match at0.bounds() {
+                Some(b) if over != 0 && g.shape.has_outline() => {
+                    let about = Place {
+                        at: Point::new(b.min.x + b.max.x, b.min.y + b.max.y),
+                        rot: Mdeg::new(over),
+                        mirror: false,
+                        scale: None,
+                    };
+                    at0.placed(&about, Polarity::Positive)
+                }
+                _ => at0,
+            };
+            let turn = own + if g.shape.has_outline() { 0 } else { over };
             let place = Place {
                 at: Point::new(at[0], at[1]),
-                // Reduced before it is negated: a file's may be i64::MIN.
-                rot: Mdeg::new(if bottom {
-                    -i64::from(Mdeg::new(*rotation_mdeg).get())
-                } else {
-                    *rotation_mdeg
-                }),
+                rot: Mdeg::new(if bottom { -turn } else { turn }),
                 mirror: bottom,
                 scale: None,
             };
@@ -129,6 +161,7 @@ mod tests {
                 hidden: false,
                 mirrored: None,
                 justify: None,
+                outline: None,
             },
         }
     }
@@ -147,6 +180,69 @@ mod tests {
             *text = "R12".into();
         }
         g
+    }
+
+    /// #2415: a text is upright on a layer people read, on either side,
+    /// and as it was placed on one that is made.
+    #[test]
+    fn a_text_on_a_layer_people_read_is_upright() {
+        let draw = |layer: &str, rot| shape(&flagged(layer, rot, None)).unwrap().0;
+        for layer in ["fab.top", "fab.bottom", "drawings", "user.1"] {
+            for (turned, upright) in [(180_000, 0), (270_000, 90_000), (135_000, -45_000)] {
+                assert_eq!(
+                    draw(layer, turned),
+                    draw(layer, upright),
+                    "{layer} {turned}"
+                );
+            }
+            assert_ne!(draw(layer, 90_000), draw(layer, 0), "{layer}");
+        }
+        for layer in ["silk.top", "silk.bottom", "copper.top", "mask.top"] {
+            assert_ne!(draw(layer, 180_000), draw(layer, 0), "{layer}");
+        }
+    }
+
+    /// An outlined text is turned upright about its own middle (#2331),
+    /// though its outline lies to one side of its place.
+    #[test]
+    fn an_outlined_text_is_upright_about_its_own_middle() {
+        let draw = |layer: &str, rot: i64| {
+            let mut g = flagged(layer, rot, None);
+            let Drawn::Text {
+                text,
+                size_nm,
+                thickness_nm,
+                justify,
+                outline,
+                ..
+            } = &mut g.shape
+            else {
+                unreachable!()
+            };
+            // An L right of its place: 3 by 2 mm, from x 1 mm.
+            let l = [[1, 0], [4, 0], [4, 1], [2, 1], [2, 2], [1, 2]];
+            *outline = Some(Box::new(crate::footprint::Outline {
+                text: text.clone(),
+                size_nm: *size_nm,
+                thickness_nm: *thickness_nm,
+                justify: *justify,
+                polygons: vec![vec![l.map(|p| p.map(|v| v * 1_000_000)).to_vec()]],
+            }));
+            shape(&g).unwrap().0
+        };
+        for layer in ["fab.top", "fab.bottom"] {
+            for rot in [180_000, 135_000, 270_000] {
+                let (kept, turned) = (draw("silk.top", rot), draw(layer, rot));
+                if layer == "fab.top" && rot % 90_000 == 0 {
+                    // The same box, the other way up (an L's own box at 45°
+                    // isn't the same both ways up).
+                    assert_eq!(kept.bounds(), turned.bounds(), "{rot}");
+                }
+                assert_ne!(kept, turned, "{layer} {rot}");
+            }
+            let silk = layer.replace("fab", "silk");
+            assert_eq!(draw(layer, 0), draw(&silk, 0), "{layer}");
+        }
     }
 
     /// #1814: `mirrored` says how a drawing reads in the board's frame,

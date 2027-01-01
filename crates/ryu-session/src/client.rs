@@ -305,9 +305,10 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// From now on this process says on stderr, once, that it is waiting for a
-/// daemon that takes more than [`START_WAIT`] to start. For the CLIs; a
-/// window says nothing there.
+/// From now on this process says on stderr, once each, that it is waiting
+/// for a daemon that takes more than [`START_WAIT`] to start, or for
+/// another process's write to end ([`crate::lock`]). For the CLIs, with a
+/// daemon or without; a window says nothing there.
 pub fn say_waits() {
     SAYS.store(true, Ordering::Relaxed);
 }
@@ -491,7 +492,9 @@ pub fn request_noting<P: Serve>(
         // A refused hello (a bad name) is the agent's to fix; nothing else ran.
         Err(e) => return Ok(Err(e)),
     };
-    Ok(conn.call_noting(req, ask, note).unwrap_or_else(|e| {
+    let answer = conn.call_noting(req, ask, note);
+    crate::interrupt::answered();
+    Ok(answer.unwrap_or_else(|e| {
         Err(Error::new(
             Code::Daemon,
             format!("the daemon stopped answering ({e}); the request may have been applied"),
@@ -976,11 +979,11 @@ fn stop_endpoint<P>(endpoint: &Endpoint<P>) -> Stopped {
 /// [`stop_endpoint`], waiting `answer` for the reply and `gone` for the
 /// daemon to go.
 fn stop_endpoint_within<P>(endpoint: &Endpoint<P>, answer: Duration, gone: Duration) -> Stopped {
+    let there = crate::daemon::socket_id(&endpoint.address);
     match call_within(endpoint, daemon_shutdown(), answer) {
         Asked::Nobody => {
             // A socket file nobody answers on is a crashed daemon's.
-            #[cfg(unix)]
-            let _ = std::fs::remove_file(&endpoint.address);
+            crate::daemon::remove_deserted(endpoint, there.as_deref());
             Stopped::None
         }
         // An answer, or the connection closed under us, which a daemon

@@ -116,12 +116,8 @@ pub(crate) fn part_delete(
     // A capture session (a batch's) keeps only its record of the removals:
     // the folder is the working files' until the batch writes.
     if !session.captures() {
-        if dir.exists() {
-            // no session: what the files leave on disk (empty folders, stray files) goes too
-            fs::remove_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
-        }
-        // A daemon sees its own removal whatever file events say (#263).
-        crate::doc::source::note_written(&dir);
+        // no session: what the files leave on disk (empty folders, stray files) goes too
+        crate::doc::source::remove_dir_all(&dir)?;
     }
     session.reload()?;
     Ok(json!({"part": id, "deleted": true}))

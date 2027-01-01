@@ -1257,6 +1257,28 @@ fn slab(key: OpKey, s: &FormSpec, lp: Vec<Segment>, z0: f64, h: f64) -> Result<B
     Ok(crate::sweep::extrude(key, &profile(base, lp)?, z, 0.0, h)?.0)
 }
 
+/// An offset's raised plate where it lies in the flat sheet, `past` beyond
+/// each of the sheet's sides, and how far it is lifted (#2639); `None` for
+/// any other form.
+pub(crate) fn plate(
+    key: OpKey,
+    s: &FormSpec,
+    t: f64,
+    past: f64,
+) -> Result<Option<(Body, Vector3)>, Error> {
+    let FormShape::Offset { height, .. } = s.shape else {
+        return Ok(None);
+    };
+    let fwd = chain::forward(&s.chain).ok_or_else(|| bad(FormSize::Length, s))?;
+    let lp = chain::counterclockwise(&fwd, 10).ok_or_else(|| bad(FormSize::Width, s))?;
+    let open = open_in_loop(s, &lp)?;
+    let lead = (s.radius + t) + t;
+    let inner = mixed(&lp, lead, 0.0, &open, 30).ok_or_else(|| bad(FormSize::Width, s))?;
+    let body = slab(key, s, inner, -t - past, t + 2.0 * past)?;
+    let lift = if s.up { height } else { -height };
+    Ok(Some((body, s.frame.z().get() * lift)))
+}
+
 /// The loop's start and its unit tangent, in the world.
 fn start_of(s: &FormSpec, lp: &[Segment]) -> Result<(Point3, Vector3), Error> {
     let f = s.frame;
