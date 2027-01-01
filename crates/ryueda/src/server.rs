@@ -443,7 +443,7 @@ pub fn answer(
         };
         // Somebody saved a file since it was read: theirs is kept, what
         // this try wrote is taken back, and the request runs again on top.
-        match crate::rerun::take_back(session, &files_before) {
+        match crate::rerun::take_back(session, &files_before, met.is_some()) {
             Ok(external) => {
                 if let Some(l) = live.as_deref_mut() {
                     changed_outside(l, session, external);
@@ -457,6 +457,11 @@ pub fn answer(
                 break (Err(e), None, Default::default());
             }
             tries += 1;
+            // It has written nothing now, so a cancel stops it.
+            job.starts_again();
+            if let Err(e) = job.check() {
+                break (Err(e), None, Default::default());
+            }
         }
         (req, session.fetched, session.prepared) = given;
         crate::refs::begin();

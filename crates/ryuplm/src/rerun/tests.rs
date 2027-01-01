@@ -3,7 +3,7 @@ use crate::Plm;
 use crate::error::Code;
 use crate::notify::Topic;
 use crate::proto::Request;
-use ryu_doc::testing::save_before_writing;
+use ryu_doc::testing::{save_anew_before_writing, save_before_writing};
 use ryu_session::activity::{EntryKind, FileChange};
 use ryu_session::live::Live;
 use ryu_session::notify::Topics;
@@ -101,6 +101,24 @@ fn an_edit_saved_meanwhile_is_kept_and_the_request_runs_on_top() {
     assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
     call(&mut s, Some(&mut live), "undo", json!({})).unwrap();
     assert_eq!(std::fs::read(at(&s, &p1)).unwrap(), theirs);
+}
+
+/// Some tools save a file by deleting it and writing it again: gone
+/// just as the request comes to write it, it is waited for, and the
+/// request runs on top of it (#2779, #2747).
+#[test]
+fn a_file_deleted_and_written_again_meanwhile_is_waited_for() {
+    let (_dir, mut s) = project();
+    let p1 = item(&s, "P-1");
+    let mut live = Live::<Plm>::default();
+    let mut v = json_at(&s, &p1);
+    v["description"] = json!("theirs");
+    save_anew_before_writing(&at(&s, &p1), crate::canonical::to_string(&v));
+    call(&mut s, Some(&mut live), "item.edit", named()).unwrap();
+    let v = json_at(&s, &p1);
+    assert_eq!(v["description"], "theirs", "{v}");
+    assert_eq!(v["name"], "Bracket", "{v}");
+    assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
 }
 
 /// The same with no daemon, met twice.
