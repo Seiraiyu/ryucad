@@ -1415,6 +1415,7 @@ keepout_height_unknown exit 1 "Keepout height unknown"
 drc_same_net_spacing exit 1 "DRC same net spacing"
   layer str The copper layer of the closest gap.
   distance_nm num The copper distance, in nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791).
   rule_nm num The same-net spacing the pair's kinds need, in nanometres.
   kinds str The pair's kinds, the lesser first (`smd_pad/via`).
   rule str Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`.
@@ -1461,6 +1462,7 @@ drc_component_spacing exit 1 "DRC component spacing"
   parts arr The two parts, as `<board>:<designator>`.
   facing str `side`, `end` or `side_end`: how the two bodies face.
   distance_nm num The bodies' distance, in nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791).
   rule_nm num The spacing the rule asks for this facing, in nanometres.
   vertical_nm num The height gap the rule asks, when it sets one.
   rule str The rule's source (`rule:<id>`, `class:<id>`, `board`).
@@ -1520,6 +1522,7 @@ drc_hole_clearance exit 1 "DRC hole clearance"
   layer str The copper layer the gap was measured on.
   layers arr The copper layers the item is on.
   distance_nm num The gap to the hole wall, in nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791).
   exact bool Whether the distance is exact.
   bound_nm any The distance's bound, in nanometres, when it isn't exact.
   uncertain bool Whether the verdict is uncertain.
@@ -1934,6 +1937,7 @@ silk_off_board exit 1 "Silk off board"
 silk_over_pad exit 1 "Silk over pad"
   layer str The silk layer.
   distance_nm num The silk's distance from the opening, 0 where it touches or overlaps, in nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791).
   rule_nm num The silk to mask clearance asked, in nanometres.
   rule str Where that came from.
   rule_kind str `silk_to_mask`.
@@ -1945,6 +1949,7 @@ silk_over_pad exit 1 "Silk over pad"
 silk_over_via exit 1 "Silk over via"
   layer str The silk layer.
   distance_nm num The silk's distance from the via's disc, 0 where it touches, in nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791).
   rule_nm num The silk to via clearance asked, in nanometres.
   rule str Where that came from.
   rule_kind str `silk_to_via`.
@@ -1956,6 +1961,7 @@ silk_over_via exit 1 "Silk over via"
 silk_overlap exit 1 "Silk overlap"
   layer str The silk layer.
   distance_nm num The two silks' distance, 0 where they touch, in nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791).
   rule_nm num The silk to silk clearance asked, in nanometres.
   rule str Where that came from.
   rule_kind str `silk_to_silk`.
