@@ -584,6 +584,53 @@ fn rect_polys(r: &Rect) -> Polygons {
     }
 }
 
+/// A figure clipped to many small rectangles, each ring's box worked out
+/// once. A ring that comes nowhere near a rectangle changes nothing inside
+/// it, so each clip is given the others alone: a pour cut by a plane's
+/// thousand clearance holes was read whole, twice a tile (#2907).
+struct Clipped<'a> {
+    of: &'a Polygons,
+    /// Each polygon's outer box, and its holes'.
+    boxes: Vec<(Rect, Vec<Rect>)>,
+}
+
+impl<'a> Clipped<'a> {
+    fn new(of: &'a Polygons) -> Self {
+        let boxes = (of.polygons.iter())
+            .map(|p| {
+                let holes = p.holes.iter().map(|h| poly::ring_bounds(h)).collect();
+                (poly::ring_bounds(&p.outer), holes)
+            })
+            .collect();
+        Clipped { of, boxes }
+    }
+
+    /// The figure's share of `r`, as `poly::intersection` with it gives.
+    fn clip(&self, r: &Rect) -> Polygons {
+        poly::intersection(&self.near(r), &rect_polys(r))
+    }
+
+    /// The figure but for the rings that come nowhere near `r`.
+    fn near(&self, r: &Rect) -> Polygons {
+        // Further than snapping moves a point.
+        let w = tree::grown(r, 4 * BOUND);
+        let polygons = (self.of.polygons.iter().zip(&self.boxes))
+            .filter(|(_, (outer, _))| tree::meets(outer, &w))
+            .map(|(p, (_, holes))| poly::Polygon {
+                outer: p.outer.clone(),
+                holes: (p.holes.iter().zip(holes))
+                    .filter(|(_, b)| tree::meets(b, &w))
+                    .map(|(h, _)| h.clone())
+                    .collect(),
+            })
+            .collect();
+        Polygons {
+            polygons,
+            bound: self.of.bound,
+        }
+    }
+}
+
 #[cfg(test)]
 mod rect_tests {
     use super::*;
@@ -625,6 +672,81 @@ mod rect_tests {
         for r in &rects {
             assert_eq!(rect_polys(r), general(r), "{r:?}");
         }
+    }
+
+    /// A clip that leaves out the rings far from its rectangle is the whole
+    /// figure's, bit for bit, whatever lies on or beside the rectangle's
+    /// edges; and it reads only the rings near it (#2907).
+    #[test]
+    fn a_clip_by_near_rings_is_the_whole_figures() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |m: i64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % m as u64) as i64
+        };
+        for case in 0..60 {
+            // A plate, and islands beside it, cut by eight-sided holes; some
+            // of them touch the grid's lines or each other.
+            let side = [40_000, 1_000_000, 8_000_000][case % 3];
+            let mut holes = Vec::new();
+            for _ in 0..60 {
+                let on = next(3) == 0;
+                let c = [next(8 * side) - side, next(6 * side) - side];
+                let c = if on { c.map(|v| v / side * side) } else { c };
+                let (a, b) = (1 + next(side / 2), 1 + next(side / 4));
+                holes.push(vec![
+                    Point::new(c[0] + a, c[1] - b),
+                    Point::new(c[0] + a, c[1] + b),
+                    Point::new(c[0] + b, c[1] + a),
+                    Point::new(c[0] - b, c[1] + a),
+                    Point::new(c[0] - a, c[1] + b),
+                    Point::new(c[0] - a, c[1] - b),
+                    Point::new(c[0] - b, c[1] - a),
+                    Point::new(c[0] + b, c[1] - a),
+                ]);
+            }
+            let cut = poly::simplify(&Rings::new(holes, 0), FillRule::NonZero);
+            let plate = rect_polys(&Rect::new(
+                Point::new(-side / 3, 0),
+                Point::new(5 * side, 4 * side + 7),
+            ));
+            let of = match case % 4 {
+                0 => cut,
+                1 => poly::xor(&plate, &cut),
+                _ => poly::difference(&plate, &cut),
+            };
+            let clipped = Clipped::new(&of);
+            for j in -1..6 {
+                for i in -1..7 {
+                    let at = Point::new(i * side, j * side);
+                    let t = Rect::new(at, at.offset(side, side));
+                    for r in [t, tree::grown(&t, side / 7 + next(3))] {
+                        let whole = poly::intersection(&of, &rect_polys(&r));
+                        assert_eq!(clipped.clip(&r), whole, "case {case}, {r:?}");
+                    }
+                }
+            }
+        }
+        // A plate of a thousand holes: a tile reads its own few.
+        let hole = |k: i64| {
+            let (x, y) = (k % 40 * 1_000_000, k / 40 * 1_000_000);
+            rect_polys(&Rect::new(
+                Point::new(x + 400_000, y + 400_000),
+                Point::new(x + 600_000, y + 600_000),
+            ))
+        };
+        let holes = (0..1_000).flat_map(|k| hole(k).polygons).map(|p| p.outer);
+        let cut = poly::simplify(&Rings::new(holes.collect(), 0), FillRule::NonZero);
+        let plate = rect_polys(&Rect::new(
+            Point::new(0, 0),
+            Point::new(40_000_000, 25_000_000),
+        ));
+        let of = poly::difference(&plate, &cut);
+        let at = Point::new(8_000_000, 8_000_000);
+        let near = Clipped::new(&of).near(&Rect::new(at, at.offset(4_000_000, 4_000_000)));
+        assert_eq!(near.polygons[0].holes.len(), 16);
     }
 }
 
@@ -769,6 +891,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
         .iter()
         .map(|o| (&**o, o.bounds()))
         .collect();
+    let within = Clipped::new(&ask.area);
     let tile_of = |p: Point| Point::new(lo(p.x) * side, lo(p.y) * side);
     // Each tile's obstacles and spoke obstacles, by index in the ask's
     // order: those whose boxes meet its window (a superset, by tile index,
@@ -837,11 +960,11 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
     let phase_a = |at: Point| -> Option<A> {
         let t = tile_rect(at);
         let w = tree::grown(&t, reach);
-        let area = poly::intersection(&ask.area, &rect_polys(&t));
+        let area = within.clip(&t);
         if area.is_empty() {
             return None;
         }
-        let window_area = poly::intersection(&ask.area, &rect_polys(&w));
+        let window_area = within.clip(&w);
         let idx = near(&obstacle_tiles, &obstacle_boxes, at, &w);
         let obstacles: Vec<&Polygons> = idx.iter().map(|&k| &*ask.obstacles[k]).collect();
         let mine: Vec<&ThermalPad> = ask
@@ -951,7 +1074,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
                     // Its spokes' choices held but a neighbour's spoke into
                     // it changed: its window is filled again.
                     let w = tree::grown(&t, reach);
-                    let window_area = poly::intersection(&ask.area, &rect_polys(&w));
+                    let window_area = within.clip(&w);
                     let idx = near(&obstacle_tiles, &obstacle_boxes, x.at, &w);
                     open_window(&window_area, &idx)
                 }
