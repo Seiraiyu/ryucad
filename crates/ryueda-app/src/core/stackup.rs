@@ -137,7 +137,9 @@ impl Layer {
 
 /// A number with no trailing zeros (`4.4`, `35`).
 fn trim(x: f64) -> String {
-    let s = format!("{x:.4}");
+    // To a millionth: every layer is written when one is edited, so what a
+    // field shows must be all of what the board has (#2809).
+    let s = format!("{x:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
@@ -576,6 +578,24 @@ mod tests {
         );
         s.spans.clear();
         assert!(!s.dirty());
+    }
+
+    /// Editing one layer writes the others as they were, to the last
+    /// millionth and nanometre.
+    #[test]
+    fn an_edit_elsewhere_rounds_no_layer() {
+        let was = json!({"kind": "dielectric", "thickness_nm": 210_401, "form": "prepreg",
+                         "er_ppm": 3_480_125, "loss_ppm": 1_250});
+        let now = Layer::of(&was).to_json().unwrap();
+        assert_eq!(now["er_ppm"], was["er_ppm"]);
+        assert_eq!(now["loss_ppm"], was["loss_ppm"]);
+        assert_eq!(now["thickness_nm"], "210.401um");
+        let fine = json!({"kind": "dielectric", "er_ppm": 4_400_001, "loss_ppm": 1});
+        let now = Layer::of(&fine).to_json().unwrap();
+        assert_eq!(
+            (&now["er_ppm"], &now["loss_ppm"]),
+            (&json!(4_400_001), &json!(1))
+        );
     }
 
     #[test]
