@@ -1,0 +1,17 @@
+name: scratch-wf-ops-entry-index
+on:
+  push:
+    branches: [scratch-wf-ops-entry-index]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  goldens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: UPDATE_GOLDEN=1 cargo test -p ryueda --release --no-fail-fast --test determinism
+      - run: git diff --no-color | sed 's/^/GOLDEN /'
