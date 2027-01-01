@@ -484,20 +484,27 @@ fn placed(of: &Idioms, s: &BoardShapes) -> std::sync::Arc<Vec<Served>> {
     }
 }
 
+/// How far a capacitor may stand from a pin, straight, before a trade that
+/// brings it nearer is worth making: what lint's loops may be by default.
+/// The loop is through copper, so never shorter. It is this length whatever
+/// limits a board's rules and lint have, so that they all name one pin.
+const FAR_NM: u64 = 5_000_000;
+
 /// Which pin each capacitor serves (`of`, by index into `pins`), by where
 /// they stand, `part` saying whose each pin is. A part gets a capacitor
 /// before any gets a second, as in the schematic, and a capacitor serves
 /// its part's nearest pin: which of a part's pins each is for, only the
 /// distance can say.
 ///
-/// Shared out first: each capacitor asks for its nearest pin and then the
-/// next, a part keeping the nearest that asked, until every part has one
-/// or none is left; those over go to their nearest. Then changed until no
-/// change helps: two trade parts where the further of them ends nearer (or
-/// as near, and the other nearer), and one goes to a nearer part that has
-/// none, or if it isn't its own part's only one. Each change lowers the
-/// distances taken furthest first, so it ends; taken in the capacitors'
-/// order, it is the same everywhere.
+/// Shared out first, the nearest pair first: each capacitor asks for its
+/// nearest pin and then the next, a part keeping the nearest that asked,
+/// until no part could get a nearer one; those over go to their nearest. Then changed until no
+/// change helps: two trade parts only where fewer of them are then past
+/// [`FAR_NM`], so none is taken from the pin it stands by to bring another
+/// nearer but still far; and one goes to a nearer part that has none, or if
+/// it isn't its own part's only one. A trade leaves fewer far and a move
+/// one nearer, so it ends; taken in the capacitors' order, it is the same
+/// everywhere.
 fn by_place(caps: &[Point], pins: &[Point], part: &[usize], of: &mut [usize]) {
     let near = Nearby::of(caps, pins, part);
     near.share(of);
@@ -542,14 +549,14 @@ impl<'a> Nearby<'a> {
         (pins.map(|p| (self.d2(c, p), p)).min()).expect("a rail and a part have pins")
     }
 
-    /// The pins nearer a capacitor than `d2`, nearest first.
-    fn within(&self, c: usize, d2: u64) -> Vec<(u64, usize)> {
+    /// The pins from `least` up to `d2` from a capacitor, nearest first.
+    fn within(&self, c: usize, least: u64, d2: u64) -> Vec<(u64, usize)> {
         let (x, r) = (self.caps[c].x, d2.isqrt() as i64 + 1);
         let from = self.along.partition_point(|a| a.0 < x - r);
         let mut out: Vec<(u64, usize)> = (self.along[from..].iter())
             .take_while(|a| a.0 <= x + r)
             .map(|a| (self.d2(c, a.1), a.1))
-            .filter(|a| a.0 < d2)
+            .filter(|a| (least..d2).contains(&a.0))
             .collect();
         out.sort_unstable();
         out
@@ -562,26 +569,36 @@ impl<'a> Nearby<'a> {
         // Each part's capacitor: how far, which, and from which pin.
         let mut held: Vec<Option<(u64, usize, usize)>> = vec![None; self.of_part.len()];
         let mut open = held.len();
+        // The farthest any part's is, once each has one: they only get
+        // nearer, so no pin farther than that is worth asking.
+        let mut most = u64::MAX;
         let mut free: Vec<usize> = (0..of.len()).rev().collect();
-        while open > 0
-            && let Some(c) = free.pop()
-        {
+        while let Some(c) = free.pop() {
             let (reach, left) = &mut asks[c];
-            while left.is_empty() && *reach < u64::MAX {
+            while left.is_empty() && *reach <= most && *reach < u64::MAX {
                 let last = *reach;
                 // 2 mm, then four times as far.
                 *reach = (last.saturating_mul(16)).max(4_000_000_000_000);
-                *left = self.within(c, *reach);
-                left.retain(|a| a.0 >= last);
+                if most < u64::MAX {
+                    *reach = most + 1;
+                }
+                *left = self.within(c, last, *reach);
                 left.reverse();
             }
             // All of them asked: one over.
-            let Some((d, pin)) = left.pop() else { continue };
-            let held = &mut held[self.part[pin]];
-            match held.replace((d, c, pin)) {
-                None => open -= 1,
+            let Some((d, pin)) = left.pop().filter(|a| a.0 <= most) else {
+                continue;
+            };
+            let holds = &mut held[self.part[pin]];
+            match holds.replace((d, c, pin)) {
+                None => {
+                    open -= 1;
+                    if open == 0 {
+                        most = held.iter().flatten().map(|h| h.0).max().unwrap_or(0);
+                    }
+                }
                 Some(h) if h < (d, c, pin) => {
-                    *held = Some(h);
+                    *holds = Some(h);
                     free.push(c);
                 }
                 Some(h) => free.push(h.1),
@@ -601,21 +618,32 @@ impl<'a> Nearby<'a> {
         for (c, pin) in of.iter().enumerate() {
             on[self.part[*pin]].push(c);
         }
+        // Whether some part has none: as no part's last one goes but to
+        // such a part, that stays so, or stays not.
+        let short = on.iter().any(Vec::is_empty);
         loop {
             let mut changed = false;
             for c in 0..of.len() {
-                // Only a nearer pin can be worth a change that helps this
-                // one; one that helps the other is found from the other.
+                // Only a nearer pin can be worth a change, and where this
+                // one may only trade, only a near one for its far one: a
+                // trade that brings the other near is found from the other.
                 let now = self.d2(c, of[c]);
-                for (there, pin) in self.within(c, now) {
+                let trades = !short && on[self.part[of[c]]].len() == 1;
+                let most = match (trades, now > FAR_NM.pow(2)) {
+                    (true, true) => FAR_NM.pow(2) + 1,
+                    (true, false) => continue,
+                    (false, _) => now,
+                };
+                for (there, pin) in self.within(c, 0, most) {
                     let (from, to) = (self.part[of[c]], self.part[pin]);
                     let free = from == to || on[from].len() > 1 || on[to].is_empty();
                     let trade = (on[to].iter().copied())
                         .map(|o| (o, self.nearest(o, self.of_part[from].iter().copied())))
                         .find(|(o, (after, _))| {
-                            let theirs = self.d2(*o, of[*o]);
-                            (there.max(*after), there.min(*after))
-                                < (now.max(theirs), now.min(theirs))
+                            let far = |a: u64, b: u64| {
+                                [a, b].iter().filter(|d| **d > FAR_NM.pow(2)).count()
+                            };
+                            far(there, *after) < far(now, self.d2(*o, of[*o]))
                         });
                     if !free && trade.is_none() {
                         continue;
@@ -1076,8 +1104,30 @@ mod tests {
         );
     }
 
+    /// A trade is made to bring two capacitors near, and not to bring one
+    /// nearer that stays far: that would take C1 from the pin it stands at
+    /// (the review of #2887).
+    #[test]
+    fn a_trade_takes_no_capacitor_from_its_pin_for_nothing() {
+        let um = |x: i64, y: i64| Point::new(x * 1000, y * 1000);
+        let pins = [um(6_100, 9_200), um(0, 7_700)];
+        let mut of = [0, 0];
+        by_place(
+            &[um(6_100, 9_500), um(19_800, 12_500)],
+            &pins,
+            &[0, 1],
+            &mut of,
+        );
+        assert_eq!(of, [0, 1], "C2 alone is far");
+        // C1 is nearer U1, and only it is near U2 as well: both are near
+        // once traded.
+        let pins = [um(0, 0), um(5_000, 0)];
+        by_place(&[um(1_000, 0), um(-2_000, 0)], &pins, &[0, 1], &mut of);
+        assert_eq!(of, [1, 0]);
+    }
+
     /// Seeded rails: as many parts have a capacitor as can, each serves its
-    /// part's nearest pin, and no two would do better traded.
+    /// part's nearest pin, and no trade of two would leave fewer far.
     #[test]
     fn no_trade_is_left_that_helps() {
         let mut state = 11u64;
@@ -1116,13 +1166,58 @@ mod tests {
                 assert_eq!(now, to(i, mine), "{case}: {i}");
                 for j in 0..i {
                     let theirs = part[of[j]];
-                    let traded = to(i, theirs).max(to(j, mine));
-                    assert!(now.max(d(j, of[j])) <= traded, "{case}: {i} and {j}");
+                    let far =
+                        |a: u64, b: u64| [a, b].iter().filter(|d| **d > FAR_NM.pow(2)).count();
+                    let traded = far(to(i, theirs), to(j, mine));
+                    assert!(far(now, d(j, of[j])) <= traded, "{case}: {i} and {j}");
                 }
                 for q in (0..parts).filter(|q| on(mine) > 1 || on(*q) == 0) {
                     assert!(now <= to(i, q), "{case}: {i} could go to {q}");
                 }
             }
+        }
+    }
+
+    /// Sharing out is the nearest pair first, of a part and a capacitor
+    /// with neither taken, worked out the plain way.
+    #[test]
+    fn sharing_takes_the_nearest_pair_first() {
+        let mut state = 5u64;
+        let mut next = |n: i64| {
+            state = (state.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1);
+            ((state >> 33) as i64).rem_euclid(n)
+        };
+        for case in 0..300 {
+            let parts = 1 + next(8) as usize;
+            let part: Vec<usize> = (0..parts)
+                .flat_map(|p| vec![p; 1 + next(3) as usize])
+                .collect();
+            let mut at = |n: usize| -> Vec<Point> {
+                (0..n)
+                    .map(|_| Point::new(next(40 * MM), next(40 * MM)))
+                    .collect()
+            };
+            let (pins, caps) = (at(part.len()), at(1 + case % 12));
+            let near = Nearby::of(&caps, &pins, &part);
+            let mut got = vec![0; caps.len()];
+            near.share(&mut got);
+            let mut all: Vec<(u64, usize, usize)> = (0..caps.len())
+                .flat_map(|c| (0..pins.len()).map(move |p| (c, p)))
+                .map(|(c, p)| (near.d2(c, p), c, p))
+                .collect();
+            all.sort_unstable();
+            let mut want: Vec<Option<usize>> = vec![None; caps.len()];
+            let mut has = vec![false; parts];
+            for &(_, c, p) in &all {
+                if want[c].is_none() && !has[part[p]] {
+                    (want[c], has[part[p]]) = (Some(p), true);
+                }
+            }
+            for &(_, c, p) in &all {
+                want[c].get_or_insert(p);
+            }
+            let want: Vec<usize> = want.into_iter().flatten().collect();
+            assert_eq!(got, want, "{case}");
         }
     }
 
