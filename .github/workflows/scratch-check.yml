@@ -1,0 +1,42 @@
+name: scratch check
+on:
+  push:
+    branches: ['cox/scratch-r60i-*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  released:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh release download v0.13.7 -p '*x86_64-unknown-linux-musl.tar.gz' -D dl
+          mkdir x && tar xzf dl/*.tar.gz -C x
+          bash two.sh ryucad "$(realpath $(find x -name ryucad -type f))"
+  sockets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        p: [ryucad, ryueda, ryudfm, ryuplm]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build -p ${{ matrix.p }}
+      - run: bash two.sh ${{ matrix.p }} $PWD/target/debug/${{ matrix.p }}
+  window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build -p ryucad
+      - run: cargo test -p ryucad-app --test scratch_lost -- --nocapture --test-threads=1
