@@ -342,6 +342,19 @@ impl Walk {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Called by this thread's next walk made ahead of the lock.
+    static WALKING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+fn walked_ahead() {
+    #[cfg(test)]
+    if let Some(f) = WALKING.take() {
+        f();
+    }
+}
+
 /// What `history.log` answers, worked out before it takes the daemon's
 /// lock (#2618, #2631), and what it was worked out from: under the lock
 /// each part is used only if that still holds ([`history`]).
@@ -452,7 +465,7 @@ pub(crate) fn ahead(
             _ if date && !uncommitted.is_empty() => walk,
             Some(h) => match walk.filter(|w| w.answer(h, limit).is_some()) {
                 Some(w) => Some(w),
-                None => Some(Arc::new(Walk::make(&repo, h, limit, || {}).ok()?)),
+                None => Some(Arc::new(Walk::make(&repo, h, limit, walked_ahead).ok()?)),
             },
             None => None,
         };
@@ -752,6 +765,28 @@ pub(crate) mod tests {
         assert!(slot.as_ref().unwrap().histories.kept.is_none(), "walked");
         git(dir.path(), &["add", "."]);
         git(dir.path(), &["commit", "-q", "-m", "two"]);
+        assert_eq!(date(&mut slot, &|_| {}), "2026-01-01");
+        assert_eq!(under_the_lock(&slot), (0, 0), "worked out under the lock");
+        // While another thread is in that walk, held here until it may end,
+        // the session answers another request.
+        slot.as_mut().unwrap().histories.kept = None;
+        let work = ask(&mut slot).expect("the date is read");
+        let (begun, has_begun) = std::sync::mpsc::channel();
+        let (go, may_end) = std::sync::mpsc::channel::<()>();
+        let walking = std::thread::spawn(move || {
+            WALKING.set(Some(Box::new(move || {
+                begun.send(()).unwrap();
+                may_end.recv().unwrap();
+            })));
+            work()
+        });
+        has_begun.recv().expect("the work walks");
+        let rails = call(&mut slot, "rail.list", json!({}));
+        assert!(rails.is_object() || rails.is_array(), "{rails}");
+        assert!(!walking.is_finished(), "answered while it walked");
+        go.send(()).unwrap();
+        let made = walking.join().unwrap();
+        made(slot.as_mut().unwrap());
         assert_eq!(date(&mut slot, &|_| {}), "2026-01-01");
         assert_eq!(under_the_lock(&slot), (0, 0), "worked out under the lock");
         // `history.log`'s longer walk serves it, and stays the one kept.
