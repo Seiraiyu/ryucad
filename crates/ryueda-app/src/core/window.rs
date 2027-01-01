@@ -16,6 +16,7 @@ use crate::core::people::{BoardView, People, SheetView};
 use crate::core::product::Eda;
 use crate::core::scene::{P, Scene};
 use ryu_app::canvas::Camera;
+use ryu_app::panel::table::Counted;
 use ryu_doc::error::{Code, Error, Result};
 use ryu_session::rpc::Answer;
 use ryueda::proto::{Call, Request};
@@ -359,6 +360,10 @@ pub struct Window {
     pub dark: bool,
     /// In millimetres; `None` fits the sheet at the next frame.
     pub camera: Option<Camera>,
+    /// The block and sheet to fit when they arrive (any of the block's
+    /// when none is named): until then the canvas draws the last sheet, and
+    /// its camera is that one's.
+    refit: Option<(String, Option<String>)>,
     /// A box to frame at the next frame (a show, a finding's Show).
     pub frame: Option<[P; 2]>,
     /// A reference to frame once the scene now asked for arrives (a
@@ -395,10 +400,10 @@ pub struct Window {
     /// Frames, notes, intent, pin numbers: `ryusch::paint::Layer::ALL`'s
     /// order.
     pub layers: [bool; 4],
-    pub findings: Findings,
-    pub instructions: Vec<Instruction>,
-    pub activity: Vec<Entry>,
-    pub props: Option<Properties>,
+    pub findings: Counted<Findings>,
+    pub instructions: Counted<Vec<Instruction>>,
+    pub activity: Counted<Vec<Entry>>,
+    pub props: Counted<Option<Properties>>,
     /// The last `check`'s state: `None` never run, `Some(false)` running.
     pub checked: Option<bool>,
     /// The participant's compare and the side drawn (design 688).
@@ -408,13 +413,13 @@ pub struct Window {
     /// A ghost or a revision's pick shown in Properties, never selected.
     pub described: Option<String>,
     /// The Changes tab: the compare's changes, while comparing.
-    pub changes: Option<Changes>,
+    pub changes: Counted<Option<Changes>>,
     changes_asked: bool,
     changes_again: bool,
     /// The History tab: `history.log`'s commits, or its refusal.
-    pub history: Option<History>,
+    pub history: Counted<Option<History>>,
     /// The merge in progress, if any (design 688, Conflict panel).
-    pub merge: Option<Merge>,
+    pub merge: Counted<Option<Merge>>,
     /// The revisions `--expect` names, from `project.info`.
     pub revisions: Revisions,
     /// A resolve was answered and the `project.info` after it isn't yet:
@@ -588,6 +593,7 @@ impl Window {
             scene_error: None,
             dark,
             camera: None,
+            refit: None,
             frame: None,
             frame_ref: None,
             selection: Vec::new(),
@@ -618,19 +624,19 @@ impl Window {
             flash: Flash::default(),
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             layers: [true; 4],
-            findings: Findings::default(),
-            instructions: Vec::new(),
-            activity: Vec::new(),
-            props: None,
+            findings: Counted::default(),
+            instructions: Counted::default(),
+            activity: Counted::default(),
+            props: Counted::default(),
             checked: None,
             blink: Blink::default(),
             compare_polled: None,
             described: None,
-            changes: None,
+            changes: Counted::default(),
             changes_asked: false,
             changes_again: false,
-            history: None,
-            merge: None,
+            history: Counted::default(),
+            merge: Counted::default(),
             revisions: Revisions::default(),
             revisions_due: false,
             held: None,
@@ -663,6 +669,11 @@ impl Window {
             #[cfg(test)]
             test: None,
         }
+    }
+
+    /// The writes this window has sent.
+    pub fn writes(&self) -> ryu_app::link::Writes {
+        self.link.writes()
     }
 
     pub fn me(&self) -> &str {
@@ -1262,7 +1273,7 @@ impl Window {
     /// --netlist` from the compared revision, one read at a time.
     pub fn ask_changes(&mut self) {
         let Some(rev) = self.blink.of.clone() else {
-            self.changes = None;
+            self.changes = None.into();
             return;
         };
         if self.changes_asked {
@@ -1271,7 +1282,7 @@ impl Window {
         }
         self.changes_asked = true;
         if self.changes.as_ref().is_none_or(|c| c.rev != rev) {
-            self.changes = Some(Changes::new(&rev));
+            self.changes = Some(Changes::new(&rev)).into();
         }
         // The boards' objects only when the project has a board (plan
         // 14.B).
@@ -1429,7 +1440,7 @@ impl Window {
     /// back to the working sheet (a commit writes no file, so nothing
     /// else redraws it) and a held resolve is dropped.
     fn merge_now(&mut self, m: Option<Merge>) {
-        self.merge = m;
+        self.merge = m.into();
         if self.merge.is_none() {
             self.held = None;
             self.back_to_working();
@@ -2170,7 +2181,7 @@ impl Window {
             .map_or_else(|| lists::board_kind(r).to_owned(), |o| o.kind.clone());
         let mut props = Properties::new(r);
         props.rows.push(("Kind".into(), kind));
-        self.props = Some(props);
+        self.props = Some(props).into();
         self.send(
             req(
                 "board.show",
@@ -2225,14 +2236,26 @@ impl Window {
         self.shown.layer = layer;
         if moved {
             self.camera = None;
+            self.refit = (self.shown.block.clone()).map(|b| (b, self.shown.sheet.clone()));
         }
         self.ask_scene();
         self.view.due();
     }
 
     /// A sheet chosen in the Navigator: shown, its tile in front of the
-    /// Board's.
+    /// Board's. Another sheet than the drawn one is fitted, as stepping to
+    /// it does (#2247); the drawn one chosen again stays where it is.
     pub fn choose_sheet(&mut self, block: String, sheet: Option<String>, layer: Option<String>) {
+        let drawn = self.scene.as_ref().filter(|sc| sc.block == block);
+        // No sheet named is the block's first.
+        let next = (sheet.clone())
+            .or_else(|| drawn.and_then(|sc| sc.sheets.first().map(|(s, _)| s.clone())));
+        if drawn.is_none_or(|sc| Some(&sc.sheet) != next.as_ref()) {
+            self.camera = None;
+            self.refit = Some((block.clone(), next));
+        } else {
+            self.refit = None;
+        }
         self.show(Some(block), sheet, layer);
         self.front_sheet();
     }
@@ -2246,6 +2269,7 @@ impl Window {
         let n = sc.sheets.len() as isize;
         let j = (i as isize + by).rem_euclid(n) as usize;
         let next = sc.sheets[j].0.clone();
+        self.refit = Some((sc.block.clone(), Some(next.clone())));
         let (block, layer) = (self.shown.block.clone(), self.shown.layer.clone());
         self.camera = None;
         self.show(block, Some(next), layer);
@@ -2661,7 +2685,8 @@ impl Window {
                 .map(|p| p.side.as_str())
                 .or(self.blink.of.as_deref()),
             ghost,
-        ));
+        ))
+        .into();
         self.described = Some(r);
     }
 
@@ -2718,7 +2743,7 @@ impl Window {
 
     fn ask_props(&mut self) {
         let Some(r) = self.selection.last().cloned() else {
-            self.props = None;
+            self.props = None.into();
             return;
         };
         if self.board_of(&r).is_some() {
@@ -2733,7 +2758,7 @@ impl Window {
             .as_ref()
             .and_then(|sc| sc.name_of(&r))
             .map(str::to_owned);
-        self.props = Some(props);
+        self.props = Some(props).into();
         // A label, port flag or rail symbol names its net in the scene;
         // its reference holds IDs (`label:port:<id>@u4/10`), not the net.
         let drawn_net = self
@@ -3054,7 +3079,7 @@ impl Window {
                     Why::Changes { .. } => self.changes_read(),
                     Why::History => {
                         self.history =
-                            Some(History::failed(&crate::core::scene::code_word(e.code)));
+                            Some(History::failed(&crate::core::scene::code_word(e.code))).into();
                     }
                     Why::MergeStatus => {
                         self.merge_now(Merge::answered(self.merge.as_ref(), Err(e)));
@@ -3091,6 +3116,13 @@ impl Window {
                     self.ask_all();
                 }
                 let moved = self.scene.as_ref().is_none_or(|o| o.block != sc.block);
+                let refit = (self.refit.as_ref()).is_some_and(|(block, sheet)| {
+                    *block == sc.block && sheet.as_ref().is_none_or(|s| *s == sc.sheet)
+                });
+                if refit {
+                    self.refit = None;
+                    self.camera = None;
+                }
                 if self.flash_on {
                     self.flash.arrived(self.scene.as_ref(), &sc, now);
                 }
@@ -3196,11 +3228,11 @@ impl Window {
             }
             Why::Instructions(b) => {
                 if self.shown.block.as_deref() == Some(b.as_str()) {
-                    self.instructions = lists::instructions(&v);
+                    self.instructions = lists::instructions(&v).into();
                 }
             }
             Why::Drop => self.dropped(&v),
-            Why::Activity => self.activity = lists::activity(&v),
+            Why::Activity => self.activity = lists::activity(&v).into(),
             Why::Comments => self.comments.read(&v),
             Why::BoardRules => {
                 self.rules.read(&v);
@@ -3260,8 +3292,9 @@ impl Window {
                 if self.documents.board.as_deref() == Some(b.as_str())
                     && self.documents.chosen.as_deref() == Some(d.as_str()) =>
             {
-                (self.documents.findings, self.documents.scores) =
-                    crate::core::documents::findings(&v, &d);
+                let (found, scores) = crate::core::documents::findings(&v, &d);
+                self.documents.findings = found.into();
+                self.documents.scores = scores;
             }
             Why::DocEdit(_) => {
                 self.documents.saving = false;
@@ -3379,7 +3412,7 @@ impl Window {
                     p.board_owner(
                         &v,
                         scene.and_then(|s| s.owners.get(&r)),
-                        scene.map_or(&[], |s| &s.findings),
+                        scene.map_or(&[][..], |s| &s.findings[..]),
                     );
                 }
             }
@@ -3398,7 +3431,7 @@ impl Window {
                 }
                 self.landed(&v["view"]);
             }
-            Why::History => self.history = Some(History::read(&v)),
+            Why::History => self.history = Some(History::read(&v)).into(),
             Why::Changes { rev, part } => {
                 if let Some(c) = self.changes.as_mut().filter(|c| c.rev == rev) {
                     match part {
@@ -3693,6 +3726,7 @@ impl Window {
         self.shown.sheet = v.sheet.clone();
         self.shown.layer = v.layer.clone();
         self.camera = v.camera.map(from_nm);
+        self.refit = None;
         if place_moved {
             self.ask_scene();
         }
@@ -4778,7 +4812,7 @@ pub(crate) mod tests {
             ], "revision": "b"})
         };
         let mut w = on_a_sheet();
-        w.instructions = lists::instructions(&list("held"));
+        w.instructions = lists::instructions(&list("held")).into();
         w.start_drag("top/r1", [5.0, 0.0]);
         w.drop_drag([4, 0]);
         w.answer_for_test("layout.place", list("not_held"));
@@ -5290,6 +5324,57 @@ pub(crate) mod tests {
             (Some("HEAD"), Some("dark"))
         );
         assert!(p.get("compare").is_none());
+    }
+
+    /// #2247: another sheet chosen in the Navigator, or stepped to, is
+    /// fitted when it arrives: until then the canvas draws the last sheet,
+    /// and keeps a camera for it. The drawn sheet chosen again stays.
+    #[test]
+    fn another_sheet_shown_is_fitted_and_the_same_one_stays() {
+        let small = crate::core::scene::tests::small;
+        let io = || {
+            let mut v = small();
+            v["sheet"] = json!("s2");
+            v["name"] = json!("IO");
+            v
+        };
+        let at = |x: f64| Camera {
+            centre: [x, 0.0],
+            zoom: 40.0,
+        };
+        let mut w = Window::for_test();
+        w.answer_for_test("scene", small());
+        w.moved(at(5.0));
+        for sheet in [Some("s1".to_owned()), None] {
+            w.choose_sheet("top".into(), sheet, None);
+            assert_eq!(w.camera, Some(at(5.0)), "the drawn sheet stays");
+            w.answer_for_test("scene", small());
+            assert_eq!(w.camera, Some(at(5.0)), "and once it is drawn again");
+        }
+        type Go = fn(&mut Window);
+        let to_io: [Go; 2] = [
+            |w| w.choose_sheet("top".into(), Some("s2".into()), None),
+            |w| w.step_sheet(1),
+        ];
+        for go in to_io {
+            go(&mut w);
+            assert_eq!(w.camera, None);
+            // A frame before the answer: the canvas fits the last sheet.
+            w.moved(at(7.0));
+            w.answer_for_test("scene", io());
+            assert_eq!(w.camera, None, "fitted to the sheet that came");
+            // Drawn, it keeps where it is moved to.
+            w.moved(at(9.0));
+            w.ask_scene();
+            w.answer_for_test("scene", io());
+            assert_eq!(w.camera, Some(at(9.0)));
+            // Back by the block's row, which is its first sheet.
+            w.choose_sheet("top".into(), None, None);
+            w.moved(at(9.0));
+            w.answer_for_test("scene", small());
+            assert_eq!(w.camera, None, "the block's first sheet");
+            w.moved(at(5.0));
+        }
     }
 
     #[test]
@@ -5811,7 +5896,7 @@ pub(crate) mod tests {
     #[test]
     fn show_theirs_on_a_board_row_asks_the_board_at_their_commit() {
         let mut w = Window::for_test();
-        w.merge = Some(Merge::of(
+        *w.merge = Some(Merge::of(
             json!({"step": "merge", "clean": false, "conflicts": [],
             "ours": {"commit": "o1"}, "theirs": {"commit": "t1"}, "base": {"commit": null}}),
         ));

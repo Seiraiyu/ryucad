@@ -44,6 +44,8 @@ pub struct App {
     /// What opens a link the frame asked for: the browser, or a test's
     /// record of it (#1967).
     pub opener: Box<dyn FnMut(&str)>,
+    /// Holds the window's close while a write is unanswered (#2628).
+    closing: ryu_app::closing::Closing,
     /// Whether a merge was in progress at the last frame (`None` before
     /// the first).
     merging: Option<bool>,
@@ -97,6 +99,7 @@ impl App {
             focused: true,
             recent: Vec::new(),
             opener: ryu_app::links::opener("ryueda-app", ryueda::browse::BROWSER),
+            closing: Default::default(),
             // Unknown until the first frame, which opens the Conflicts tile
             // or closes one a saved layout kept.
             merging: None,
@@ -426,7 +429,7 @@ impl App {
                 ui.colored_label(c, format!("lint {}", l.score))
                     .on_hover_text("The board's lint score of 100: the Findings tile lists why");
             }
-            if let Some(m) = &w.merge {
+            if let Some(m) = w.merge.as_ref() {
                 let c = if m.clean() {
                     ui.visuals().text_color()
                 } else {
@@ -512,7 +515,7 @@ impl App {
                     || w.root.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                match &w.merge {
+                match w.merge.as_ref() {
                     Some(m) => format!("{name} ({} in progress)", m.step()),
                     None => name,
                 }
@@ -680,6 +683,7 @@ impl App {
                     gpu,
                 };
                 self.tree.ui(&mut b, ui);
+                b.local.lint_rules.settle(b.w);
                 if let Some(r) = copy {
                     ctx.copy_text(r);
                 }
@@ -786,9 +790,18 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs for a hidden window too, which `ui` doesn't.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.logic(ctx, writes, Instant::now());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let gpu = frame.wgpu_render_state().cloned();
+        self.closing.shield(ui.ctx());
         self.frame(ui, gpu.as_ref());
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.window(ui.ctx(), writes, Instant::now());
         // Links open here, not in egui-winit: its `links` feature would
         // add a crate (#1967).
         for url in ryu_app::links::clicked(ui.ctx()) {

@@ -604,10 +604,14 @@ pub(crate) fn followed(
     f: &Feature,
     result: &crate::rebuild::PartResult,
 ) -> Vec<serde_json::Value> {
+    followed_in(asm, id, f, &Rebuilt(result))
+}
+
+fn followed_in(asm: &Id, id: &Id, f: &Feature, scope: &dyn Scope) -> Vec<serde_json::Value> {
     f.connectors()
         .into_iter()
         .filter_map(|(role, c)| {
-            let found = crate::connector::resolve(id, role, c, &Rebuilt(result)).ok()?;
+            let found = crate::connector::resolve(id, role, c, scope).ok()?;
             let t = found.followed?;
             let text = c.text();
             let prefix = text.rsplit_once('/').map_or("", |(p, _)| p);
@@ -960,6 +964,85 @@ pub fn check(
         .with("param", "b"));
     }
     Ok(())
+}
+
+/// [`check`], and what the connectors follow ([`followed`]). In a batch
+/// adding to one assembly ([`crate::growing`]) a mate is checked in the
+/// instances as placed, with no solve of the mates before it: a connector's
+/// frame is its instance's own, wherever the mates put it, and a solve
+/// never fails an instance (#1931). What
+/// that can't find sound is checked as alone, so a refusal is the same.
+pub(crate) fn checked(
+    session: &mut crate::session::Session,
+    part: &Id,
+    order: &[Id],
+    id: &Id,
+    f: &Feature,
+) -> Result<Vec<Value>> {
+    if let Some(found) = in_place(session, part, order, id, f) {
+        #[cfg(test)]
+        crate::growing::testing::CHECKED.set(crate::growing::testing::CHECKED.get() + 1);
+        return Ok(found);
+    }
+    check(session, part, order, id, f)?;
+    let out = followed(part, id, f, session.rebuilt(part)?);
+    if f.mate().is_some() && session.growing(part).is_some_and(|g| g.scope.is_none()) {
+        let r = session.rebuilt(part)?.clone();
+        let p = session.project().part(part)?;
+        let scope = crate::growing::InPlace::of(&r, |id| p.features.get(id)?.as_ref().ok());
+        if let Some(g) = session.growing(part) {
+            g.scope = scope;
+        }
+    }
+    Ok(out)
+}
+
+/// What mate `f`'s connectors follow, if it passes [`check`] in the
+/// instances a batch keeps as placed: `None` for whatever needs the
+/// assembly rebuilt to say.
+fn in_place(
+    session: &mut crate::session::Session,
+    part: &Id,
+    order: &[Id],
+    id: &Id,
+    f: &Feature,
+) -> Option<Vec<Value>> {
+    let m = f.mate()?;
+    if m.a.copy.is_some() || m.b.copy.is_some() {
+        return None;
+    }
+    session.growing(part)?.scope.as_ref()?;
+    crate::graph::check_order(session.project().part(part).ok()?, order, id, f).ok()?;
+    mate_values(id, m).ok()?;
+    limit_values(id, m).ok()?;
+    if out_of_limits(id, m).is_some() {
+        return None;
+    }
+    // Its instances placed, those the batch added since the last mate too.
+    for root in [&m.a.root, &m.b.root] {
+        if session.growing(part)?.scope.as_ref()?.has(root) {
+            continue;
+        }
+        let p = session.project().part(part).ok()?;
+        let i = p.features.get(root)?.as_ref().ok()?.instance()?.clone();
+        let at = (i.part.clone(), i.rev.clone());
+        let known = session.growing(part)?.scope.as_ref()?.model(&at).cloned();
+        let model = match known {
+            Some(m) => m,
+            None => session.model(&at.0, &at.1).ok()?,
+        };
+        let children = [(at.clone(), Ok(Arc::clone(&model)))].into();
+        let placed = crate::assembly::place(root, &i, &children).ok()?;
+        let s = session.growing(part)?.scope.as_mut()?;
+        s.keep_model(at, model);
+        s.put(root, placed);
+    }
+    let s = session.growing(part)?.scope.as_ref()?;
+    for (role, c) in f.connectors() {
+        let found = resolve(id, role, c, s).ok()?;
+        frame_ok(id, role, &found.frame).ok()?;
+    }
+    (m.a.root != m.b.root).then(|| followed_in(part, id, f, s))
 }
 
 /// Settles assembly `part`'s mates and instance patterns over the
@@ -2435,6 +2518,109 @@ pub(crate) mod tests {
         assert!(
             (t.x - 0.02).abs() < 1e-9 && (t.y - 0.01).abs() < 1e-9,
             "{t:?}"
+        );
+    }
+
+    /// #2514: a cylindrical face's connector is the foot of its part's
+    /// origin on its axis, wherever the face starts; the offsets the mate
+    /// help and the skill give, or the end circles, bring the ends
+    /// together. The issue's bore (from x = -30 mm, 6 mm off in y) and
+    /// shaft (from x = -40 mm).
+    #[test]
+    fn a_cylinders_connector_is_level_with_its_parts_origin() {
+        let (_dir, mut s) = project();
+        let mut faces = Vec::new();
+        for (part, solid, r, start, y) in
+            [("bored", "tube", 6, -30, 6), ("shaft", "rod", 5, -40, 0)]
+        {
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": part, "type": "cylinder", "id": solid,
+                       "params": {"radius": r, "height": 30},
+                       "placement": {"origin": [start, y, 0], "z": [1, 0, 0], "x": [0, 0, 1]}}),
+            )
+            .unwrap();
+            let v = call(&mut s, "inspect", json!({"part": part, "feature": solid})).unwrap();
+            let body = &v["bodies"][0];
+            let side = body["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["surface"]["type"] == "cylinder")
+                .unwrap()["name"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let end = body["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| {
+                    let x = e["curve"]["frame"]["origin"][0].as_f64();
+                    e["curve"]["type"] == "circle"
+                        && x.is_some_and(|x| (x - f64::from(start) * 1e-3).abs() < 1e-9)
+                })
+                .unwrap_or_else(|| panic!("no circle at the start in {body}"))["name"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            faces.push((side, end));
+        }
+        for (i, of, fixed) in [("base", "bored", true), ("pin", "shaft", false)] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        let at = |z: &str| json!({"origin": ["0 mm", "0 mm", z]});
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m1", "form": "revolute",
+                   "a": format!("frame/base/tube/{}", faces[0].0),
+                   "b": format!("frame/pin/rod/{}", faces[1].0)}),
+        )
+        .unwrap();
+        near(occurrence_origin(&mut s, "frame", "pin"), [0.0, 0.006, 0.0]);
+        let rep = call(&mut s, "rebuild", json!({"part": "frame"})).unwrap();
+        let m1 = rep["parts"][0]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == "m1")
+            .unwrap();
+        for c in ["a", "b"] {
+            let o = &m1["mate"]["frames"][c]["origin_m"];
+            near([0, 1, 2].map(|k| o[k].as_f64().unwrap()), [0.0, 0.006, 0.0]);
+        }
+        // The ends brought together by the offsets.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "m1",
+                   "a_offset": at("-30 mm"), "b_offset": at("-40 mm")}),
+        )
+        .unwrap();
+        near(
+            occurrence_origin(&mut s, "frame", "pin"),
+            [0.01, 0.006, 0.0],
+        );
+        // And by the circles there, with no offset.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "m1", "a_offset": {}, "b_offset": {},
+                   "a": format!("frame/base/tube/{}", faces[0].1),
+                   "b": format!("frame/pin/rod/{}", faces[1].1)}),
+        )
+        .unwrap();
+        near(
+            occurrence_origin(&mut s, "frame", "pin"),
+            [0.01, 0.006, 0.0],
         );
     }
 

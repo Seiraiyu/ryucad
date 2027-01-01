@@ -325,9 +325,15 @@ impl<L: Layout> Repo<L> {
     /// with `under` only that folder of it (`parts/<part>`). A commit
     /// changed it when it differs there from its first parent.
     pub fn log(&self, under: Option<&str>, limit: usize) -> Result<Vec<Value>> {
-        let Some(head) = self.head() else {
-            return Ok(Vec::new());
-        };
+        match self.head_commit() {
+            Some(head) => self.log_from(&head, under, limit),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// [`Repo::log`] as it was at the commit `head` (hex).
+    pub fn log_from(&self, head: &str, under: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+        let head = self.commit(head)?;
         let path = match under {
             Some(u) => format!("{}{u}", self.prefix),
             None => self.prefix.clone(),

@@ -111,6 +111,34 @@ fn terms(text: &str) -> Vec<&str> {
     out
 }
 
+/// A term's key and value, `None` for a bare word.
+type Term<'a> = (&'a str, Option<(&'a str, std::borrow::Cow<'a, str>)>);
+
+/// [`terms`] read, a unit after a space joined onto the number before it
+/// (`radius=25 mm`, as a feature's field is written, #1987).
+fn read_terms(text: &str) -> Vec<Term<'_>> {
+    let mut out: Vec<Term> = Vec::new();
+    // Where the last term ends, if it is a bare number.
+    let mut number: Option<usize> = None;
+    for t in terms(text) {
+        let start = t.as_ptr() as usize - text.as_ptr() as usize;
+        if let Some(end) = number.take()
+            && text[end..start].trim().is_empty()
+            && Unit::parse(t).is_some()
+            && let Some((_, Some((_, v)))) = out.last_mut()
+        {
+            v.to_mut().push_str(t);
+            continue;
+        }
+        let kv = t.split_once('=');
+        number = kv
+            .is_some_and(|(_, v)| v.parse::<f64>().is_ok())
+            .then_some(start + t.len());
+        out.push((t, kv.map(|(k, v)| (k, v.into()))));
+    }
+    out
+}
+
 /// A direction: `+x`, `-z`, `y`, or `[a, b, c]`, made unit.
 fn direction(text: &str, v: &str) -> Result<Vector3> {
     let axis = |s: &str| match s {
@@ -191,12 +219,13 @@ impl Query {
                 }
             }
         };
-        let all = terms(text);
+        let all = read_terms(text);
         if all.is_empty() {
             return Err(bad(text, text, "it has no terms"));
         }
-        for t in all {
-            let Some((k, v)) = t.split_once('=') else {
+        for (t, kv) in &all {
+            let t = *t;
+            let Some((k, v)) = kv.as_ref().map(|(k, v)| (*k, &**v)) else {
                 match t {
                     "edge" | "edges" => say(Kind::Edge, t)?,
                     "face" | "faces" => say(Kind::Face, t)?,
@@ -550,7 +579,9 @@ pub type Look<'a> = dyn FnMut(&str, &str) -> Result<(Query, Vec<Match>)> + 'a;
 
 /// Replaces every `query:` string in `v` (a request's fields, pointer
 /// `at`) by what it matches: inside an array, by every match in its
-/// place; anywhere else, by its one match. `look` finds the matches.
+/// place, each name once however many of them match it (#1987; an array
+/// with no query is left as it was given); anywhere else, by its one
+/// match. `look` finds the matches.
 pub fn expand(v: &mut Value, at: &str, look: &mut Look<'_>) -> Result<()> {
     match v {
         Value::String(s) if s.starts_with(PREFIX) => {
@@ -563,6 +594,8 @@ pub fn expand(v: &mut Value, at: &str, look: &mut Look<'_>) -> Result<()> {
         }
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
+            let is_query = |x: &Value| x.as_str().is_some_and(|s| s.starts_with(PREFIX));
+            let queried = items.iter().any(is_query);
             for (i, mut item) in std::mem::take(items).into_iter().enumerate() {
                 let here = format!("{at}/{i}");
                 match &item {
@@ -581,6 +614,10 @@ pub fn expand(v: &mut Value, at: &str, look: &mut Look<'_>) -> Result<()> {
                         out.push(item);
                     }
                 }
+            }
+            if queried {
+                let mut seen = std::collections::HashSet::new();
+                out.retain(|x: &Value| x.as_str().is_none_or(|s| seen.insert(s.to_owned())));
             }
             *items = out;
         }
@@ -654,6 +691,15 @@ mod parse_tests {
         Query::parse(t, k, Unit::Mm, &Env::empty())
     }
 
+    /// `t` parsed, said to be written `text`.
+    fn parse_as(t: &str, text: &str) -> Result<Query> {
+        let q = parse(t, None)?;
+        Ok(Query {
+            text: text.to_owned(),
+            ..q
+        })
+    }
+
     #[test]
     fn terms_read_as_a_query() {
         assert_eq!(terms("a=[1, 2, 3], b=c  d"), ["a=[1, 2, 3]", "b=c", "d"]);
@@ -670,6 +716,19 @@ mod parse_tests {
             panic!("{q:?}")
         };
         assert!((x - 0.012).abs() < 1e-15);
+        // A unit after a space is its number's (#1987), and nothing else's.
+        let q = parse("type=circle radius=25 mm z=1 in, x=2", None).unwrap();
+        assert!((q.radius.unwrap() - 0.025).abs() < 1e-15);
+        assert_eq!(q.at[1], None);
+        assert_eq!(q.at[2], Some(Coord::At(0.0254)));
+        assert_eq!(
+            parse("edge x=1.5 mm", None),
+            parse_as("edge x=1.5mm", "edge x=1.5 mm")
+        );
+        for t in ["edge x=1, mm", "edge x=max mm", "edge mm", "edge x=1 mm mm"] {
+            let e = parse(t, None).unwrap_err();
+            assert_eq!(e.details["term"], "mm", "{t}: {e}");
+        }
         // A vector is made unit; the caller's kind stands.
         let q = parse("parallel=[0, 0, 2]", Some(Kind::Edge)).unwrap();
         assert_eq!(q.parallel, Some(Vector3::new(0.0, 0.0, 1.0)));
@@ -801,6 +860,76 @@ mod tests {
             v["feature"]["groups"][0]["edges"].as_array().unwrap().len(),
             4
         );
+    }
+
+    /// Two queries that overlap, and a name beside a query that matches
+    /// it, write each name once, where it first stood (#1987). A list
+    /// with no query is the caller's.
+    #[test]
+    fn a_name_matched_twice_is_written_once() {
+        let found = |names: &[&str]| -> Vec<Match> {
+            let one = |n: &&str| Match {
+                reference: (*n).to_owned(),
+                solid: Id::parse("b", "solid").unwrap(),
+                entity: Value::Null,
+            };
+            names.iter().map(one).collect()
+        };
+        let q = Query::parse("edge", None, Unit::Mm, &Env::empty()).unwrap();
+        let mut look = |text: &str, _: &str| {
+            let names: &[&str] = match text {
+                "ab" => &["p/b/a", "p/b/b"],
+                _ => &["p/b/b", "p/b/c"],
+            };
+            Ok((q.clone(), found(names)))
+        };
+        let mut v = json!({"edges": ["p/b/c", "query:ab", "query:bc"], "skip": ["1", "1"]});
+        expand(&mut v, "", &mut look).unwrap();
+        assert_eq!(
+            v,
+            json!({"edges": ["p/b/c", "p/b/a", "p/b/b"], "skip": ["1", "1"]})
+        );
+    }
+
+    /// An edit's query reads the part as the features before the one
+    /// edited leave it (#1987): a later cut takes the boss's top edge
+    /// away, and the query still finds it.
+    #[test]
+    fn an_edits_query_reads_what_stands_before_the_feature() {
+        let (_dir, mut s) = housing();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "fillet", "id": "top", "radius": "2",
+                   "edges": ["query:type=circle radius=25 mm z=40 mm"]}),
+        )
+        .unwrap();
+        let file = |s: &mut crate::session::Session| {
+            let v = call(s, "feature.show", json!({"part": "housing", "id": "top"})).unwrap();
+            v["groups"][0]["edges"].clone()
+        };
+        let was = file(&mut s);
+        assert_eq!(was.as_array().unwrap().len(), 1);
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "box", "id": "lop", "operation": "cut",
+                   "targets": ["flange"], "params": {"x": "80", "y": "80", "z": "20"},
+                   "placement": {"origin": ["-40", "-40", "30"]}}),
+        )
+        .unwrap();
+        // As the part ends, nothing is at 40 mm.
+        assert!(matches(&mut s, "edges", "type=circle z=40mm").is_empty());
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "housing", "id": "top", "groups": [{"radius": "1",
+                   "edges": ["query:type=circle radius=25mm z=max"]}]}),
+        )
+        .unwrap();
+        assert_eq!(file(&mut s), was);
+        let r = call(&mut s, "rebuild", json!({"part": "housing"})).unwrap();
+        assert_eq!(r["parts"][0]["failed"], 0, "{r}");
     }
 
     #[test]

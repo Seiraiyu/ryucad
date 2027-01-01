@@ -106,6 +106,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - run: cargo fmt --all --check
+      # The full gate's shellcheck lines, read from full.yml itself so the
+      # two can't differ: ryuplm-v0.2.3-pre.1's gate failed on a script no
+      # pull request had checked.
+      - name: shellcheck, as the full gate runs it
+        if: ${{ !cancelled() }}
+        run: |
+          grep -E '^ +shellcheck ' .github/workflows/full.yml > "$RUNNER_TEMP/shellcheck.sh"
+          sh -ex "$RUNNER_TEMP/shellcheck.sh"
 
   clippy:
     # Not macOS: full.yml runs its clippy (see the header).

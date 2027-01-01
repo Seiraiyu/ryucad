@@ -36,7 +36,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// One JSON-RPC notification line, without the newline.
 pub fn line(method: &str, params: &Value) -> String {
-    json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string()
+    crate::rpc::said(json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string())
 }
 
 /// A subscribed connection's queue.

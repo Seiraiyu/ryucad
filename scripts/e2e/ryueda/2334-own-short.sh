@@ -34,9 +34,9 @@ case "$out" in
 esac
 # Something unrelated in the source: one track's width.
 pcb=../src/ryu_demo.kicad_pcb
-sed 's/(segment (start 130.51 110) (end 132.49 110) (width 0.25)/(segment (start 130.51 110) (end 132.49 110) (width 0.3)/' "$pcb" > pcb
-if cmp -s pcb "$pcb"; then echo "FAIL the source didn't change"; exit 1; fi
-mv pcb "$pcb"
+sed 's/(segment (start 130.51 110) (end 132.49 110) (width 0.25)/(segment (start 130.51 110) (end 132.49 110) (width 0.3)/' "$pcb" > edited
+if cmp -s edited "$pcb"; then echo "FAIL the source didn't change"; exit 1; fi
+mv edited "$pcb"
 run --no-daemon import update ryu_demo
 failed=0
 if grep -q -e net_short -e mine1 imports/ryu_demo.json; then

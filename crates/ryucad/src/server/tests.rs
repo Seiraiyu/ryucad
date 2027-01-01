@@ -3366,7 +3366,10 @@ fn a_panic_is_an_internal_error_and_drops_the_session() {
     assert!(slot.is_some());
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let e = guarded::<Value>(&mut slot, dir.path(), false, |_| panic!("boom")).unwrap_err();
+    let stopped = guarded::<Value>(&mut slot, dir.path(), false, |_| panic!("boom"));
+    let e = stopped
+        .expect_err("it stops")
+        .answer(None::<&mut Live>, None, None);
     std::panic::set_hook(prev);
     assert_eq!(
         (e.code, e.details["panic"].as_str()),
@@ -3374,6 +3377,145 @@ fn a_panic_is_an_internal_error_and_drops_the_session() {
     );
     assert!(slot.is_none());
     assert!(handle_safely(&mut slot, None, None, dir.path(), Request::PartList {}).is_ok());
+}
+
+/// A `batch` creating the parts `a` and `b`, which panics with `a`'s file
+/// written and `b`'s not, and its error (#2662). Somebody else saves
+/// `theirs`, each a file and its bytes, before the panic.
+fn stopped_batch(
+    root: &Path,
+    slot: &mut Option<Session>,
+    live: Option<&mut Live>,
+    theirs: &[(&str, &str)],
+) -> Error {
+    let ops = json!({"ops": [
+        {"method": "part.create", "params": {"part": "a"}},
+        {"method": "part.create", "params": {"part": "b"}},
+    ]});
+    let part = |p: &str| root.join("parts").join(p).join("part.json");
+    let saves = theirs
+        .iter()
+        .map(|(p, text)| (part(p), text.as_bytes().to_vec()));
+    ryu_doc::testing::panic_after_writing_and(&part("a"), saves.collect());
+    let req = Request::from_rpc("batch", Some(ops)).unwrap();
+    let e = handle_safely(slot, live, None, root, req).err();
+    let e = e.expect("it stops partway");
+    assert_eq!(e.code, Code::Internal);
+    assert_eq!(e.details["written"], json!(["parts/a/part.json"]));
+    assert_eq!(e.details["unwritten"], json!(["parts/b/part.json"]));
+    for named in ["parts/a/part.json", "but not parts/b/part.json"] {
+        assert!(e.message.contains(named), "{}", e.message);
+    }
+    e
+}
+
+#[test]
+fn a_write_stopped_partway_is_named_and_undone() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let ask = |live: &mut Live, slot: &mut Option<Session>, method: &str| {
+        let req = Request::from_rpc(method, Some(json!({}))).unwrap();
+        handle_safely(slot, Some(live), None, &root, req).map(|a| a.result)
+    };
+    ask(&mut live, &mut slot, "part.list").unwrap();
+    let e = stopped_batch(&root, &mut slot, Some(&mut live), &[]);
+    assert!(e.message.contains("`ryucad undo`"), "{}", e.message);
+    assert_eq!(live.log.entries().last().unwrap().method, "batch");
+    let parts = ask(&mut live, &mut slot, "part.list").unwrap();
+    assert_eq!(parts["parts"].as_array().unwrap().len(), 1);
+    ask(&mut live, &mut slot, "undo").unwrap();
+    assert!(!root.join("parts/a/part.json").exists());
+    let parts = ask(&mut live, &mut slot, "part.list").unwrap();
+    assert_eq!(parts["parts"], json!([]));
+}
+
+/// Somebody else's save between the request's write and the panic is
+/// theirs: the entry holds what the request wrote, and `undo` refuses.
+#[test]
+fn undoing_a_stopped_write_keeps_a_save_made_since() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let mut undo = |live: &mut Live| {
+        let req = Request::from_rpc("undo", Some(json!({}))).unwrap();
+        handle_safely(&mut slot, Some(live), None, &root, req).map(|a| a.result)
+    };
+    let theirs = r#"{"format": 1, "kind": "ryucad.part", "name": "theirs"}"#;
+    stopped_batch(&root, &mut None, Some(&mut live), &[("a", theirs)]);
+    let entry = live.log.entries().last().unwrap();
+    assert_eq!(entry.files[0].before, None);
+    let made = entry.files[0].after.as_deref().expect("it wrote the file");
+    assert!(!made.is_empty() && made != theirs.as_bytes());
+    let e = undo(&mut live).expect_err("their save stands");
+    assert_eq!(e.code, Code::UndoConflict);
+    assert_eq!(e.details["files"], json!(["parts/a/part.json"]));
+    let kept = std::fs::read_to_string(root.join("parts/a/part.json")).unwrap();
+    assert_eq!(kept, theirs);
+}
+
+/// A file the request never reached is nobody's but its saver's.
+#[test]
+fn a_file_a_stopped_write_never_reached_isnt_in_its_entry() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let theirs = r#"{"format": 1, "kind": "ryucad.part", "name": "theirs"}"#;
+    stopped_batch(&root, &mut None, Some(&mut live), &[("b", theirs)]);
+    let entry = live.log.entries().last().unwrap();
+    let paths: Vec<&str> = entry.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["parts/a/part.json"]);
+    let req = Request::from_rpc("undo", Some(json!({}))).unwrap();
+    handle_safely(&mut slot, Some(&mut live), None, &root, req).unwrap();
+    assert!(!root.join("parts/a/part.json").exists());
+    let kept = std::fs::read_to_string(root.join("parts/b/part.json")).unwrap();
+    assert_eq!(kept, theirs);
+}
+
+/// A file a stopped request had deleted comes back with `undo`, the same
+/// bytes.
+#[test]
+fn undoing_a_stopped_write_brings_back_a_deleted_file() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let mut ask = |live: &mut Live, method: &str, params: Value| {
+        let req = Request::from_rpc(method, Some(params)).unwrap();
+        handle_safely(&mut slot, Some(live), None, &root, req).map(|a| a.result)
+    };
+    ask(&mut live, "part.create", json!({"part": "p"})).unwrap();
+    let cube = json!({"part": "p", "id": "b", "type": "box", "params": {"x": 1, "y": 1, "z": 1}});
+    ask(&mut live, "feature.add", cube).unwrap();
+    // As somebody wrote it by hand: not the bytes ryucad would write.
+    let rel = "parts/p/features/b.json";
+    let at = rel.split('/').fold(root.clone(), |p, s| p.join(s));
+    let by_hand = std::fs::read_to_string(&at).unwrap() + "\n\n";
+    std::fs::write(&at, &by_hand).unwrap();
+    ryu_doc::testing::panic_after_writing(&at);
+    let ops = json!({"ops": [
+        {"method": "feature.delete", "params": {"part": "p", "id": "b"}},
+        {"method": "part.create", "params": {"part": "q"}},
+    ]});
+    let e = ask(&mut live, "batch", ops).expect_err("it stops partway");
+    assert_eq!(e.code, Code::Internal);
+    assert!(
+        e.details["written"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(rel))
+    );
+    assert!(!at.exists());
+    ask(&mut live, "undo", json!({})).unwrap();
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), by_hand);
+}
+
+#[test]
+fn a_write_stopped_partway_with_no_daemon_says_what_git_can_do() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let e = stopped_batch(&root, &mut None, None, &[]);
+    assert!(e.message.contains("`git restore <file>`"), "{}", e.message);
+    assert!(!e.message.contains("undo`"), "{}", e.message);
 }
 
 #[test]
@@ -3453,7 +3595,10 @@ fn a_participant_sets_its_own_mode() {
         json!({"mode": "annotate"}),
     )
     .unwrap();
-    assert_eq!(v, json!({"participant": h, "mode": "annotate"}));
+    assert_eq!(
+        v,
+        json!({"participant": h, "mode": "annotate", "seq": live.seq(&h)})
+    );
     assert_eq!(live.get(&h).unwrap().to_json()["mode"], "annotate");
     // No request sets another's: an agent sets only its own.
     call_live(
@@ -3869,10 +4014,61 @@ fn hello_registers_a_participant() {
                 "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
                 "xray": false, "see_through": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
-                "following": null, "orbit_about": null, "measure": null}])
+                "following": null, "orbit_about": null, "measure": null, "seq": 0}])
     );
-    let list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
+    // Announced once it had answered: the same, one announcement on.
+    let mut list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
+    assert_eq!(list["participants"][0]["seq"], 1);
+    list["participants"][0]["seq"] = json!(0);
     assert_eq!(list, r["session"]);
+}
+
+/// #2666: a window's answer says which announcement of its participant it
+/// is as of, so that it knows an older one that comes late. An agent's
+/// answers are as they were.
+#[test]
+fn a_windows_answer_is_numbered_as_its_notification_is() {
+    let (_dir, mut s) = fresh();
+    let mut live = Live::new();
+    let me = live.hello(live::Kind::Human, Some("Dana"), None).unwrap();
+    let sub = live.hub.subscribe(&me, &[Topic::Participants]);
+    let xray = |s: &mut Session, live: &mut Live, who: Option<&str>, on: bool| {
+        call_live(s, live, who, "xray.set", json!({"on": on})).unwrap()
+    };
+    let told = || {
+        let all = drained(&sub);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0]["params"]["participant"].clone()
+    };
+    let a = xray(&mut s, &mut live, Some(&me), true);
+    let first = told();
+    assert_eq!(first["xray"], true);
+    assert_eq!(a["seq"], first["seq"]);
+    // The number is all that is new: a client that ignores it is told
+    // what it always was.
+    let mut old = first.clone();
+    old.as_object_mut().unwrap().remove("seq");
+    assert_eq!(old, live.get(&me).unwrap().to_json());
+    assert!(a["seq"].as_u64().unwrap() > 0);
+    // One that changes nothing is as of the same.
+    let a = xray(&mut s, &mut live, Some(&me), true);
+    assert!(drained(&sub).is_empty());
+    assert_eq!(a["seq"], first["seq"]);
+    // An agent's change is a later one, its answer unnumbered.
+    let a = xray(&mut s, &mut live, None, false);
+    assert_eq!(a["participant"], json!(me));
+    assert_eq!(a.get("seq"), None);
+    let agents = a;
+    let of_me = (drained(&sub).into_iter())
+        .map(|n| n["params"]["participant"].clone())
+        .find(|p| p["id"] == json!(me))
+        .unwrap();
+    assert!(of_me["seq"].as_u64() > first["seq"].as_u64());
+    // The window's answer is the agent's with the number added.
+    let mut a = xray(&mut s, &mut live, Some(&me), false);
+    assert_eq!(a["seq"], of_me["seq"]);
+    a.as_object_mut().unwrap().remove("seq");
+    assert_eq!(a, agents);
 }
 
 #[test]
@@ -6421,6 +6617,29 @@ fn the_jlcmc_sheet_sums_each_mpn() {
         .unwrap();
     assert_eq!(e.cells[0], Cell::Text("SCR-8".into()));
     assert_eq!(e.cells[2], Cell::Text("Screw M3x8".into()));
+    // Two parts of one JLCMC number are one line to order: both numbers,
+    // and their total (#2009).
+    let mut number = |n: &str| {
+        let set = json!({"part": "edla-s1-m3-l8", "properties": {"number": n}});
+        call(&mut s, "props.set", set).unwrap();
+        crate::bom::flat_of(&mut s, "frame")
+    };
+    let mut two = number("SCR-8");
+    let theirs = number("SCR-9");
+    let screw = |f: &&ryupdm::bom::Flat| f.row.part.as_str() == "edla-s1-m3-l8";
+    let mut other = theirs.iter().find(screw).unwrap().clone();
+    other.row.part = Id::parse("other-screw", "part").unwrap();
+    other.total = 5;
+    two.push(other);
+    let sheet = crate::components::jlcmc::bom_sheet(&two).0.unwrap();
+    assert_eq!(sheet.lines.len(), 2, "{:?}", sheet.lines);
+    let e = sheet
+        .lines
+        .iter()
+        .find(|l| l.cells[1] == Cell::Text("EDLA-S1-M3-L8".into()))
+        .unwrap();
+    assert_eq!(e.cells[0], Cell::Text("SCR-8;SCR-9".into()));
+    assert_eq!(e.cells[3], Cell::Number("6".into()));
     // Counted in metres: no count to order, so left out and named.
     call(
         &mut s,
@@ -6499,6 +6718,29 @@ fn a_priced_workbook_has_numeric_prices_and_totals() {
     let a = crate::bom::read(&mut s, &ask(true)).unwrap().1;
     let b = crate::bom::read(&mut s, &ask(true)).unwrap().1;
     assert_eq!(a, b);
+}
+
+/// #2009: text longer than Excel takes in a cell is refused, naming the
+/// sheet and the cell; the CSV has no such bound.
+#[test]
+fn a_workbook_refuses_text_past_a_cell() {
+    let (_d, mut s, _c) = priced_frame();
+    let mut named = |n: usize, format: &str| {
+        let set = json!({"part": "edla-s1-m3-l8", "properties": {"name": "x".repeat(n)}});
+        call(&mut s, "props.set", set).unwrap();
+        call(
+            &mut s,
+            "bom.get",
+            json!({"part": "frame", "format": format}),
+        )
+    };
+    named(32_767, "xlsx").unwrap();
+    named(32_768, "csv").unwrap();
+    let e = named(32_768, "xlsx").unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam);
+    assert_eq!(e.details["sheet"], "Indented", "{:?}", e.details);
+    assert!(e.details["cell"].is_string());
+    assert_eq!(e.details["length"], 32_768);
 }
 
 /// ryucad 50.D: `bom.get` with `format: xlsx` answers the workbook's bytes
@@ -7117,4 +7359,81 @@ fn a_place_unlike_its_part_keeps_its_own_bodies() {
     let says = "1 of the occurrences have bodies unlike their part's";
     let detail = |v: &Value| v["detail"].as_str().unwrap().contains(says);
     assert!(detail(&v) && !detail(&same), "{v}");
+}
+
+/// #2507: a request for a few of an assembly's occurrences read every
+/// occurrence's path, twice, while it held the session, so a window that
+/// asks for a large assembly's meshes a few at a time paid for all of it
+/// each time. It reads those asked for.
+#[test]
+fn meshes_of_a_few_occurrences_look_at_a_few() {
+    use crate::assembly::looked;
+    let (_dir, mut s) = crate::assembly::tests::project();
+    let sub = json!({"part": "sub", "kind": "assembly"});
+    call(&mut s, "part.create", sub).unwrap();
+    let mut add = |part: &str, id: &str, of: &str| {
+        let of = json!({"part": part, "type": "instance", "id": id, "of": of});
+        call(&mut s, "feature.add", of).unwrap();
+    };
+    for i in 0..20 {
+        add("sub", &format!("i{i}"), ["bolt", "plate"][i % 2]);
+    }
+    for i in 0..20 {
+        add("frame", &format!("s{i}"), "sub");
+    }
+    let all = call(&mut s, "mesh.get", json!({"part": "frame"})).unwrap();
+    let all: Vec<Value> = all["occurrences"].as_array().unwrap().clone();
+    assert_eq!(all.len(), 400);
+    let ask = |s: &mut Session, few: &[&str]| {
+        let only = wanted(
+            None,
+            &few.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
+        );
+        looked::take();
+        mesh_pending(s, "frame", only.as_ref(), None);
+        let v = call(s, "mesh.get", json!({"part": "frame", "features": few}));
+        (v, looked::take())
+    };
+    // The first makes the lookup.
+    let few = ["s7/i3", "s19/i19", "s2/i10", "s2/i9", "s0/i0"];
+    ask(&mut s, &few).0.unwrap();
+    let (v, read) = ask(&mut s, &few);
+    let v = v.unwrap();
+    // In the model's order, whatever the request's, as the whole answer has
+    // them; each body once, labelled by the first that places it.
+    let want: Vec<&Value> = all
+        .iter()
+        .filter(|o| few.contains(&o["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        v["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        want
+    );
+    let labels: Vec<&Value> = (v["bodies"].as_array().unwrap().iter())
+        .map(|b| &b["feature"])
+        .collect();
+    assert_eq!(labels, [&json!("s0/i0/shank"), &json!("s2/i9/slab")]);
+    assert!(read < 40, "read {read} paths of 400 for five");
+    // The first path that places nothing is named: a subassembly's, one
+    // that only starts as an occurrence's does, one that goes on past it.
+    for bad in ["s7", "s7/i", "s7/i3/shank", "s7/i33", "/s7/i3", "x"] {
+        let (v, read) = ask(&mut s, &["s7/i3", bad, "zz"]);
+        let e = v.unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["occurrence"]),
+            (Code::NotFound, &json!(bad))
+        );
+        assert!(read < 40, "read {read} paths of 400 to refuse {bad}");
+    }
+    // An edit makes another model, with a lookup of its own.
+    let gone = json!({"part": "sub", "id": "i3"});
+    call(&mut s, "feature.delete", gone).unwrap();
+    let e = ask(&mut s, &few).0.unwrap_err();
+    assert_eq!(e.details["occurrence"], "s7/i3");
+    let v = ask(&mut s, &["s7/i4"]).0.unwrap();
+    assert_eq!(v["occurrences"][0]["path"], "s7/i4");
 }

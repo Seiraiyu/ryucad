@@ -277,6 +277,52 @@ fn released() -> (tempfile::TempDir, Session) {
     (dir, s)
 }
 
+/// #1940: healing the working import can't change a mass read at a fixed
+/// revision, whether the insert's or the one asked for, so the estimate's
+/// warning gives no command.
+#[test]
+fn an_estimate_at_a_fixed_revision_gives_no_command() {
+    let (dir, mut s) = board();
+    let r = dir.path().to_owned();
+    git(&r, &["init", "-q", "-b", "main"]);
+    let out = r.join("pcb.step").display().to_string();
+    must(&mut s, "export", json!({"part": "pcb", "out": out}));
+    must(&mut s, "import", json!({"path": out, "part": "plain"}));
+    must(
+        &mut s,
+        "props.set",
+        json!({"part": "plain", "properties": {"number": "100-0002"}}),
+    );
+    must(&mut s, "release.propose", json!({"part": "plain"}));
+    git(&r, &["add", "."]);
+    git(&r, &["commit", "-q", "-m", "plain A"]);
+    s.reload().unwrap();
+    must(&mut s, "part.create", json!({"part": "holder"}));
+    add(
+        &mut s,
+        "holder",
+        json!({"type": "insert", "id": "i", "of": "plain"}),
+    );
+    for (params, command) in [
+        (json!({"of": "plain"}), true),
+        (json!({"of": "plain", "rev": "HEAD"}), false),
+        (json!({"of": "holder"}), false),
+    ] {
+        let m = must(&mut s, "mass", params.clone());
+        let all = m["warnings"].as_array().unwrap();
+        let w = all.iter().find(|w| w["code"] == "mass_estimated");
+        let text = w.unwrap_or_else(|| panic!("{params}: {m}"))["message"]
+            .as_str()
+            .unwrap();
+        assert_eq!(text.contains("ryucad import convert"), command, "{text}");
+        assert_eq!(
+            text.contains("can't be healed from here"),
+            !command,
+            "{text}"
+        );
+    }
+}
+
 /// The hash of inserted solid `key` of `part` as its insert made it.
 fn solid_hash(s: &mut Session, part: &str, key: &str) -> String {
     let (insert, _) = key.split_once('/').unwrap();

@@ -7,13 +7,19 @@
 //! listed under the sheet, each with Show. Nothing here adds a view or a
 //! dimension: those are an agent's.
 
-use crate::core::drawings::{Camera, Pick};
+use crate::core::drawings::{Camera, Finding, Pick, Tile};
 use crate::core::workspace::Workspace;
 use crate::ui::form;
 use crate::ui::icon::Icon;
+use crate::ui::modes::allowed;
 use crate::ui::view::View;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense};
-use ryu_app::sheet::paint;
+use ryu_app::panel;
+use ryu_app::panel::table::{Act, Action, Cell, Column, Kept, Kind, Line, Table, Tone};
+use ryu_app::sheet::{on_paper, paint};
+
+/// The findings' lines, kept while they stay the same.
+pub type Lines = Kept<Vec<Finding>>;
 
 /// How far a click reaches, in screen points.
 const REACH: f64 = 6.0;
@@ -25,10 +31,10 @@ struct Dragging {
     from: [f64; 2],
 }
 
-pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
+pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View, kept: &mut Lines) {
     ws.show_drawings(None);
     let Some(part) = ws.drawings.part.clone() else {
-        ryu_app::panel::empty(
+        panel::empty(
             ui,
             Icon::DRAWING,
             "No part shown",
@@ -45,7 +51,7 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     };
     if list.entries.is_empty() {
         let line = format!("ryucad drawing create {part} main --views standard");
-        ryu_app::panel::empty(
+        panel::empty(
             ui,
             Icon::DRAWING,
             &format!("{part} has no drawings"),
@@ -153,7 +159,7 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         ),
         p => items_of(&sheet, p).map(|r| r.collect()),
     });
-    let accent = ui.visuals().selection.stroke.color;
+    let accent = on_paper(ui);
     let painter = ui.painter_at(rect);
     let screen = |p: [f64; 2], off: [f64; 2]| {
         let q = cam.to_screen([p[0] + off[0], p[1] + off[1]], px);
@@ -184,7 +190,7 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         );
     }
     if let Some(n) = &ws.drawings.note {
-        ui.colored_label(ui.visuals().warn_fg_color, n);
+        form::words(ui, &[(Tone::Warning, n.clone())]);
     }
     if let Some(e) = &ws.drawings.error {
         form::error(ui, e);
@@ -194,7 +200,7 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         .auto_shrink(false)
         .show(ui, |ui| {
             chosen_ui(ui, ws, view);
-            findings_ui(ui, ws, px);
+            findings_ui(ui, &mut ws.drawings, px, kept);
         });
 }
 
@@ -202,18 +208,20 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
 fn header(ui: &mut egui::Ui, ws: &mut Workspace, list: &crate::core::drawings::List) {
     let chosen = ws.drawings.first_choice();
     let mut choose = None;
-    ui.horizontal(|ui| {
+    let entry = |d: &str| list.entries.iter().find(|e| e.drawing == d);
+    let title = |e: &crate::core::drawings::Entry| match &e.error {
+        Some(_) => format!("{} (doesn't read)", e.drawing),
+        None => format!("{} ({})", e.drawing, e.name),
+    };
+    let controls = |ui: &mut egui::Ui| {
         let label = ui.label("Drawing");
-        let now = chosen.as_ref().map_or(String::new(), |(d, _)| d.clone());
+        let mut now = chosen.as_ref().map_or(String::new(), |(d, _)| d.clone());
         egui::ComboBox::from_id_salt("drawing choice")
-            .selected_text(&now)
+            .selected_text(entry(&now).map_or(now.clone(), title))
             .show_ui(ui, |ui| {
                 for e in &list.entries {
-                    let text = match &e.error {
-                        Some(_) => format!("{} (doesn't read)", e.drawing),
-                        None => format!("{} ({})", e.drawing, e.name),
-                    };
-                    if ui.selectable_label(e.drawing == now, text).clicked()
+                    let r = ui.selectable_value(&mut now, e.drawing.clone(), title(e));
+                    if r.clicked()
                         && let Some((k, _)) = e.sheets.first()
                     {
                         choose = Some((e.drawing.clone(), k.clone()));
@@ -223,17 +231,16 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, list: &crate::core::drawings::L
             .response
             .labelled_by(label.id);
         if let Some((d, k)) = &chosen
-            && let Some(e) = list.entries.iter().find(|e| &e.drawing == d)
+            && let Some(e) = entry(d)
         {
             let label = ui.label("Sheet");
+            let mut now = k.clone();
             egui::ComboBox::from_id_salt("drawing sheet")
                 .selected_text(k)
                 .show_ui(ui, |ui| {
                     for (s, name) in &e.sheets {
-                        if ui
-                            .selectable_label(s == k, format!("{s} ({name})"))
-                            .clicked()
-                        {
+                        let text = format!("{s} ({name})");
+                        if ui.selectable_value(&mut now, s.clone(), text).clicked() {
                             choose = Some((d.clone(), s.clone()));
                         }
                     }
@@ -252,7 +259,8 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, list: &crate::core::drawings::L
         if ws.drawings.loading || ws.drawings.writing() {
             ui.spinner();
         }
-    });
+    };
+    panel::section(ui, |ui| ui.horizontal_wrapped(controls));
     if let Some((d, k)) = choose {
         ws.choose_drawing(&d, &k);
     }
@@ -267,15 +275,16 @@ fn items_of(sheet: &crate::core::drawings::Sheet, pick: &Pick) -> Option<std::op
 }
 
 /// What was clicked: an entity with Copy reference and Show in model, an
-/// annotation with its text, or a dimension's form.
+/// annotation with its text, or a dimension's form (plain text where the
+/// mode doesn't let this window write).
 fn chosen_ui(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     let Some(pick) = ws.drawings.selected.clone() else {
         return;
     };
     match &pick {
         Pick::Entity { entity, view: v } => {
-            ui.horizontal(|ui| {
-                ui.label(format!("{entity} in {v}"));
+            panel::strip(ui, None, entity, &format!("in {v}"));
+            panel::buttons(ui, |ui| {
                 if ui.button("Copy reference").clicked() {
                     ui.ctx().copy_text(entity.clone());
                 }
@@ -289,88 +298,178 @@ fn chosen_ui(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
             });
         }
         Pick::View(v) => {
-            ui.label(format!("view {v}"));
+            let of = ws.drawings.sheet.as_ref().and_then(|s| s.view(v));
+            let kind = of.map_or(String::new(), |w| w.kind.clone());
+            panel::strip(ui, None, &format!("View {v}"), &kind);
         }
         Pick::Annotation(a) => {
             let note = ws.drawings.sheet.as_ref().and_then(|s| s.note(a)).cloned();
             if let Some(n) = &note {
-                ui.label(format!("{} {}: {}", n.kind, n.annotation, n.text));
-                if let Some(e) = &n.error {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
-                }
+                let title = format!("{} {}", n.kind, n.annotation);
+                panel::strip(ui, None, &title, &n.text);
+                let wrong: Vec<_> = n.error.iter().map(|e| (Tone::Bad, e.clone())).collect();
+                form::words(ui, &wrong);
             }
-            let gate = ws.control("drawing.edit");
-            let saving = ws.drawings.writing();
-            let mut keys = form::Keys::default();
-            let mut dirty = false;
-            if let Some(f) = &mut ws.drawings.form {
-                keys = form::grid(ui, ("dimension form", &f.annotation), |rows| {
-                    rows.text("Text", &mut f.text);
-                    rows.choice("Tolerance", &mut f.tolerance);
-                    if !["none", "basic", "reference"].contains(&f.tolerance.chosen.as_str()) {
-                        rows.text("Tolerance value", &mut f.value);
-                    }
-                    rows.text("Precision", &mut f.precision);
-                });
-                dirty = f.dirty();
-            }
-            if ws.drawings.form.is_some() {
-                let foot = form::foot(
-                    ui,
-                    dirty,
-                    saving,
-                    ("Apply to dimension", "Revert dimension"),
-                    &gate,
-                );
-                if foot.revert || keys.revert {
-                    if let Some(f) = &mut ws.drawings.form {
-                        f.revert();
-                    }
-                } else if (foot.apply || (keys.apply && dirty))
-                    && !matches!(gate, crate::core::modes::Gate::Refuse(_))
-                {
-                    ws.save_drawing_dimension();
-                }
-            }
+            dimension(ui, ws);
         }
     }
 }
 
-/// The sheet's findings, each with Show: the view or annotation it names
-/// chosen and framed.
-fn findings_ui(ui: &mut egui::Ui, ws: &mut Workspace, px: [f64; 2]) {
-    let Some(sheet) = ws.drawings.sheet.clone() else {
+/// The chosen dimension's form.
+fn dimension(ui: &mut egui::Ui, ws: &mut Workspace) {
+    let gate = ws.control("drawing.edit");
+    let edit = allowed(&gate);
+    let saving = ws.drawings.writing();
+    let Some(f) = &mut ws.drawings.form else {
         return;
     };
-    if sheet.findings.is_empty() {
-        ui.weak("No findings");
+    let keys = form::pairs(ui, ("dimension form", &f.annotation), edit, |rows| {
+        rows.text("Text", &mut f.text);
+        rows.choice("Tolerance", &mut f.tolerance);
+        let kind = match edit {
+            true => &f.tolerance.chosen,
+            false => &f.tolerance.read,
+        };
+        if !["none", "basic", "reference"].contains(&kind.as_str()) {
+            rows.text("Tolerance value", &mut f.value);
+        }
+        rows.text("Precision", &mut f.precision);
+    });
+    let dirty = f.dirty();
+    let names = ("Apply to dimension", "Revert dimension");
+    let foot = form::acts(ui, dirty, saving, names, "Enter in a field", &gate);
+    if foot.revert || keys.revert {
+        f.revert();
+    } else if (foot.apply || (keys.apply && dirty)) && edit {
+        ws.save_drawing_dimension();
+    }
+}
+
+/// The sheet's findings: a row picked is written in full below, and its
+/// eye chooses and frames the view or annotation it names.
+fn findings_ui(ui: &mut egui::Ui, t: &mut Tile, px: [f64; 2], kept: &mut Lines) {
+    let Some(sheet) = &t.sheet else {
+        return;
+    };
+    let all = &sheet.findings;
+    panel::strip(ui, None, "Findings", &all.len().to_string());
+    if all.is_empty() {
+        form::words(
+            ui,
+            &[(Tone::Weak, "Nothing to see to on this sheet".into())],
+        );
         return;
     }
-    ui.label(format!("Findings ({})", sheet.findings.len()));
-    for f in &sheet.findings {
-        ui.horizontal(|ui| {
-            let c = match f.severity.as_str() {
-                "error" => ui.visuals().error_fg_color,
-                _ => ui.visuals().warn_fg_color,
-            };
-            ui.colored_label(c, &f.code);
-            ui.label(&f.message);
-            let pick = f
-                .annotation
-                .clone()
-                .map(Pick::Annotation)
-                .or_else(|| f.view.clone().map(Pick::View));
-            if let Some(p) = pick
-                && ui.button("Show").clicked()
-            {
-                if let Some(b) = items_of(&sheet, &p).and_then(|r| sheet.bounds_of(r)) {
-                    let size = [b[1][0] - b[0][0] + 20.0, b[1][1] - b[0][1] + 20.0];
-                    let mut cam = Camera::fit(size, px);
-                    cam.centre = [(b[0][0] + b[1][0]) / 2.0, (b[0][1] + b[1][1]) / 2.0];
-                    ws.drawings.camera = Some(cam);
-                }
-                ws.drawings.choose(Some(p));
-            }
-        });
+    kept.keep(all.clone(), || {
+        (all.iter())
+            .map(|f| {
+                let tone = match f.severity.as_str() {
+                    "error" => Tone::Bad,
+                    _ => Tone::Warning,
+                };
+                let mut l = Line::new([Cell::from(&*f.code), Cell::from(&*f.message)]);
+                l.mark = Some((tone, f.severity.clone()));
+                l
+            })
+            .collect()
+    });
+    let chosen = (t.finding.as_ref()).and_then(|f| all.iter().position(|x| x == f));
+    let shown = |k: usize| chosen == Some(k) && t.selected.is_some() && t.selected == all[k].pick();
+    let name = |k: usize| {
+        let on = if shown(k) { "Stop showing" } else { "Show" };
+        let at = all[k].annotation.as_ref().or(all[k].view.as_ref());
+        format!("{on} {}", at.map_or("", |a| a.as_str()))
+    };
+    let actions = [Action {
+        icon: Icon::EYE,
+        name: &name,
+        note: "What this finding is about, on the sheet",
+    }];
+    let acts = |k: usize, _: usize| match all[k].pick() {
+        None => Act::No,
+        Some(_) if shown(k) => Act::On(Icon::EYE),
+        Some(_) => Act::Do(Icon::EYE),
+    };
+    let columns = [
+        Column::new("What", Kind::Text),
+        Column::new("Message", Kind::Name),
+    ];
+    let seen = Table::new("drawing findings", &columns)
+        .pick(chosen)
+        .actions(&actions)
+        .acts(&acts)
+        .show(ui, kept);
+    if let Some(f) = chosen.map(|k| &all[k]) {
+        form::words(ui, &[(Tone::Plain, format!("{}: {}", f.code, f.message))]);
+    }
+    if let Some(k) = seen.picked {
+        t.finding = Some(all[k].clone());
+    }
+    if let Some((k, _)) = seen.action {
+        if shown(k) {
+            t.choose(None);
+            return;
+        }
+        let f = all[k].clone();
+        let pick = f.pick();
+        let at = (pick.as_ref()).and_then(|p| sheet.bounds_of(items_of(sheet, p)?));
+        if let Some(b) = at {
+            let size = [b[1][0] - b[0][0] + 20.0, b[1][1] - b[0][1] + 20.0];
+            let mut cam = Camera::fit(size, px);
+            cam.centre = [(b[0][0] + b[1][0]) / 2.0, (b[0][1] + b[1][1]) / 2.0];
+            t.camera = Some(cam);
+        }
+        t.finding = Some(f);
+        t.choose(pick);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::drawings::Sheet;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn a_findings_eye_chooses_what_it_names_and_a_row_is_read_in_full() {
+        let finding = |code: &str, view: Option<&str>| Finding {
+            code: code.into(),
+            severity: "warning".into(),
+            message: format!("{code} says what is wrong"),
+            view: view.map(str::to_owned),
+            ..Finding::default()
+        };
+        let sheet = Sheet {
+            findings: vec![finding("dwg_a", Some("v1")), finding("dwg_b", None)],
+            ..Sheet::default()
+        };
+        let t = Tile {
+            sheet: Some(sheet),
+            ..Tile::default()
+        };
+        let mut h = Harness::builder()
+            .with_size([420.0, 260.0])
+            .with_context_setup(crate::ui::fonts::install)
+            .build_ui_state(
+                |ui, (t, kept): &mut (Tile, Lines)| findings_ui(ui, t, [400.0, 300.0], kept),
+                (t, Lines::default()),
+            );
+        h.run();
+        h.get_by_label("Findings, 2");
+        // Only the one that names something has an eye.
+        assert_eq!(h.query_all_by_label_contains("Show ").count(), 1);
+        h.get_by_label("Show v1").click();
+        h.run();
+        assert_eq!(h.state().0.selected, Some(Pick::View("v1".into())));
+        h.get_by_label("dwg_a: dwg_a says what is wrong");
+        h.get_by_label("Stop showing v1").click();
+        h.run();
+        assert_eq!(h.state().0.selected, None);
+        // The other is read by its row.
+        h.get_by_label_contains("dwg_b, ").click();
+        h.run();
+        h.get_by_label("dwg_b: dwg_b says what is wrong");
+        assert_eq!(h.state().0.selected, None);
     }
 }

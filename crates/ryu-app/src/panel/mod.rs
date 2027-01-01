@@ -8,7 +8,7 @@
 //! names a product.
 
 use crate::icon::{self, Icon, Ink};
-use crate::style::{Palette, palette, rgb};
+use crate::style::{ON_BACKGROUND, Palette, held, palette, rgb};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Color32, FontId, Galley, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -34,6 +34,16 @@ fn line(ui: &Ui, text: &str, bold: bool, colour: Color32, width: f32) -> Arc<Gal
     } else {
         egui::TextFormat::simple(font, colour)
     };
+    laid(ui, text, format, width)
+}
+
+/// [`line`] in the monospace font: a commit, a setting's name.
+fn code(ui: &Ui, text: &str, colour: Color32, width: f32) -> Arc<Galley> {
+    let format = egui::TextFormat::simple(FontId::monospace(TEXT), colour);
+    laid(ui, text, format, width)
+}
+
+fn laid(ui: &Ui, text: &str, format: egui::TextFormat, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
     ui.fonts_mut(|f| f.layout_job(job))
@@ -62,6 +72,7 @@ enum Lead<'a> {
     None,
     Icon(Icon),
     Badge(Badge<'a>),
+    Person(Color32, Icon),
 }
 
 /// A small sign at the start of a heading: an annotation's number in its
@@ -87,6 +98,12 @@ pub fn badged(ui: &mut Ui, badge: Badge, title: &str, right: &str) -> Response {
     heading(ui, Lead::Badge(badge), title, right, 0.0)
 }
 
+/// A [`strip`] for someone's turn: a dot in their colour, and whether they
+/// are a person or an agent.
+pub fn person(ui: &mut Ui, colour: Color32, icon: Icon, name: &str, right: &str) -> Response {
+    heading(ui, Lead::Person(colour, icon), name, right, 0.0)
+}
+
 /// A section that can be put away: a [`strip`] with a small arrow at its
 /// right, and `add` below it while it is open. Only the arrow is pressed.
 /// Whether it is open is kept, by `id`, while the window is.
@@ -100,29 +117,43 @@ pub fn fold<R>(
 ) -> Option<R> {
     let id = ui.scope_id().with(("fold", id));
     let mut open = ui.data_mut(|d| *d.get_temp_mut_or(id, open));
-    let size = icon::button_size(14.0);
-    let lead = icon.map_or(Lead::None, Lead::Icon);
-    let rect = heading(ui, lead, title, right, size.x + 4.0).rect;
-    let after = ui.cursor();
-    let at = pos2(rect.right() - SIDE - size.x, rect.center().y - size.y / 2.0);
-    let b = egui::UiBuilder::new().scope_id(id.with("arrow"));
     let (glyph, verb) = match open {
         true => (Icon::CARET_DOWN, "Close"),
         false => (Icon::CARET_RIGHT, "Open"),
     };
     let name = format!("{verb} {title}");
-    let pressed = ui
-        .scope_builder(b.max_rect(Rect::from_min_size(at, size)), |ui| {
-            icon::button(ui, glyph, 14.0, &name, &name, false, Ok(())).clicked()
-        })
-        .inner;
-    ui.advance_cursor_after_rect(rect);
-    debug_assert_eq!(ui.cursor().top(), after.top());
-    if pressed {
+    if acting(ui, icon, (title, right), glyph, &name, &name) {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
     open.then(|| add(ui))
+}
+
+/// A [`strip`] with one small button at its right, `name` said for it:
+/// whether it was pressed.
+pub fn acting(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    (title, right): (&str, &str),
+    glyph: Icon,
+    name: &str,
+    tip: &str,
+) -> bool {
+    let id = ui.scope_id().with(("strip", title));
+    let size = icon::button_size(14.0);
+    let lead = icon.map_or(Lead::None, Lead::Icon);
+    let rect = heading(ui, lead, title, right, size.x + 4.0).rect;
+    let after = ui.cursor();
+    let at = pos2(rect.right() - SIDE - size.x, rect.center().y - size.y / 2.0);
+    let b = egui::UiBuilder::new().scope_id(id);
+    let pressed = ui
+        .scope_builder(b.max_rect(Rect::from_min_size(at, size)), |ui| {
+            icon::button(ui, glyph, 14.0, name, tip, false, Ok(())).clicked()
+        })
+        .inner;
+    ui.advance_cursor_after_rect(rect);
+    debug_assert_eq!(ui.cursor().top(), after.top());
+    pressed
 }
 
 fn heading(ui: &mut Ui, lead: Lead, title: &str, right: &str, room: f32) -> Response {
@@ -154,6 +185,15 @@ fn heading(ui: &mut Ui, lead: Lead, title: &str, right: &str, room: f32) -> Resp
             let at = Rect::from_center_size(at, egui::Vec2::splat(16.0));
             icon::paint(ui.painter(), at, i, &p, ink);
             x += 22.0;
+        }
+        Lead::Person(colour, i) => {
+            let dot = egui::pos2(x + 4.0, at.y);
+            // Someone's colour may be too near the strip's, as olive on black.
+            let colour = held(colour, rgb(p.strip), ON_BACKGROUND);
+            ui.painter().circle_filled(dot, 4.0, colour);
+            let sign = Rect::from_center_size(egui::pos2(x + 22.0, at.y), egui::Vec2::splat(14.0));
+            icon::paint(ui.painter(), sign, i, &p, ink);
+            x += 36.0;
         }
         Lead::Badge(b) => {
             let (fill, edge, ink) = match p.icon {
@@ -277,6 +317,24 @@ fn one(ui: &mut Ui, p: &Palette, i: Item) -> Response {
     }
 }
 
+/// The edge round a field: the accent where what is typed in it isn't
+/// applied, red where it can't be.
+pub fn edge(ui: &Ui, field: &Response, typed: &table::Typed) {
+    let p = palette(ui);
+    let colour = match typed {
+        table::Typed::Same => return,
+        table::Typed::Changed => rgb(p.accent),
+        table::Typed::Wrong(_) => rgb(p.danger),
+    };
+    let round = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_stroke(
+        field.rect,
+        round,
+        Stroke::new(1.5, colour),
+        StrokeKind::Inside,
+    );
+}
+
 /// Labels and values in two columns, each a call.
 pub struct Pairs {
     /// How wide the labels' column is.
@@ -310,10 +368,7 @@ impl Pairs {
     ) -> Response {
         let r = self.row(ui, label, changed, |ui, _| add(ui));
         if changed {
-            let edge = Stroke::new(1.5, rgb(palette(ui).accent));
-            let round = ui.visuals().widgets.inactive.corner_radius;
-            ui.painter()
-                .rect_stroke(r.rect, round, edge, StrokeKind::Inside);
+            edge(ui, &r, &table::Typed::Changed);
         }
         r
     }
@@ -463,6 +518,37 @@ pub fn slider(ui: &mut Ui, f: &mut f64, ends: Ends) -> Response {
         r
     })
     .inner
+}
+
+/// The lines under a table: each what is wrong with a row or worth
+/// knowing about it, beginning with its name.
+pub fn words(ui: &mut Ui, words: &[(table::Tone, String)]) {
+    if words.is_empty() {
+        return;
+    }
+    section(ui, |ui| {
+        for (tone, w) in words {
+            let v = ui.visuals();
+            let colour = match tone {
+                table::Tone::Bad => v.error_fg_color,
+                table::Tone::Warning => v.warn_fg_color,
+                table::Tone::Plain => v.text_color(),
+                _ => v.weak_text_color(),
+            };
+            ui.add(egui::Label::new(RichText::new(w).color(colour)).wrap());
+        }
+    });
+}
+
+/// The fill of the `k`th row of a list that isn't a [`table`]: as the
+/// table's own rows are filled, lit where it is `pointed` at.
+pub fn row_fill(ui: &Ui, k: usize, pointed: bool) -> Color32 {
+    let p = palette(ui);
+    match pointed {
+        true => rgb(p.hover),
+        false if k.is_multiple_of(2) => table::shade(&p),
+        false => Color32::TRANSPARENT,
+    }
 }
 
 /// A monospace chip: a reference, a code.

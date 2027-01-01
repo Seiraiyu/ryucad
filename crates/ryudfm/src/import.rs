@@ -210,6 +210,9 @@ pub fn import(session: &mut Session, o: &Options, expected: Option<&str>) -> Res
     // The input, then the file that names it, then what the input
     // replaced: a crash part way leaves at worst a board whose input
     // isn't the one its file names, which says so.
+    let board = join(&dir, BOARD_FILE);
+    let all = new.iter().map(|(rel, _)| rel).chain([&board]).chain(&stale);
+    crate::source::plan_writes(all.map(|rel| path_of(&root, rel)));
     new.par_iter()
         .map(|(rel, bytes)| write_atomic(&path_of(&root, rel), bytes))
         .collect::<Result<Vec<()>>>()?;

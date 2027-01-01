@@ -10,6 +10,7 @@ use crate::doc::lock::CadLock;
 use crate::doc::project::Project;
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
+use ryu_doc::address;
 
 /// Moves the dependency cache, a folder of bare repositories.
 pub const DEPS_DIR_VAR: &str = "RYUCAD_DEPS_DIR";
@@ -194,8 +195,9 @@ fn read(
 }
 
 /// The codes `check` reports with `source: deps`, each with its severity.
-pub const CODES: [(&str, &str); 10] = [
+pub const CODES: [(&str, &str); 11] = [
     ("dependency_invalid", "error"),
+    ("dependency_url_credential", "warning"),
     ("project_id_duplicate", "error"),
     ("lock_invalid", "error"),
     ("dependency_unlocked", "error"),
@@ -264,7 +266,8 @@ fn label_error(
 
 /// What `check` reports of the project's dependencies, offline, as
 /// findings with `source: deps`: the manifest's dependency faults
-/// (`dependency_invalid`, `project_id_duplicate`), a lock that doesn't
+/// (`dependency_invalid`, `project_id_duplicate`), addresses holding a
+/// credential (`dependency_url_credential`, a warning), a lock that doesn't
 /// read (`lock_invalid`), labels the lock lacks or holds for nothing
 /// (`dependency_unlocked`; `lock_unused`, a warning), every label it holds
 /// that the cache can't read as it has it (`dependency_not_fetched`, with
@@ -275,6 +278,18 @@ pub(crate) fn findings(session: &mut Session) -> Result<Vec<serde_json::Value>> 
     let p = session.project().clone();
     let mut errors: Vec<Error> =
         crate::doc::deps::faults(p.manifest.project.as_ref(), &p.manifest.dependencies);
+    for (id, d) in &p.manifest.dependencies {
+        // One a fault names already is an error of its own.
+        if let Some(e) =
+            address::warning(&d.url).filter(|_| crate::doc::deps::url_fault(&d.url).is_none())
+        {
+            errors.push(
+                e.with("project", id)
+                    .with("path", crate::doc::project::MANIFEST)
+                    .with("pointer", format!("/dependencies/{id}/url")),
+            );
+        }
+    }
     if let Some(Err(e)) = &p.lock {
         errors.push(e.clone());
     }
@@ -367,7 +382,9 @@ pub(crate) fn prepare(
     session.prefetched_mut().clear();
     let repos: Vec<(String, Vec<String>)> = match req {
         Request::DepsAdd { url, path, .. } => {
-            if crate::doc::deps::url_fault(url).is_some()
+            address::note(url);
+            if address::password_fault(url).is_some()
+                || crate::doc::deps::url_fault(url).is_some()
                 || crate::doc::deps::path_fault(path).is_some()
             {
                 return None;
@@ -388,7 +405,7 @@ pub(crate) fn prepare(
         let mut out = Prefetched::new();
         let stage = job.begin(ryu_session::job::Phase::Fetch, "repositories", repos.len());
         for (url, paths) in repos {
-            if let Err(e) = stage.step(|| url.clone()) {
+            if let Err(e) = stage.step(|| address::guarded(&url).0) {
                 out.insert(url, (paths, Err(e)));
                 break;
             }
@@ -565,8 +582,9 @@ pub fn add(
 ) -> Result<serde_json::Value> {
     use crate::doc::deps::{Dependency, path_fault, url_fault};
     session.check_project_revision(expected)?;
-    if let Some(why) = url_fault(url) {
-        return Err(invalid("url", why).with("url", url));
+    address::note(url);
+    if let Some(why) = address::password_fault(url).or_else(|| url_fault(url)) {
+        return Err(invalid("url", why).with("url", address::guarded(url).0));
     }
     if let Some(why) = path_fault(path) {
         return Err(invalid("path", why).with("path", path));
@@ -589,6 +607,8 @@ pub fn add(
     let cache = session.deps_cache()?;
     let fetched = fetched(&cache, &mut pre, url, &[path])?;
     session.deps_fetched();
+    // What the manifest keeps: a verbatim Windows path without its prefix.
+    let url = ryupdm::deps::plain(url);
     let repo = cache.open(url)?.expect("just fetched");
     let found = ryupdm::deps::manifest_at(&repo, ryupdm::deps::HEAD_REF, path)?;
     let Some(id) = found.and_then(|m| m.project) else {
@@ -652,12 +672,16 @@ pub fn add(
     );
     save_manifest(session, &m)?;
     let (branch, tip) = fetched.branches.get(path).cloned().unwrap_or_default();
-    Ok(serde_json::json!({
+    let mut v = serde_json::json!({
         "schema": SCHEMA,
         "dependency": {"name": name, "project": id, "url": url, "path": path},
         "fetched": {"url": url, "head": fetched.head, "release_branch": branch, "tip": tip},
         "project_revision": session.project_revision()?,
-    }))
+    });
+    if let Some(e) = address::warning(url) {
+        v["warnings"] = serde_json::json!([e.with("param", "url")]);
+    }
+    Ok(v)
 }
 
 /// Every repository the manifest and the lock name, with the project
@@ -1706,6 +1730,30 @@ pub(crate) mod tests {
         assert_eq!(e.code, Code::Cancelled);
     }
 
+    /// #2687: a fetch's progress names the repository without its
+    /// credential.
+    #[test]
+    fn a_fetchs_progress_masks_the_address() {
+        use ryu_session::job::Job;
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let u = "http://s3cret-user@127.0.0.1:1/lib.git";
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&lines);
+        let job = Job::new("t", "agent", "deps.add", Default::default())
+            .with_line(Box::new(move |v| into.lock().unwrap().push(v.clone())))
+            .unthrottled();
+        let (_dir, mut s) = project();
+        *s.deps_cache_slot() = Some(ryupdm::deps::Cache::new(dir.path()));
+        let req: crate::proto::Request =
+            serde_json::from_value(json!({"method": "deps.add", "params": {"url": u}})).unwrap();
+        let got = super::prepare(&mut s, &req, &job).unwrap()();
+        assert!(got[u].1.is_err());
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines[0]["item"], "http://***@127.0.0.1:1/lib.git");
+        assert!(!serde_json::to_string(&*lines).unwrap().contains("s3cret"));
+    }
+
     #[test]
     fn fetching_requests_are_long() {
         for m in ["deps.add", "deps.fetch", "deps.update"] {
@@ -1748,6 +1796,35 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::NotFound);
+    }
+
+    /// #2687: an address with a user name alone is added, the answer
+    /// warning of it, and is no password.
+    #[test]
+    fn an_address_with_a_user_name_is_added_with_a_warning() {
+        let (lib_dir, lib) = library();
+        let (dir, mut s) = crate::testing::fresh();
+        let cache = ryupdm::deps::Cache::new(dir.path().join("cache"));
+        // As if fetched from there: no server answers this test.
+        let from = url(lib_dir.path());
+        let u = "https://s3cret-user@cad.example.invalid:8443/lib.git";
+        let got = cache.fetch(&from, &[""]).unwrap();
+        std::fs::rename(cache.path(&from), cache.path(u)).unwrap();
+        *s.deps_cache_slot() = Some(cache);
+        s.prefetched_mut()
+            .insert(u.to_owned(), (vec![String::new()], Ok(got)));
+        let a = call(&mut s, "deps.add", json!({"url": u})).unwrap();
+        let w = &a["warnings"][0];
+        assert_eq!(w["code"], "dependency_url_credential", "{a}");
+        assert_eq!(w["details"]["param"], "url");
+        assert!(!w.to_string().contains("s3cret"), "{w}");
+        assert_eq!(s.project().manifest.dependencies[&lib].url, u);
+        // As it is sent, the whole answer keeps it back.
+        let line = ryu_session::rpc::rpc_response(json!(1), &Ok(a));
+        assert!(!line.contains("s3cret"), "{line}");
+        assert!(line.contains("https://***@cad.example.invalid:8443/lib.git"));
+        // An address without one gives no warning.
+        assert!(ryu_doc::address::warning(&from).is_none());
     }
 
     #[test]

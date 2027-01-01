@@ -1,33 +1,15 @@
 //! Design 1835's rule for panels: plain text is never clickable. A panel
 //! picks with `ryu_app::panel`'s choices and tables, and acts with
 //! buttons. This reads each window's sources, counts what is clickable
-//! text in each file, and holds it to the list below, which only shrinks:
-//! a panel moved onto the pieces takes its lines out of `YET`.
+//! text in each file, and holds it to the list below, so another one
+//! needs a line there that someone sees.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Panels not moved yet: the file, how many times text is clickable in
-/// it, and the plan that moves it. 59.F leaves none.
-const YET: [(&str, usize, &str); 14] = [
-    ("ryucad-app/src/ui/bom.rs", 1, "59.E"),
-    ("ryucad-app/src/ui/tiles/activity.rs", 1, "59.E"),
-    ("ryucad-app/src/ui/tiles/branches.rs", 3, "59.E"),
-    ("ryucad-app/src/ui/tiles/drawings.rs", 2, "59.E"),
-    ("ryucad-app/src/ui/tiles/history.rs", 1, "59.E"),
-    ("ryueda-app/src/ui/board_tile.rs", 4, "59.F"),
-    ("ryueda-app/src/ui/comments.rs", 1, "59.F"),
-    ("ryueda-app/src/ui/documents.rs", 3, "59.F"),
-    ("ryueda-app/src/ui/library.rs", 2, "59.F"),
-    ("ryueda-app/src/ui/rules.rs", 1, "59.F"),
-    ("ryueda-app/src/ui/stackup.rs", 1, "59.F"),
-    ("ryueda-app/src/ui/tiles.rs", 10, "59.F"),
-    ("ryueda-app/src/ui/canvas.rs", 1, "59.F"),
-    ("ryuplm-app/src/ui/tiles.rs", 5, "59.F"),
-];
-
-/// What isn't a panel, and may keep it.
-const ALLOWED: [(&str, usize, &str); 6] = [
+/// What may keep it, and why: the file and how many times text is
+/// clickable in it.
+const ALLOWED: [(&str, usize, &str); 11] = [
     (
         "ryucad-app/src/ui/deps.rs",
         2,
@@ -50,6 +32,31 @@ const ALLOWED: [(&str, usize, &str); 6] = [
         "the compare bar's toggles and the status line",
     ),
     ("ryucad-app/src/ui/view.rs", 2, "the Views menu"),
+    (
+        "ryueda-app/src/ui/board_tile.rs",
+        4,
+        "the board's toolbar: sides, presets and layers that are on or off",
+    ),
+    (
+        "ryueda-app/src/ui/canvas.rs",
+        1,
+        "the sheet's toolbar: which side a compare shows",
+    ),
+    (
+        "ryueda-app/src/ui/library.rs",
+        2,
+        "the Library, a browser of its own (design 1835 leaves it)",
+    ),
+    (
+        "ryueda-app/src/ui/tiles.rs",
+        7,
+        "the Navigator's tree (design 1835 leaves it)",
+    ),
+    (
+        "ryuplm-app/src/ui/tiles.rs",
+        4,
+        "the navigator's filters (design 1835 leaves it)",
+    ),
 ];
 
 /// What makes text clickable. Lists that drop down are drawn with
@@ -115,9 +122,7 @@ fn plain_text_is_never_clickable_in_a_panel() {
         read(&base.join(app).join("src/ui"), base, &mut found);
     }
     assert!(found.len() > 40, "only {} files read", found.len());
-    let listed: BTreeMap<&str, usize> = (YET.iter().chain(&ALLOWED))
-        .map(|(f, n, _)| (*f, *n))
-        .collect();
+    let listed: BTreeMap<&str, usize> = ALLOWED.iter().map(|(f, n, _)| (*f, *n)).collect();
     let mut faults: Vec<String> = (found.iter())
         .filter_map(|(f, n)| fault(f, *n, listed.get(f.as_str()).copied()))
         .collect();
