@@ -858,6 +858,7 @@ Design 1374, plan 21.C (#1127, #1129, #1130; plan 1478, question 2044).
 - **Equal by construction.** `Copper::islands` and `compare_placed` stay the oracles. These hold the kept state equal to them:
   - `connect_props.rs`'s `the_carried_view_is_the_islands` and `the_carried_compare_is_the_compare` (it also renames, moves and reorders points);
   - `board_props.rs`'s `live_equals_a_rebuild_after_every_edit`, whose `said` prints the view, with 21.C's steps: a pour net's track shifted and a track cut short.
+- **Every piece's island is compared** (#2930). Which items moved to an island of another ID or other claims is the `IslandView`'s answer (`Moves::moved`), piece by piece over the islands an edit redid. `apply_delta` read it itself before, from each edited key's first piece only, so a track a hole cuts in two could join or leave copper by its other half and leave the gaps there as they were: an error kept too long, or one missed. `seeded_edits_of_tracks_cut_by_holes_check_as_a_rebuild` holds it (`RYUEDA_SEED`, `RYUEDA_SEEDS` for more), and `connect_props` holds `moved` to the islands' own difference.
 - **Fallbacks.** A compare over points joined inside a part (22.C's jumpers), or a key twice, is built whole. A board renamed under the layout re-indexes every reference.
 - **The rules judge the dirty set.**
   - `mask_clearance`, `via_in_pad`, `courtyards` and `hole_spacing` query the kept indexes and the copper's drills.
