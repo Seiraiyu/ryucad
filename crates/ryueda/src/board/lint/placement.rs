@@ -384,9 +384,9 @@ impl Half {
 /// the other end), so an answer no longer than that is the shortest.
 /// `least` is a length it can't be shorter than: narrower windows are left
 /// out. PI's mesh, cell for cell, so its very lengths. `None` when the
-/// copper can't be meshed, or it ends within the widest window: the mesh
-/// misses a join there (a pad on a track's middle, a plated pad), and how
-/// long the way is isn't known.
+/// copper can't be meshed, or it ends within the widest window: how long
+/// the way is isn't known. Copper that goes on says the way is longer only
+/// because PI's mesh joins copper wherever it touches (#2915).
 fn half(
     c: &Ctx,
     net: &str,

@@ -13,6 +13,12 @@
 //!   `L / (w · g)`; a vertex inside a copper cell of its layer is that
 //!   cell's node, else a node of its own shared by every strip vertex at
 //!   the same point and layer.
+//! - **Touches** (#2915): copper joins wherever it touches, not at ends
+//!   alone. A strip's segment is cut where it enters and leaves a sheet,
+//!   where another strip crosses or touches it, and where a barrel's land
+//!   does; what overlaps off the centrelines is joined by the squares
+//!   between them. A touch is left out where the copper already goes round
+//!   by no more than twice its gap and two cells ([`touches`]).
 //! - **Barrels** join a via's node on each layer it spans to the next.
 //! - A tap is the node of the cell containing it, else the strip vertex at
 //!   it, else the nearest node of its layer within `reach_nm`.
@@ -63,6 +69,9 @@ pub struct Strip {
 #[derive(Clone, Debug)]
 pub struct Barrel {
     pub at: Point,
+    /// Its land's diameter: what it touches on each of its layers. Zero
+    /// when its land is a sheet's (a pad).
+    pub land_nm: i64,
     pub layers: Vec<usize>,
     pub g: Vec<f64>,
 }
@@ -162,7 +171,84 @@ struct Net {
     cell: i64,
 }
 
+impl Grid {
+    /// The copper cell whose centre is nearest `p` within `most` (ties by
+    /// index).
+    fn nearest(&self, h: i64, p: Point, most: i64) -> Option<u32> {
+        let span = |p: i64, o: i64, n: usize| {
+            let lo = (p - most - o).div_euclid(h).max(0);
+            let hi = (p + most - o).div_euclid(h).min(n as i64 - 1);
+            lo..=hi
+        };
+        let mut best: Option<(i128, u32)> = None;
+        for j in span(p.y, self.y0, self.ny) {
+            for i in span(p.x, self.x0, self.nx) {
+                let Some(n) = self.node[j as usize * self.nx + i as usize] else {
+                    continue;
+                };
+                let c = Point::new(self.x0 + i * h + h / 2, self.y0 + j * h + h / 2);
+                let d = apart2(p, c);
+                if d <= i128::from(most) * i128::from(most) && best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, n));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
 impl Net {
+    /// The node at `p` on `layer`: its cell's, else the one there, made
+    /// when there is none.
+    fn at(&mut self, layer: usize, p: Point) -> u32 {
+        if let Some(n) = self.cell_of(layer, p) {
+            return n;
+        }
+        if let Some(n) = self.vertex.get(&(layer, p.x, p.y)) {
+            return *n;
+        }
+        let n = self.add(layer, p);
+        self.vertex.insert((layer, p.x, p.y), n);
+        n
+    }
+
+    /// Each grid node's cell in its grid.
+    fn cells(&self) -> Vec<u32> {
+        let copper = |g: &Grid| {
+            let on = g.node.iter().enumerate().filter(|(_, n)| n.is_some());
+            on.map(|(k, _)| k as u32).collect::<Vec<_>>()
+        };
+        self.grids.iter().flat_map(copper).collect()
+    }
+
+    /// Each copper cell beside grid node `u`, diagonals too, and how far:
+    /// `cell` is [`Net::cells`].
+    fn beside(&self, cell: &[u32], u: u32, each: &mut impl FnMut(u32, f64)) {
+        if let Some(&k) = cell.get(u as usize) {
+            let g = &self.grids[self.grids.partition_point(|g| g.first <= u) - 1];
+            let (i, j) = (k as usize % g.nx, k as usize / g.nx);
+            let h = self.cell as f64;
+            for jj in j.saturating_sub(1)..=(j + 1).min(g.ny - 1) {
+                for ii in i.saturating_sub(1)..=(i + 1).min(g.nx - 1) {
+                    if (ii, jj) == (i, j) {
+                        continue;
+                    }
+                    if let Some(v) = g.node[jj * g.nx + ii] {
+                        let slant = ii != i && jj != j;
+                        each(
+                            v,
+                            if slant {
+                                h * std::f64::consts::SQRT_2
+                            } else {
+                                h
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn add(&mut self, layer: usize, p: Point) -> u32 {
         self.nodes.push((layer, p));
         (self.nodes.len() - 1) as u32
@@ -240,8 +326,6 @@ fn row(edges: &[(Point, Point)], y: i64, x0: i64, h: i64, nx: usize) -> Vec<bool
         .collect()
 }
 
-/// The network a problem makes: its nodes and edges, and each strip's
-/// and barrel's edges.
 /// A barrel's spans from layer index `a` to `b` (`b > a`).
 fn b_spans(g: &[f64], a: usize, b: usize) -> &[f64] {
     &g[a.min(g.len())..b.min(g.len())]
@@ -250,7 +334,16 @@ fn b_spans(g: &[f64], a: usize, b: usize) -> &[f64] {
 /// Each barrel's edges: the edge, and the spans `from..to` it stands for.
 type BarrelEdges = Vec<Vec<(usize, usize, usize)>>;
 
-fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
+/// The network a problem makes: its nodes and edges, and each strip's
+/// and barrel's edges, and its touches' (the edge, and how long it is).
+struct Built {
+    net: Net,
+    strips: Vec<Vec<usize>>,
+    barrels: BarrelEdges,
+    links: Vec<(usize, f64)>,
+}
+
+fn build(p: &Problem) -> Result<Built, PiError> {
     let h = p.cell_nm.max(1);
     let mut net = Net {
         nodes: Vec::new(),
@@ -339,21 +432,12 @@ fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
             first,
         });
     }
+    let (cuts, links) = touches(p, &net);
     let mut strip_edges = vec![Vec::new(); p.strips.len()];
     for (k, st) in p.strips.iter().enumerate() {
         let mut prev: Option<(u32, Point)> = None;
-        for &v in &st.path {
-            let n = match net.cell_of(st.layer, v) {
-                Some(n) => n,
-                None => match net.vertex.get(&(st.layer, v.x, v.y)) {
-                    Some(n) => *n,
-                    None => {
-                        let n = net.add(st.layer, v);
-                        net.vertex.insert((st.layer, v.x, v.y), n);
-                        n
-                    }
-                },
-            };
+        let mut step = |net: &mut Net, v: Point| {
+            let n = net.at(st.layer, v);
             if let Some((a, pa)) = prev
                 && a != n
             {
@@ -364,12 +448,30 @@ fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
                 }
             }
             prev = Some((n, v));
+        };
+        for (i, &v) in st.path.iter().enumerate() {
+            if i > 0 {
+                for c in cuts.get(&(k, i - 1)).into_iter().flatten() {
+                    step(&mut net, *c);
+                }
+            }
+            step(&mut net, v);
         }
         if net.nodes.len() > p.max_nodes {
             return Err(PiError::CapExceeded {
                 nodes: net.nodes.len(),
                 limit: p.max_nodes,
             });
+        }
+    }
+    let mut link_edges = Vec::new();
+    let mut joined = std::collections::BTreeSet::new();
+    for l in &links {
+        let (a, b) = (net.at(l.layer, l.a), net.at(l.layer, l.b));
+        if a != b && joined.insert((a.min(b), a.max(b))) {
+            let d = len(l.a, l.b).max(1.0);
+            link_edges.push((net.edges.len(), d));
+            net.edges.push((a, b, l.g_square * l.width_nm as f64 / d));
         }
     }
     let mut barrel_edges = vec![Vec::new(); p.barrels.len()];
@@ -396,7 +498,391 @@ fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
             }
         }
     }
-    Ok((net, strip_edges, barrel_edges))
+    Ok(Built {
+        net,
+        strips: strip_edges,
+        barrels: barrel_edges,
+        links: link_edges,
+    })
+}
+
+/// A touch off the centrelines: the two points it joins on a layer, and
+/// the copper between them.
+struct Touch {
+    layer: usize,
+    a: Point,
+    b: Point,
+    g_square: f64,
+    width_nm: i64,
+}
+
+/// A strip's segment, or a barrel's land (a segment of no length), for
+/// what it touches.
+struct Capsule {
+    layer: usize,
+    a: Point,
+    b: Point,
+    width_nm: i64,
+    g_square: Option<f64>,
+    /// The strip and its segment; a land has none.
+    strip: Option<(usize, usize)>,
+}
+
+impl Capsule {
+    /// A bare line.
+    fn line(a: Point, b: Point) -> Capsule {
+        Capsule {
+            layer: 0,
+            a,
+            b,
+            width_nm: 0,
+            g_square: None,
+            strip: None,
+        }
+    }
+
+    /// The nearest point on it to `p`, to the nanometre.
+    fn nearest(&self, p: Point) -> Point {
+        let (dx, dy) = (
+            i128::from(self.b.x - self.a.x),
+            i128::from(self.b.y - self.a.y),
+        );
+        let l2 = dx * dx + dy * dy;
+        let along = i128::from(p.x - self.a.x) * dx + i128::from(p.y - self.a.y) * dy;
+        if along <= 0 || l2 == 0 {
+            return self.a;
+        }
+        if along >= l2 {
+            return self.b;
+        }
+        self.part(along, l2)
+    }
+
+    /// The point `n / d` of the way along it, rounded.
+    fn part(&self, n: i128, d: i128) -> Point {
+        let at = |a: i64, b: i64| a + ((2 * i128::from(b - a) * n + d).div_euclid(2 * d)) as i64;
+        Point::new(at(self.a.x, self.b.x), at(self.a.y, self.b.y))
+    }
+
+    /// Where its centreline crosses `o`'s, when it does inside both.
+    fn crosses(&self, o: &Capsule) -> Option<Point> {
+        let side = |a: Point, b: Point, p: Point| {
+            i128::from(b.x - a.x) * i128::from(p.y - a.y)
+                - i128::from(b.y - a.y) * i128::from(p.x - a.x)
+        };
+        let (c, d) = (side(o.a, o.b, self.a), side(o.a, o.b, self.b));
+        let (e, f) = (side(self.a, self.b, o.a), side(self.a, self.b, o.b));
+        let across = |x: i128, y: i128| (x < 0 && y > 0) || (x > 0 && y < 0);
+        (across(c, d) && across(e, f)).then(|| self.part(c.abs(), (c - d).abs()))
+    }
+}
+
+/// Whether segment `p`-`q` comes within `most` of any of `edges`.
+fn within(p: Point, q: Point, most: i64, edges: &[Capsule]) -> bool {
+    let c = Capsule::line(p, q);
+    let most = i128::from(most) * i128::from(most);
+    edges.iter().any(|e| {
+        apart2(p, e.nearest(p)) <= most
+            || apart2(q, e.nearest(q)) <= most
+            || apart2(e.a, c.nearest(e.a)) <= most
+            || apart2(e.b, c.nearest(e.b)) <= most
+            || c.crosses(e).is_some()
+    })
+}
+
+/// The square of the distance from `a` to `b`.
+fn apart2(a: Point, b: Point) -> i128 {
+    let (dx, dy) = (i128::from(b.x - a.x), i128::from(b.y - a.y));
+    dx * dx + dy * dy
+}
+
+/// The copper as it joins at its ends alone, asked whether a touch's two
+/// sides already meet close by.
+struct Plain<'a> {
+    net: &'a Net,
+    /// Each grid node's cell in its grid.
+    cell: Vec<u32>,
+    /// Strip vertices off the sheets, numbered after the grids' nodes.
+    vertex: BTreeMap<(usize, i64, i64), u32>,
+    ways: BTreeMap<u32, Vec<(u32, f64)>>,
+}
+
+impl<'a> Plain<'a> {
+    fn new(p: &Problem, net: &'a Net) -> Plain<'a> {
+        let mut plain = Plain {
+            net,
+            cell: net.cells(),
+            vertex: BTreeMap::new(),
+            ways: BTreeMap::new(),
+        };
+        let mut next = net.nodes.len() as u32;
+        for st in &p.strips {
+            let mut prev: Option<(u32, Point)> = None;
+            for &v in &st.path {
+                let n = net.cell_of(st.layer, v).unwrap_or_else(|| {
+                    *plain.vertex.entry((st.layer, v.x, v.y)).or_insert_with(|| {
+                        next += 1;
+                        next - 1
+                    })
+                });
+                if let Some((a, pa)) = prev
+                    && a != n
+                {
+                    let l = len(pa, v);
+                    plain.ways.entry(a).or_default().push((n, l));
+                    plain.ways.entry(n).or_default().push((a, l));
+                }
+                prev = Some((n, v));
+            }
+        }
+        plain
+    }
+
+    fn node(&self, layer: usize, p: Point) -> Option<u32> {
+        self.net
+            .cell_of(layer, p)
+            .or_else(|| self.vertex.get(&(layer, p.x, p.y)).copied())
+    }
+
+    /// The nodes a point of `c` is on or between, and how far each is.
+    fn ends(&self, c: &Capsule, p: Point) -> Vec<(u32, f64)> {
+        let mut out: Vec<(u32, f64)> = [c.a, c.b]
+            .into_iter()
+            .filter_map(|e| Some((self.node(c.layer, e)?, len(p, e))))
+            .collect();
+        out.dedup();
+        out
+    }
+
+    /// Whether a way no longer than `most` joins any of `from` to any of
+    /// `to`.
+    fn meet(&self, from: &[(u32, f64)], to: &[(u32, f64)], most: f64) -> bool {
+        let mut dist: BTreeMap<u32, f64> = BTreeMap::new();
+        let mut heap = std::collections::BinaryHeap::new();
+        for &(n, d) in from.iter().filter(|x| x.1 <= most) {
+            if dist.get(&n).is_none_or(|x| d < *x) {
+                dist.insert(n, d);
+                heap.push(std::cmp::Reverse((Ordered(d), n)));
+            }
+        }
+        while let Some(std::cmp::Reverse((Ordered(d), u))) = heap.pop() {
+            if dist[&u] < d {
+                continue;
+            }
+            if to.iter().any(|(n, e)| *n == u && d + e <= most) {
+                return true;
+            }
+            let mut each = |v: u32, w: f64| {
+                let nd = d + w;
+                if nd <= most && dist.get(&v).is_none_or(|x| nd < *x) {
+                    dist.insert(v, nd);
+                    heap.push(std::cmp::Reverse((Ordered(nd), v)));
+                }
+            };
+            self.net.beside(&self.cell, u, &mut each);
+            for &(v, w) in self.ways.get(&u).into_iter().flatten() {
+                each(v, w);
+            }
+        }
+        false
+    }
+}
+
+/// The edges of the copper on `c`'s layer whose boxes come within `most`
+/// of its own.
+fn edges_by(p: &Problem, c: &Capsule, most: i64) -> Vec<Capsule> {
+    let over =
+        |a: i64, b: i64, c: i64, d: i64| a.min(b) <= c.max(d) + most && c.min(d) <= a.max(b) + most;
+    p.sheets
+        .iter()
+        .filter(|s| s.layer == c.layer)
+        .flat_map(|s| &s.copper.polygons)
+        .flat_map(|q| q.rings())
+        .flat_map(|r| (0..r.len()).map(move |k| (r[k], r[(k + 1) % r.len()])))
+        .filter(|(a, b)| over(a.x, b.x, c.a.x, c.b.x) && over(a.y, b.y, c.a.y, c.b.y))
+        .map(|(a, b)| Capsule::line(a, b))
+        .collect()
+}
+
+/// Where each strip's segment is cut, in order along it, by strip and
+/// segment.
+type Cuts = BTreeMap<(usize, usize), Vec<Point>>;
+
+/// Where the problem's strips and barrels' lands touch each other and the
+/// sheets (`net` holds the sheets' cells alone). Two strips touch where
+/// their centrelines come within half their widths, a strip and a sheet
+/// where the sheet's edge comes under the strip with a copper cell there,
+/// looked for a cell at a time along it. A touch is kept only where the
+/// copper joined at its ends goes round by more than twice the touch's gap
+/// and two cells, so tracks end to end stay as they are.
+fn touches(p: &Problem, net: &Net) -> (Cuts, Vec<Touch>) {
+    let h = net.cell as f64;
+    let plain = Plain::new(p, net);
+    let mut all: Vec<Capsule> = Vec::new();
+    for (k, st) in p.strips.iter().enumerate() {
+        for (i, w) in st.path.windows(2).enumerate() {
+            all.push(Capsule {
+                layer: st.layer,
+                a: w[0],
+                b: w[1],
+                width_nm: st.width_nm,
+                g_square: Some(st.g_square),
+                strip: Some((k, i)),
+            });
+        }
+    }
+    for b in p.barrels.iter().filter(|b| b.land_nm > 0) {
+        for &layer in &b.layers {
+            all.push(Capsule {
+                layer,
+                a: b.at,
+                b: b.at,
+                width_nm: b.land_nm,
+                g_square: None,
+                strip: None,
+            });
+        }
+    }
+    let least = |c: &Capsule| c.a.x.min(c.b.x) - c.width_nm / 2;
+    all.sort_by_key(|c| (c.layer, least(c)));
+    let mut cuts: Cuts = BTreeMap::new();
+    let mut links: Vec<Touch> = Vec::new();
+    let mut cut = |c: &Capsule, at: Point| {
+        if let Some(s) = c.strip
+            && at != c.a
+            && at != c.b
+        {
+            cuts.entry(s).or_default().push(at);
+        }
+    };
+    // Strips and lands against each other.
+    for (i, c) in all.iter().enumerate() {
+        let most = c.a.x.max(c.b.x) + c.width_nm / 2;
+        let (y0, y1) = (c.a.y.min(c.b.y), c.a.y.max(c.b.y));
+        for o in all[i + 1..]
+            .iter()
+            .take_while(|o| o.layer == c.layer && least(o) <= most + 1)
+        {
+            let wide = c.width_nm + o.width_nm;
+            if o.a.y.min(o.b.y) - y1 > wide / 2 + 1 || y0 - o.a.y.max(o.b.y) > wide / 2 + 1 {
+                continue;
+            }
+            // A strip against itself is its own path.
+            if c.strip.is_some() && c.strip.map(|s| s.0) == o.strip.map(|s| s.0) {
+                continue;
+            }
+            let mut at: Vec<(Point, Point)> = match c.crosses(o) {
+                Some(x) => vec![(x, x)],
+                None => vec![
+                    (c.a, o.nearest(c.a)),
+                    (c.b, o.nearest(c.b)),
+                    (c.nearest(o.a), o.a),
+                    (c.nearest(o.b), o.b),
+                ],
+            };
+            at.retain(|(x, y)| 4 * apart2(*x, *y) <= i128::from(wide) * i128::from(wide));
+            at.sort_by_key(|(x, y)| (x.x, x.y, y.x, y.y));
+            at.dedup();
+            for (x, y) in at {
+                let on = |c: &Capsule, x: Point| {
+                    let mut e = plain.ends(c, x);
+                    e.extend(net.cell_of(c.layer, x).map(|n| (n, 0.0)));
+                    e
+                };
+                let gap = len(x, y);
+                if plain.meet(&on(c, x), &on(o, y), 2.0 * gap + 2.0 * h) {
+                    continue;
+                }
+                cut(c, x);
+                cut(o, y);
+                let g = c.g_square.or(o.g_square).or_else(|| {
+                    let s = p.sheets.iter().map(|s| s.g_square);
+                    s.chain(p.strips.iter().map(|s| s.g_square)).next()
+                });
+                if let Some(g_square) = g
+                    && x != y
+                {
+                    links.push(Touch {
+                        layer: c.layer,
+                        a: x,
+                        b: y,
+                        g_square,
+                        width_nm: c.width_nm.min(o.width_nm),
+                    });
+                }
+            }
+        }
+    }
+    // And against the sheets.
+    for c in &all {
+        let Some(g) = net.grids.iter().find(|g| g.layer == c.layer) else {
+            continue;
+        };
+        let steps = ((len(c.a, c.b) / h) as i128 + 1).max(1);
+        // Each sample: where it is, the cell it touches, in it or beside.
+        let mut run: Vec<(Point, Point, bool)> = Vec::new();
+        let mut take = |run: &mut Vec<(Point, Point, bool)>| {
+            let last = run.len().saturating_sub(1);
+            for (k, &(x, cell, inside)) in run.iter().enumerate() {
+                let edge =
+                    |j: Option<usize>| j.and_then(|j| run.get(j)).is_none_or(|r| r.2 != inside);
+                let ends = k == 0 || k == last;
+                let turns = inside && (edge(k.checked_sub(1)) || edge(Some(k + 1)));
+                if !(ends || turns) {
+                    continue;
+                }
+                let Some(n) = net.cell_of(c.layer, cell) else {
+                    continue;
+                };
+                let gap = if inside { 0.0 } else { len(x, cell) };
+                if plain.meet(&plain.ends(c, x), &[(n, 0.0)], 2.0 * gap + 2.0 * h) {
+                    continue;
+                }
+                cut(c, x);
+                if !inside {
+                    let sheet = p.sheets.iter().find(|s| s.layer == c.layer);
+                    links.push(Touch {
+                        layer: c.layer,
+                        a: x,
+                        b: cell,
+                        g_square: c.g_square.or(sheet.map(|s| s.g_square)).unwrap_or_default(),
+                        width_nm: c.width_nm,
+                    });
+                }
+            }
+            run.clear();
+        };
+        let half = c.width_nm / 2;
+        // The sheets' edges by it, looked up when a cell is near.
+        let mut near: Option<Vec<Capsule>> = None;
+        for k in 0..=steps {
+            let x = c.part(k, steps);
+            if net.cell_of(c.layer, x).is_some() {
+                run.push((x, x, true));
+            } else if let Some(n) = g.nearest(net.cell, x, half + net.cell)
+                && within(
+                    c.part((2 * k - 1).max(0), 2 * steps),
+                    c.part((2 * k + 1).min(2 * steps), 2 * steps),
+                    half,
+                    near.get_or_insert_with(|| edges_by(p, c, half)),
+                )
+            {
+                run.push((x, net.nodes[n as usize].1, false));
+            } else {
+                take(&mut run);
+            }
+            if c.a == c.b {
+                break;
+            }
+        }
+        take(&mut run);
+    }
+    for ((k, i), at) in &mut cuts {
+        let a = p.strips[*k].path[*i];
+        at.sort_by_key(|q| (apart2(a, *q), q.x, q.y));
+        at.dedup();
+    }
+    (cuts, links)
 }
 
 /// The ways through a problem's copper, built once to measure many
@@ -416,7 +902,12 @@ impl Paths {
     /// too, `√2` cells), strips' segments, and barrels by `barrel_nm` per
     /// span (the caller's depths). `None` when the copper can't be meshed.
     pub fn new(p: &Problem, barrel_nm: &[Vec<f64>]) -> Option<Paths> {
-        let (net, strip_edges, barrel_edges) = build(p).ok()?;
+        let Built {
+            net,
+            strips: strip_edges,
+            barrels: barrel_edges,
+            links,
+        } = build(p).ok()?;
         let mut ways: BTreeMap<u32, Vec<(u32, f64)>> = BTreeMap::new();
         let mut push = |x: u32, y: u32, d: f64| {
             ways.entry(x).or_default().push((y, d));
@@ -438,17 +929,11 @@ impl Paths {
                 push(x, y, d);
             }
         }
-        let cell = net
-            .grids
-            .iter()
-            .flat_map(|g| {
-                g.node
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| n.is_some())
-                    .map(|(k, _)| k as u32)
-            })
-            .collect();
+        for (e, d) in links {
+            let (x, y, _) = net.edges[e];
+            push(x, y, d);
+        }
+        let cell = net.cells();
         Some(Paths {
             net,
             cell,
@@ -459,29 +944,7 @@ impl Paths {
 
     /// Each node a step from `u`, and how long the step is.
     fn next(&self, u: u32, mut each: impl FnMut(u32, f64)) {
-        if let Some(&k) = self.cell.get(u as usize) {
-            let g = &self.net.grids[self.net.grids.partition_point(|g| g.first <= u) - 1];
-            let (i, j) = (k as usize % g.nx, k as usize / g.nx);
-            let h = self.net.cell as f64;
-            for jj in j.saturating_sub(1)..=(j + 1).min(g.ny - 1) {
-                for ii in i.saturating_sub(1)..=(i + 1).min(g.nx - 1) {
-                    if (ii, jj) == (i, j) {
-                        continue;
-                    }
-                    if let Some(v) = g.node[jj * g.nx + ii] {
-                        let slant = ii != i && jj != j;
-                        each(
-                            v,
-                            if slant {
-                                h * std::f64::consts::SQRT_2
-                            } else {
-                                h
-                            },
-                        );
-                    }
-                }
-            }
-        }
+        self.net.beside(&self.cell, u, &mut each);
         for &(v, w) in self.ways.get(&u).into_iter().flatten() {
             each(v, w);
         }
@@ -596,7 +1059,12 @@ pub fn solve_from(p: &Problem, guess: &[LayerMap]) -> Result<Solution, PiError> 
     if p.sources.is_empty() {
         return Err(PiError::NoSource);
     }
-    let (net, strip_edges, barrel_edges) = build(p)?;
+    let Built {
+        net,
+        strips: strip_edges,
+        barrels: barrel_edges,
+        ..
+    } = build(p)?;
     let n = net.nodes.len();
     let mut fixed: Vec<Option<f64>> = vec![None; n];
     for (k, (t, v)) in p.sources.iter().enumerate() {
@@ -986,6 +1454,146 @@ mod tests {
         }
     }
 
+    /// A track on `layer`, half a millimetre wide.
+    fn track(layer: usize, path: &[(i64, i64)]) -> Strip {
+        Strip {
+            layer,
+            path: path.iter().map(|&(x, y)| Point::new(x, y)).collect(),
+            width_nm: MM / 2,
+            g_square: G,
+        }
+    }
+
+    fn tap(layer: usize, x: i64, y: i64) -> Tap {
+        Tap {
+            at: Point::new(x, y),
+            layer,
+        }
+    }
+
+    /// The way from `a` to `b`, in millimetres.
+    fn mm(p: &Problem, a: Tap, b: Tap) -> Option<f64> {
+        distance(p, a, &[b], &vec![vec![1e6; 3]; p.barrels.len()]).map(|d| d / 1e6)
+    }
+
+    fn near(d: Option<f64>, want: f64, by: f64) {
+        assert!(d.is_some_and(|d| (d - want).abs() <= by), "{d:?} {want}");
+    }
+
+    /// A track ending on another's middle, or crossing it, joins there
+    /// (#2915), and carries its current: 4 mm of one and 3 mm of the other.
+    #[test]
+    fn a_track_joins_where_it_meets_anothers_middle() {
+        for from in [0, -2 * MM] {
+            let mut p = problem();
+            p.strips.push(track(0, &[(0, 0), (10 * MM, 0)]));
+            p.strips.push(track(0, &[(4 * MM, from), (4 * MM, 3 * MM)]));
+            let (a, b) = (tap(0, 0, 0), tap(0, 4 * MM, 3 * MM));
+            near(mm(&p, a, b), 7.0, 1e-9);
+            p.sources.push((a, 1.0));
+            p.loads.push((b, 1.0));
+            let v = solve(&p).unwrap().loads[0].unwrap();
+            assert!((v - (1.0 - 14.0 / G)).abs() < 1e-12, "{v}");
+        }
+    }
+
+    /// Two tracks side by side join where their copper overlaps, by the
+    /// gap between their centrelines, and don't a nanometre farther.
+    #[test]
+    fn tracks_join_where_their_sides_overlap() {
+        let at = |gap: i64| {
+            let mut p = problem();
+            p.strips.push(track(0, &[(0, 0), (5 * MM, 0)]));
+            p.strips.push(track(0, &[(4 * MM, gap), (9 * MM, gap)]));
+            mm(&p, tap(0, 0, 0), tap(0, 9 * MM, gap))
+        };
+        near(at(MM / 2), 9.5, 1e-6);
+        assert_eq!(at(MM / 2 + 1), None);
+    }
+
+    /// Tracks on two layers that cross don't meet.
+    #[test]
+    fn tracks_of_two_layers_cross_apart() {
+        let mut p = problem();
+        p.strips.push(track(0, &[(0, 0), (10 * MM, 0)]));
+        p.strips.push(track(1, &[(4 * MM, -MM), (4 * MM, MM)]));
+        assert_eq!(mm(&p, tap(0, 0, 0), tap(1, 4 * MM, MM)), None);
+    }
+
+    /// Tracks end to end round a corner, one shorter than the track is
+    /// wide, join at their ends alone: the same network as one track's.
+    #[test]
+    fn short_tracks_end_to_end_gain_no_shortcut() {
+        let path = [(0, 0), (4 * MM, 0), (4 * MM, MM / 5), (8 * MM, MM / 5)];
+        let mut p = problem();
+        p.strips.extend(path.windows(2).map(|w| track(0, w)));
+        let (a, b) = (tap(0, 0, 0), tap(0, 8 * MM, MM / 5));
+        p.sources.push((a, 1.0));
+        p.loads.push((b, 1.0));
+        let v = solve(&p).unwrap().loads[0].unwrap();
+        assert!((v - (1.0 - 16.4 / G)).abs() < 1e-12, "{v}");
+    }
+
+    /// A pad joins the track through it or along its side, and not one
+    /// that misses it.
+    #[test]
+    fn a_pad_joins_the_track_over_it_or_beside_it() {
+        let at = |y: i64| {
+            let mut p = problem();
+            p.sheets.push(Sheet {
+                layer: 0,
+                copper: rect(4 * MM, -MM / 2, 5 * MM, MM / 2),
+                g_square: G,
+                origin: None,
+            });
+            p.strips.push(track(0, &[(0, y), (10 * MM, y)]));
+            mm(&p, tap(0, 0, y), tap(0, 9 * MM / 2, 0))
+        };
+        near(at(0), 4.5, 0.2);
+        near(at(MM * 74 / 100), 4.9, 0.4);
+        assert_eq!(at(MM * 76 / 100), None);
+    }
+
+    /// A track passing under a pour and out again joins it where it goes
+    /// in and where it comes out.
+    #[test]
+    fn a_track_joins_a_pour_at_its_edges() {
+        let mut p = problem();
+        p.sheets.push(Sheet {
+            layer: 0,
+            copper: rect(2 * MM, -MM, 8 * MM, MM),
+            g_square: G,
+            origin: None,
+        });
+        p.strips.push(track(0, &[(0, 0), (10 * MM, 0)]));
+        near(mm(&p, tap(0, 0, 0), tap(0, 2 * MM + 50_000, 0)), 2.05, 0.15);
+        near(
+            mm(&p, tap(0, 10 * MM, 0), tap(0, 8 * MM - 50_000, 0)),
+            2.05,
+            0.15,
+        );
+    }
+
+    /// A via joins a track through its land, off its centre, and a second
+    /// one beside the first.
+    #[test]
+    fn a_via_joins_what_its_land_touches() {
+        let mut p = problem();
+        p.strips.push(track(0, &[(0, 0), (10 * MM, 0)]));
+        p.strips
+            .push(track(1, &[(4 * MM, MM / 2), (4 * MM, 5 * MM)]));
+        p.strips.push(track(0, &[(4 * MM, MM), (0, MM)]));
+        p.barrels.push(Barrel {
+            at: Point::new(4 * MM, MM / 2),
+            land_nm: MM * 6 / 10,
+            layers: vec![0, 1],
+            g: vec![1000.0],
+        });
+        let end = tap(1, 4 * MM, 5 * MM);
+        near(mm(&p, tap(0, 0, 0), end), 4.0 + 0.5 + 1.0 + 4.5, 1e-9);
+        near(mm(&p, tap(0, 0, MM), end), 4.0 + 0.5 + 1.0 + 4.5, 1e-9);
+    }
+
     #[test]
     fn a_track_drops_its_resistance_times_its_current() {
         // 20 mm of 0.5 mm track: 40 squares, R = 40/G.
@@ -1037,6 +1645,7 @@ mod tests {
         }
         p.barrels.push(Barrel {
             at: Point::new(10 * MM, 0),
+            land_nm: 0,
             layers: vec![0, 1],
             g: vec![1000.0],
         });
@@ -1179,6 +1788,7 @@ mod tests {
         }
         r.barrels.push(Barrel {
             at: Point::new(MM, 0),
+            land_nm: 0,
             layers: vec![0, 1],
             g: vec![1.0],
         });
