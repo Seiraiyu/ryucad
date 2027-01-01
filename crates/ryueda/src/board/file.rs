@@ -443,18 +443,17 @@ pub(crate) fn board_text(b: &Board) -> String {
     crate::doc::to_string(&v, BOARD_KIND, crate::conn::format_of(BOARD_KIND, &v))
 }
 
+/// A drawing's bytes read, or `None` where they can't be.
+pub(crate) fn read_drawing(bytes: &[u8]) -> Option<crate::footprint::Graphic> {
+    crate::doc::read(bytes, DRAWINGS, DRAWING_KIND, DRAWING_NEWEST).ok()
+}
+
 /// Whether a drawing's bytes hold a text's own outline (#2331). Only those
 /// with the word are read: a board has thousands.
 pub(crate) fn holds_outline(bytes: &[u8]) -> bool {
     let word = b"\"outline\"";
     bytes.windows(word.len()).any(|w| w == word)
-        && crate::doc::read::<crate::footprint::Graphic>(
-            bytes,
-            DRAWINGS,
-            DRAWING_KIND,
-            DRAWING_NEWEST,
-        )
-        .is_ok_and(|g| g.shape.has_outline())
+        && read_drawing(bytes).is_some_and(|g| g.shape.has_outline())
 }
 
 /// One closed contour: from `start`, each edge to its `to`; closed when

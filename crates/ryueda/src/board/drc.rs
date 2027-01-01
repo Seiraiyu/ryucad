@@ -3422,6 +3422,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
         let (a, b) = (s.holes[i].span, s.holes[j].span);
         a.0 <= b.1 && b.0 <= a.1
     };
+    let ends = |d: &measure::Distance| json!([[d.a.x, d.a.y], [d.b.x, d.b.y]]);
     let pair = |a: &super::shapes::HoleInfo,
                 b: &super::shapes::HoleInfo,
                 rule: Nm,
@@ -3429,8 +3430,11 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
                 uncertain: bool| {
         let mut details =
             json!({"distance_nm": d.map(|d| d.nm), "uncertain": uncertain, "rule_nm": rule});
-        if let Some(d) = &d {
-            finer(&mut details, d, rule);
+        if let Some(d) = d {
+            finer(&mut details, &d, rule);
+            // In the references' order, as the finding's are (#2679).
+            let d = if a.owner <= b.owner { d } else { d.turned() };
+            details["at"] = ends(&d);
         }
         finding(
             Code::DrcHoleSpacing,
@@ -3521,6 +3525,19 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
         }
         let mut refs: Vec<String> = holes.iter().map(|h| h.owner.clone()).collect();
         refs.sort();
+        // Where the first of them overlaps another (#2679): each of a
+        // cluster overlaps one at least.
+        let mut details =
+            json!({"overlapping": refs.len(), "distance_nm": 0, "rule_nm": preset.hole_spacing_nm});
+        let first = holes[0].shape.body();
+        if let Some(d) = list[1..].iter().find_map(|&j| {
+            let b = s.holes[j].shape.body();
+            (meet(list[0], j) && measure::closer(&first, &b, 1) == Verdict::Yes)
+                .then(|| measure::distance(&first, &b))
+                .flatten()
+        }) {
+            details["at"] = ends(&d);
+        }
         let shown: Vec<&str> = refs.iter().take(3).map(String::as_str).collect();
         out.push(finding(
             Code::DrcHoleSpacing,
@@ -3537,7 +3554,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             } else {
                 format!("{} holes overlap: {}", refs.len(), shown.join(", "))
             },
-            json!({"overlapping": refs.len(), "distance_nm": 0, "rule_nm": preset.hole_spacing_nm}),
+            details,
         ));
     }
     out
@@ -5850,6 +5867,7 @@ const WHOLE: &[Code] = &[
     Code::JumperStateMismatch,
     Code::SilkRefOverlap,
     Code::RuleScopeUnreliable,
+    Code::RuleScopeEmpty,
     Code::PlacementConstraintUnmet,
     Code::PlacementNoRoom,
     Code::PourEmpty,
@@ -6583,6 +6601,25 @@ impl BoardCheck {
             + self.truncated.values().map(|t| t.errors).sum::<usize>()
     }
 
+    /// Its findings counted by code, those past the cap too (#2769).
+    pub fn by_code(&self) -> BTreeMap<String, usize> {
+        let mut out = self.cut();
+        for f in &self.findings {
+            let code = json!(f.code).as_str().unwrap_or_default().to_owned();
+            *out.entry(code).or_default() += 1;
+        }
+        out
+    }
+
+    /// How many findings of each code are past the cap, and so not listed:
+    /// an answer's `truncated`.
+    pub fn cut(&self) -> BTreeMap<String, usize> {
+        self.truncated
+            .iter()
+            .map(|(code, t)| (code.clone(), t.count))
+            .collect()
+    }
+
     /// Its warnings, those past the cap too (#1358).
     pub fn warnings(&self) -> usize {
         self.findings
@@ -6620,7 +6657,7 @@ fn figure(d: &measure::Distance, rule: Nm) -> String {
 }
 
 /// [`figure`] in millimetres, with its unit: "0.098994949 mm".
-fn figure_mm(d: &measure::Distance, rule: Nm) -> String {
+pub(crate) fn figure_mm(d: &measure::Distance, rule: Nm) -> String {
     let whole = crate::textconv::mm(d.nm);
     if reads_as_kept(d, rule) {
         let under = format!("{}.{:09}", d.pm / 1_000_000_000, d.pm % 1_000_000_000);
@@ -8007,7 +8044,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 62] = [
+const RULES: [Rule; 63] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -8040,6 +8077,7 @@ const RULES: [Rule; 62] = [
     |c| planes(c.shapes, c.board, &c.stackup),
     |c| unoffered(c.board, c.preset, &c.stackup),
     |c| unreliable_scopes(c.board, &c.rules.file),
+    |c| super::scopes::findings(c.board, c.occs, c.shapes, c.rules),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         layer_pairs_in(&f, c.shapes.n(), c.board, c.preset, c.rules, c.scope)
@@ -8178,6 +8216,7 @@ const RULES: [Rule; 62] = [
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
     Code::RuleScopeUnreliable,
+    Code::RuleScopeEmpty,
     Code::TestpointStyle,
     Code::TestpointMissing,
     Code::TestpointExtra,
@@ -8618,6 +8657,7 @@ fn check_by(
         "rule.planes",
         "rule.unoffered",
         "rule.unreliable_scopes",
+        "rule.empty_scopes",
         "rule.layer_pairs",
         "rule.rings",
         "rule.hole_spacing",
@@ -9099,7 +9139,7 @@ pub fn delta_json(
     // part still unplaced is an error the write didn't add (#1363).
     if cut {
         let mut b = brief(&v);
-        b["by_code"] = super::cmd::counts(&after.findings);
+        b["by_code"] = json!(after.by_code());
         b
     } else {
         v
@@ -9161,6 +9201,15 @@ pub fn brief(full: &Value) -> Value {
     }
     let mut out =
         json!({"by_code": by_code, "errors": full["errors"], "warnings": full["warnings"]});
+    // #2769: a report's list is cut at [`CAP`] of a code, and its own
+    // counts aren't.
+    if listed == "findings" {
+        for k in ["by_code", "truncated"] {
+            if let Some(x) = full.get(k) {
+                out[k] = x.clone();
+            }
+        }
+    }
     if let Some(w) = full.get("waived") {
         out["waived"] = w.clone();
     }
@@ -9236,6 +9285,10 @@ pub fn section(p: &Project) -> Vec<Value> {
                 });
                 if c.waived() > 0 {
                     v["waived"] = json!(c.waived());
+                }
+                // #2769: what the cap left out of `findings`.
+                if !c.truncated.is_empty() {
+                    v["truncated"] = json!(c.cut());
                 }
                 // ryueda 16.H: its lint, counted at the severities
                 // `lint.json` gives.
@@ -13322,6 +13375,42 @@ mod tests {
         let f = holes(1000 * UM + P.hole_spacing_nm - 1);
         assert_eq!(codes(&f), [Code::DrcHoleSpacing]);
         assert_eq!(f[0].details["distance_nm"], json!(P.hole_spacing_nm - 1));
+        // #2679: the gap's two ends, in the references' order.
+        assert_eq!(
+            f[0].details["at"],
+            json!([
+                [5500 * UM, 5 * MM],
+                [5500 * UM + P.hole_spacing_nm - 1, 5 * MM]
+            ])
+        );
+        let turned = {
+            let mut s = board(20 * MM, 10 * MM);
+            s.hole("h2", (5 * MM, 5 * MM), 1000 * UM)
+                .hole("h1", (6200 * UM, 5 * MM), 1000 * UM);
+            hole_spacing(&s, "b", P, crate::board::drc::Scope::All)
+        };
+        assert_eq!(turned[0].refs, ["b:hole/h1", "b:hole/h2"]);
+        assert_eq!(
+            turned[0].details["at"],
+            json!([[5700 * UM, 5 * MM], [5500 * UM, 5 * MM]])
+        );
+        // Overlapping holes say where they do: two, and three in a row.
+        for n in [2i64, 3] {
+            let mut s = board(20 * MM, 10 * MM);
+            for k in 0..n {
+                s.hole(&format!("h{k}"), (5 * MM + 800 * UM * k, 5 * MM), 1000 * UM);
+            }
+            let f = hole_spacing(&s, "b", P, crate::board::drc::Scope::All);
+            assert_eq!(codes(&f), [Code::DrcHoleSpacing], "{n}");
+            for end in 0..2 {
+                let at = |k: usize| f[0].details["at"][end][k].as_i64().unwrap();
+                assert!(
+                    (5300 * UM..=5500 * UM).contains(&at(0)) && (at(1) - 5 * MM).abs() < 350 * UM,
+                    "{n}: {}",
+                    f[0].details
+                );
+            }
+        }
         // Two vias' holes take the via rule.
         let vias = |sep| {
             let mut s = board(20 * MM, 10 * MM);

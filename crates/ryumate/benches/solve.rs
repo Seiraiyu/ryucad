@@ -1,7 +1,8 @@
 //! Solving assemblies of 10 to 1,000 bodies: bolts fastened round a fixed
 //! plate (each body its own piece), and chains of driven hinges (one
 //! component, a block per link), from poses jostled off and from poses
-//! that hold (which still diagnoses).
+//! that hold (which still diagnoses); and the bolts on a plate nothing
+//! fixes, one of them asked to move.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -39,6 +40,21 @@ fn bolts(n: u32) -> Assembly {
     }
     jostle(&mut asm, &mut g, 0.02, 1e-4);
     asm
+}
+
+/// The same bolts holding, on a plate nothing fixes, but one mate asks a
+/// millimetre more: the whole group is solved at once (#2729).
+fn bolts_on_a_free_plate(n: u32) -> Assembly {
+    let mut asm = solve(&bolts(n)).unwrap().assembly(&bolts(n));
+    asm.bodies.get_mut(&0).unwrap().fixed = false;
+    asm.mates.get_mut(&1).unwrap().a.frame.origin[2] += 1e-3;
+    asm
+}
+
+#[divan::bench(args = [100, 400], sample_count = 3)]
+fn a_bolt_moves_on_a_free_plate(b: Bencher, n: u32) {
+    let asm = bolts_on_a_free_plate(n);
+    b.bench(|| solve(&asm).unwrap());
 }
 
 /// A chain of `n` links on hinges driven to 10°, jostled likewise.
