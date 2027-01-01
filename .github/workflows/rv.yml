@@ -1,0 +1,24 @@
+name: rv
+on: { push: { branches: ['scratch/review-2855'] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { fam: [disc, ellipse, wavy, tab, time] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          set -o pipefail
+          export RV_FAM=${{ matrix.fam }}
+          cargo test -p ryustep --release --test rv_rim -- --nocapture --test-threads=1 > head.raw 2>&1 || { tail -40 head.raw; exit 1; }
+          grep RVL head.raw > head.l
+          git checkout -q $(git merge-base origin/main HEAD) -- crates/ryukei
+          CARGO_TARGET_DIR=t-main cargo test -p ryustep --release --test rv_rim -- --nocapture --test-threads=1 > main.raw 2>&1 || { tail -40 main.raw; exit 1; }
+          grep RVL main.raw > main.l
+          if [ $RV_FAM = time ]; then cat head.l; echo ---main; cat main.l; exit; fi
+          for f in head main; do echo "== $f"; awk '{print $3, $4}' $f.l | sort | uniq -c; done
+          echo "== right on main, not on head"
+          join -j1 <(awk '{print $2"|"$3, $4}' main.l | sort) <(awk '{print $2"|"$3, $0}' head.l | sort) | awk '$2=="right" && $6!="right"' | tee worse | wc -l; head -20 worse
+          echo "== head, not right"; grep -v ' right' head.l | head -30
