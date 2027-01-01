@@ -81,6 +81,7 @@ fn back(b:&Body)->(usize,f64){let(mut n,mut worst)=(0,0f64);for e in b.edges(){l
     for(p,d)in&at{let any=d[1..].iter().any(|d|*d<0.);let want=match op{Subtract=>d[0]<0.&&!any,Intersect=>d[0]<0.&&any,_=>d[0]<0.||any};
      let got=if empty{false}else{match point_in_body(&x,*p){Ok(Inclusion::Inside)=>true,Ok(Inclusion::Outside)=>false,_=>continue}};asked+=1;if got!=want{bad+=1;if eg.is_empty(){eg=format!("{p:?} {d:?}").replace(' ',"")}}}
     vs[i]=vol(&x);let(b,far)=back(&x);let c=if empty{0}else{check::check(&x).len()+check::check_intersections(&x).len()};
+    if c>0{println!("F {seed} {n} {:?} || {:?}",check::check(&x),check::check_intersections(&x));}
     println!("R {seed} {n} ok f{} h{:016x} bad{bad}/{asked} back{b}:{far:.1e} check{c} v{:e} {ms}ms {eg}",x.faces().count(),format!("{x:?}").bytes().fold(0xcbf29ce484222325u64,|h,x|(h^x as u64).wrapping_mul(0x100000001b3)),vs[i]);}}}
   let vt=if tb.len()==1{vol(&tb[0])}else{f64::NAN};println!("V {seed} {va:e} {vt:e} SI {:e} UI {:e}",vs[0]+vs[1]-va,vs[2]+vs[1]-va-vt);
  }println!("END {from}")}
