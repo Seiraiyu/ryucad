@@ -13660,6 +13660,19 @@ fn the_breakout_writes_its_pcba() {
             .any(|d| d.as_str().unwrap().starts_with("/parts/")),
         "{e}"
     );
+    // #2746: a model damaged since the footprint named it goes along with a
+    // warning, as one that is missing has.
+    assert_eq!(a["findings"], json!([]), "{a}");
+    p.write("board/library/models/box_1x2x3.step", "ISO-10303-21;\nHEAD");
+    let m = p.ok(&["board", "mcad", id, "--out", "d"]);
+    let f = m["findings"].as_array().unwrap();
+    assert_eq!(f.len(), 1, "{m}");
+    assert_eq!(f[0]["code"], "model_file_changed", "{m}");
+    assert_eq!(f[0]["severity"], "warning", "{m}");
+    assert_eq!(
+        f[0]["details"]["model"], "library/models/box_1x2x3.step",
+        "{m}"
+    );
     let v = p.ok(&["board", "mcad", id, "--out", "v", "--vias"]);
     assert!(
         v["counts"]["holes"].as_u64().unwrap() > a["counts"]["holes"].as_u64().unwrap(),
@@ -31431,6 +31444,118 @@ fn breakout_findings(p: &Pair, code: &str) -> Vec<Value> {
         .filter(|f| f["code"] == code)
         .cloned()
         .collect()
+}
+
+/// #2746: a board with a file that can't be read, as a merge's conflict
+/// markers or half a save leave it, is never made from without it: `export`
+/// and `mcad` refuse, naming the file, whatever errors are allowed, and
+/// `drc` reports it. Every kind of file a board is drawn or judged from.
+#[test]
+fn nothing_is_made_from_a_board_with_an_unreadable_file() {
+    let p = routed_breakout();
+    let id = breakout_board::BOARD;
+    let dir = format!("board/boards/{id}");
+    let first = |folder: &str| {
+        let mut all: Vec<String> = fs::read_dir(p.direct.join(&dir).join(folder))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        format!("boards/{id}/{folder}/{}", all[0])
+    };
+    let mut paths: Vec<String> = ["placements", "tracks", "vias"].map(first).to_vec();
+    for folder in [
+        "holes",
+        "keepouts",
+        "rooms",
+        "drawings",
+        "pours",
+        "channels",
+        "documents",
+    ] {
+        paths.push(format!("boards/{id}/{folder}/broken.json"));
+    }
+    for file in ["rules.json", "lint.json"] {
+        paths.push(format!("boards/{id}/{file}"));
+    }
+    paths.push("classes/broken.json".into());
+    p.ok(&["board", "export", id, "--out", "fab"]);
+    p.ok(&["board", "document", "create", id, "--id", "fab"]);
+    let drawing = ["board", "document", "render", id, "fab", "--out", "d.png"];
+    assert!(p.ok(&drawing)["notices"].is_null());
+    for path in &paths {
+        let was = fs::read_to_string(p.direct.join("board").join(path)).ok();
+        let whole = was
+            .clone()
+            .unwrap_or_else(|| "{\n  \"format\": 1\n}\n".into());
+        let conflict = whole.replacen(
+            "\n",
+            "\n<<<<<<< HEAD\n  \"at\": [0, 0],\n=======\n  \"at\": [1, 0],\n>>>>>>> other\n",
+            1,
+        );
+        for text in [conflict.as_str(), &whole[..whole.len() / 2], ""] {
+            p.write(&format!("board/{path}"), text);
+            for args in [
+                &["board", "export", id, "--out", "x"][..],
+                &["board", "export", id, "--out", "x", "--allow-errors"],
+                &["board", "mcad", id, "--out", "x"],
+                &[
+                    "board", "document", "export", id, "fab", "--out", "x", "--format", "pdf",
+                ],
+                &["board", "si", "run", id],
+                &["board", "pi", "run", id],
+            ] {
+                let e = p.fails(args, "invalid_json", 1);
+                assert_eq!(e["details"]["path"], json!(path), "{args:?} {e}");
+                assert_eq!(
+                    e["details"]["unreadable"].as_array().unwrap().len(),
+                    1,
+                    "{e}"
+                );
+                let said = e["message"].as_str().unwrap();
+                assert!(said.contains(path.as_str()), "{args:?} {said}");
+                assert!(!p.direct.join("board/x").exists(), "{args:?} {path}");
+            }
+            // A picture is drawn, and says what it lacks.
+            for args in [
+                &["board", "render", id, "--out", "b.png"][..],
+                &["board", "scene", id],
+                &["board", "model3d", id],
+                &["board", "show", id],
+                &drawing,
+            ] {
+                let v = p.ok(args);
+                let of = v["notices"].as_array().unwrap();
+                let named = |n: &&Value| n["message"].as_str().unwrap().contains(path.as_str());
+                assert_eq!(of.iter().filter(named).count(), 1, "{args:?} {v}");
+            }
+            let e = p.fails(&["board", "drc", id], "check_failed", 1);
+            let of = e["details"]["report"]["findings"].as_array().unwrap();
+            let f: Vec<&Value> = of.iter().filter(|f| f["code"] == "invalid_json").collect();
+            assert_eq!(f.len(), 1, "{path} {e}");
+            assert_eq!(f[0]["details"]["path"], json!(path), "{e}");
+            let said = f[0]["message"].as_str().unwrap();
+            assert!(said.starts_with(path.as_str()), "{said}");
+            // A review's brief has it among DRC's errors.
+            let v = p.ok(&["review", "brief", "--board", id]);
+            let of = v["board"]["drc"].as_array().unwrap();
+            let f: Vec<&Value> = of.iter().filter(|f| f["code"] == "invalid_json").collect();
+            assert_eq!(f.len(), 1, "{path} {v}");
+            assert_eq!(f[0]["details"]["path"], json!(path), "{v}");
+            assert_eq!(f[0]["severity"], "error", "{v}");
+        }
+        // A write says the export would be refused.
+        let d = p.ok(&["board", "edit", id, "--name", "Other", "--dry-run"])["drc"].clone();
+        assert_eq!(d["export"], "refused", "{path} {d}");
+        for top in p.tops() {
+            let file = top.join("board").join(path);
+            match &was {
+                Some(text) => fs::write(file, text).unwrap(),
+                None => fs::remove_file(file).unwrap(),
+            }
+        }
+    }
+    p.ok(&["board", "export", id, "--out", "fab"]);
 }
 
 /// The routed breakout: [`Pair::breakout`] with its board's script.
