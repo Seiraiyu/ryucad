@@ -177,7 +177,7 @@ pub fn answer(
         };
         // Somebody saved a file since it was read: theirs is kept, what
         // this try wrote is taken back, and the request runs again on top.
-        match crate::rerun::take_back(session, &files_before) {
+        match crate::rerun::take_back(session, &files_before, met.is_some()) {
             Ok(external) => {
                 if let (Some(l), false) = (live.as_deref_mut(), external.is_empty()) {
                     ryu_session::activity::record_external(l, external);

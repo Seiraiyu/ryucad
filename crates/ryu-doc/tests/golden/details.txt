@@ -370,6 +370,9 @@ label_not_found exit 1 "Label not found"
   label str The label asked for.
   project str The project ID the label was looked for in.
   param str The request parameter that named the label.
+  item str The item whose label is missing (ryuplm).
+  document str The document whose label is missing (ryuplm).
+  rev str The revision asked for, as written.
 
 net_ambiguous exit 1 "Net ambiguous"
   reference str The net as written.
