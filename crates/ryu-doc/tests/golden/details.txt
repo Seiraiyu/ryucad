@@ -594,6 +594,11 @@ sch_label_crowded exit 1 "Sch label crowded"
   distance_nm num How far apart the two labels stand.
   threshold_nm num The reach under which two labels of one wire crowd it.
 
+part_unidentified exit 1 "Part unidentified"
+  libcomp str The library component with no maker part number, by its reference.
+  category str Its category, or the one its designator prefix implies.
+  fix str What to do: give it a part number, or leave its parts off the board (#2786).
+
 parts_footprint_ambiguous exit 1 "Parts footprint ambiguous"
   package str The record's package, as it gives it.
   candidates arr The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted.
