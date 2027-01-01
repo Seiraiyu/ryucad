@@ -344,7 +344,7 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
         if x.interval[1] != y.interval[0] {
             return Ok(false);
         }
-        return share_pcurves(body, e1, e2);
+        return Ok(share_pcurves(body, e1, e2)? && cover_second(body, e1, e2)?);
     }
     let (cx, cy) = (
         body.curve(x.curve).expect("live").clone(),
@@ -400,6 +400,39 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
         let t = Tolerance::new(needed).map_err(|_| Fail::Inconsistent)?;
         euler::set_edge_tolerance(body, e1, t).map_err(|_| Fail::Inconsistent)?;
         euler::set_edge_tolerance(body, e2, t).map_err(|_| Fail::Inconsistent)?;
+    }
+    Ok(true)
+}
+
+/// Gives `e1` the tolerance of `e2`, on the same curve, where `e2` lies
+/// farther than `e1`'s from a face of theirs: JEKV keeps `e1`'s for both.
+/// A pin's rim and a cone's within a few resolutions of each other are one
+/// edge there, tolerant, beside an exact piece of the cone's rim (#2935).
+/// Where `e1`'s covers both, nothing changes. Always true.
+fn cover_second(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
+    let (x, y) = (
+        body.edge(e1).expect("live").clone(),
+        body.edge(e2).expect("live").clone(),
+    );
+    if y.tolerance.get() <= x.tolerance.get() {
+        return Ok(true);
+    }
+    let curve = body.curve(y.curve).expect("live");
+    let off = body.edge_fins(e2).any(|f| {
+        let face = body
+            .loop_(body.fin(f).expect("live").loop_)
+            .expect("live")
+            .face;
+        let surface = body
+            .surface(body.face(face).expect("live").surface)
+            .expect("live");
+        (0..=16).any(|k| {
+            let t = y.interval[0] + (y.interval[1] - y.interval[0]) * f64::from(k) / 16.0;
+            surface.distance(curve.point(t)) > x.tolerance.get()
+        })
+    });
+    if off {
+        euler::set_edge_tolerance(body, e1, y.tolerance).map_err(|_| Fail::Inconsistent)?;
     }
     Ok(true)
 }
