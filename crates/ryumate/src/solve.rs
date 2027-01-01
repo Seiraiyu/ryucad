@@ -8,6 +8,7 @@ use crate::pose::Pose;
 use crate::report::MateState;
 use crate::report::{Report, diagnose};
 use crate::system::{System, pose_at};
+use ryusketch::core::diagnose::WHOLE_LIMIT;
 use ryusketch::core::solve::{component, in_pieces};
 use ryusketch::{ANGLE_TOL, SOLVE_TOL};
 use std::collections::BTreeMap;
@@ -38,14 +39,46 @@ impl Solved {
 /// what isn't there or holds geometry it can't use
 /// ([`Assembly::validate`]).
 pub fn solve(asm: &Assembly) -> Result<Solved, MateError> {
-    solve_with(asm, true)
+    solve_with(asm, How::DEFAULT).map(|(s, _)| s)
 }
 
 /// [`solve`] with each component solved and diagnosed whole, never in
 /// pieces: for comparing the two in tests and fuzzing.
 #[doc(hidden)]
 pub fn solve_whole(asm: &Assembly) -> Result<Solved, MateError> {
-    solve_with(asm, false)
+    let how = How {
+        staged: false,
+        ..How::DEFAULT
+    };
+    solve_with(asm, how).map(|(s, _)| s)
+}
+
+/// [`solve`] with under-determined pieces of more than `past` variables
+/// diagnosed by their hubs, and how many were: for comparing the two readings.
+#[doc(hidden)]
+pub fn solve_hubs_past(asm: &Assembly, past: usize) -> Result<(Solved, usize), MateError> {
+    let how = How {
+        hubs_past: past,
+        ..How::DEFAULT
+    };
+    solve_with(asm, how)
+}
+
+/// How components are solved and read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct How {
+    /// In pieces where they can be.
+    pub staged: bool,
+    /// Under-determined pieces of more variables than this diagnosed by
+    /// their hubs; smaller ones keep the reading, and every bit, they had.
+    pub hubs_past: usize,
+}
+
+impl How {
+    const DEFAULT: How = How {
+        staged: true,
+        hubs_past: WHOLE_LIMIT,
+    };
 }
 
 /// The turn a body takes before solving when a mate on it starts with its
@@ -72,14 +105,14 @@ fn unflip(sys: &System, comp: &ryusketch::core::Component, x: &mut [f64]) {
     }
 }
 
-fn solve_round(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
+fn solve_round(asm: &Assembly, how: How) -> Result<(Solved, usize), MateError> {
     asm.validate()?;
     let sys = System::new(asm);
     let mut x = vec![0.0; sys.owner.len()];
     let mut iterations = 0;
     for comp in &sys.components {
         unflip(&sys, comp, &mut x);
-        let (_, steps) = if staged {
+        let (_, steps) = if how.staged {
             let (ok, steps, _) = in_pieces(&sys, comp, &mut x);
             (ok, steps)
         } else {
@@ -100,8 +133,9 @@ fn solve_round(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
     // Read where the bodies now are, so what moves is told from there, and
     // whether each component holds is judged at the poses given back.
     let at = solved.assembly(asm);
-    solved.report = diagnose(&at, staged, iterations, changed);
-    Ok(solved)
+    let (report, by_hubs) = diagnose(&at, how, iterations, changed);
+    solved.report = report;
+    Ok((solved, by_hubs))
 }
 
 /// The driven angle and distance of a kind, if it drives them.
@@ -159,10 +193,10 @@ fn past(asm: &Assembly, solved: &Solved) -> Vec<(Id, bool, f64)> {
     out
 }
 
-fn solve_with(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
-    let mut solved = solve_round(asm, staged)?;
+fn solve_with(asm: &Assembly, how: How) -> Result<(Solved, usize), MateError> {
+    let (mut solved, mut by_hubs) = solve_round(asm, how)?;
     if asm.mates.values().all(|m| m.limits.is_none()) {
-        return Ok(solved);
+        return Ok((solved, by_hubs));
     }
     // Each round pins at least one more value at its stop and solves
     // again from the stored poses; a pinned value is never released.
@@ -180,7 +214,7 @@ fn solve_with(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
                 bound,
             );
         }
-        solved = solve_round(&pinned, staged)?;
+        (solved, by_hubs) = solve_round(&pinned, how)?;
         iterations += solved.report.iterations;
     }
     solved.report.iterations = iterations;
@@ -188,7 +222,7 @@ fn solve_with(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
         // Held at its stops: freedom, states and stops as the mates say
         // without the pins (a limit takes no freedom away).
         let at = solved.assembly(asm);
-        solved.report = diagnose(&at, staged, iterations, solved.report.changed);
+        (solved.report, by_hubs) = diagnose(&at, how, iterations, solved.report.changed);
     }
-    Ok(solved)
+    Ok((solved, by_hubs))
 }

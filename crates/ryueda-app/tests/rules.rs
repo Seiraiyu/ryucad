@@ -750,7 +750,8 @@ fn a_board_rule_is_listed_found_and_switched_off() {
 }
 
 /// #2737: a weight typed in the Lint rules tile is in the project's
-/// `lint.json` once Enter is pressed, and not before.
+/// `lint.json` once Enter is pressed, and not before; a digit typed and
+/// deleted again isn't.
 #[test]
 fn a_weight_typed_in_the_tile_is_saved() {
     let _one = one_at_a_time();
@@ -811,4 +812,17 @@ fn a_weight_typed_in_the_tile_is_saved() {
     let file = std::fs::read_to_string(root.join("lint.json")).unwrap();
     let file: Value = serde_json::from_str(&file).unwrap();
     assert_eq!(file["weights"][full], json!(12), "{file}");
+    h.get_by_label(&format!("Weight of {full}")).click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(saved(), 12, "the deleted digit was saved");
 }
