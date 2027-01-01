@@ -1579,6 +1579,11 @@ rule_scope_unreliable exit 1 "Rule scope unreliable"
   settings arr Its settings that may not be applied where it says, as `board rules add` names them.
   scopes arr The scope keys they don't honour yet: region, touching, in_pour.
 
+rule_scope_empty exit 1 "Rule scope empty"
+  applies bool Whether the rule still applies to something.
+  rule str The scoped rule's ID.
+  terms arr Its scope's terms that match nothing on the board, each `{key, value}`, with `nets` where the value is a net's name: the IDs to write instead.
+
 kept_check_differed exit 1 "Kept check differed"
   board str The board, by its ID.
   codes arr The codes whose findings differed.

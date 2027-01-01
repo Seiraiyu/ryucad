@@ -5850,6 +5850,7 @@ const WHOLE: &[Code] = &[
     Code::JumperStateMismatch,
     Code::SilkRefOverlap,
     Code::RuleScopeUnreliable,
+    Code::RuleScopeEmpty,
     Code::PlacementConstraintUnmet,
     Code::PlacementNoRoom,
     Code::PourEmpty,
@@ -8026,7 +8027,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 62] = [
+const RULES: [Rule; 63] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -8059,6 +8060,7 @@ const RULES: [Rule; 62] = [
     |c| planes(c.shapes, c.board, &c.stackup),
     |c| unoffered(c.board, c.preset, &c.stackup),
     |c| unreliable_scopes(c.board, &c.rules.file),
+    |c| super::scopes::findings(c.board, c.occs, c.shapes, c.rules),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         layer_pairs_in(&f, c.shapes.n(), c.board, c.preset, c.rules, c.scope)
@@ -8197,6 +8199,7 @@ const RULES: [Rule; 62] = [
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
     Code::RuleScopeUnreliable,
+    Code::RuleScopeEmpty,
     Code::TestpointStyle,
     Code::TestpointMissing,
     Code::TestpointExtra,
@@ -8637,6 +8640,7 @@ fn check_by(
         "rule.planes",
         "rule.unoffered",
         "rule.unreliable_scopes",
+        "rule.empty_scopes",
         "rule.layer_pairs",
         "rule.rings",
         "rule.hole_spacing",
