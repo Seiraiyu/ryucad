@@ -1,5 +1,5 @@
 name: review-probe
-on: {push: {branches: [scratch/review-2778-probe]}}
+on: {push: {branches: [scratch/review-2778-again]}}
 permissions: {contents: read}
 jobs:
   ui:
@@ -14,6 +14,6 @@ jobs:
           go() { git fetch -q origin $2; git checkout -q -f $2; echo "== $1 $(git rev-parse HEAD)"; }
           lib() { sed "s/LISTCALL/$1/; s/KEPT/$2/" /tmp/rv/library.rs >> $L; cargo test -p ryueda-app --lib -- --nocapture --test-threads=1 rv_ 2>&1 | grep -E "^error|^ +-->|RV |panicked|test result" ; git checkout -q -f .; }
           lint() { sed -i '$ d' $K; cat /tmp/rv/lintrules.rs >> $K; cargo test -p ryueda-app --lib -- --nocapture --test-threads=1 rv_ 2>&1 | grep -E "^error|^ +-->|RV |panicked|test result"; git checkout -q -f .; }
-          go 2778 4d71e4b6b55668534491d812cf1e34a89495e818; lib 'list(ui, w, \&BTreeSet::new(), kept)' Lists
+          go 2778 4001da7ff0574cb4ad543eee032cfb889a75c04f; lib 'list(ui, w, \&BTreeSet::new(), kept)' Lists
           go main origin/main; lib 'list(ui, w, \&BTreeSet::new())' 'u8'
           true
