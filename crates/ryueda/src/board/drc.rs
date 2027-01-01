@@ -1132,6 +1132,274 @@ pub(crate) fn subject_of<'a>(
     )
 }
 
+/// Why DRC holds two things to no clearance, as `board measure` says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoNeed {
+    /// Joined, or both of one net alone.
+    OneNet,
+    /// Copper graphics of one part.
+    OnePart,
+    /// Two drawings, one of them on no net.
+    Drawings,
+    /// A hole that isn't on the copper's layer, or two holes that share
+    /// none.
+    NoSharedLayer,
+}
+
+impl NoNeed {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            NoNeed::OneNet => "one_net",
+            NoNeed::OnePart => "one_part",
+            NoNeed::Drawings => "drawings",
+            NoNeed::NoSharedLayer => "no_shared_layer",
+        }
+    }
+}
+
+/// What the rules ask of two things near each other, as DRC judges them:
+/// [`clearance`], [`same_net`], [`hole_clearance`] and [`hole_spacing`]
+/// go by it, and so does `board measure` (#2750), so that the two name
+/// one rule for one gap.
+pub(crate) struct Needs<'a> {
+    c: &'a Connectivity,
+    rules: &'a Rules,
+    nets: IslandNets<'a>,
+    /// Whether pairs are judged by what they are (ryueda 16.C: a plane
+    /// clearance is too).
+    by_subject: bool,
+    /// The widest clearance any pair needs: what the engine is asked.
+    widest: Nm,
+}
+
+impl<'a> Needs<'a> {
+    pub(crate) fn new(c: &'a Connectivity, rules: &'a Rules) -> Needs<'a> {
+        Needs {
+            c,
+            rules,
+            nets: IslandNets::new(c),
+            by_subject: rules.by_subject() || rules.has_planes(),
+            widest: rules.widest_clearance(),
+        }
+    }
+
+    /// Whether two pieces of copper are closer than their clearance: the
+    /// widest, which the engine is asked, by `exact` (its own compare of
+    /// the bodies), a lesser one by the distance as measured.
+    pub(crate) fn copper_under(
+        &self,
+        need: Nm,
+        d: &ryu_copper::measure::Distance,
+        exact: impl FnOnce() -> Verdict,
+    ) -> Verdict {
+        if need == self.widest {
+            exact()
+        } else {
+            under(d, need)
+        }
+    }
+
+    /// [`Needs::copper_under`] for a hole's clearance on a layer.
+    pub(crate) fn hole_under(
+        &self,
+        (need, layer): (Nm, usize),
+        d: &ryu_copper::measure::Distance,
+        exact: impl FnOnce() -> Verdict,
+    ) -> Verdict {
+        // Without hole rules each kind's floor is asked by itself.
+        if !self.rules.has_hole_rules() || need == self.widest_hole(layer) {
+            exact()
+        } else {
+            under(d, need)
+        }
+    }
+
+    /// The widest clearance any hole asks on a layer.
+    fn widest_hole(&self, layer: usize) -> Nm {
+        let inner = layer != 0 && layer + 1 != self.c.built.layout.layers.len();
+        [HoleKind::Via, HoleKind::Pth, HoleKind::Npth]
+            .into_iter()
+            .map(|k| self.rules.preset.hole_clearance(k, inner))
+            .fold(self.rules.widest_hole_clearance(), Nm::max)
+    }
+
+    /// The clearance of two items' copper on a layer, on the islands
+    /// named, and the kind of rule it is; or why no clearance holds the
+    /// two apart ([`NoNeed`]).
+    pub(crate) fn copper(
+        &self,
+        (a, ia): (&Key, &IslandId<Key>),
+        (b, ib): (&Key, &IslandId<Key>),
+        layer: usize,
+    ) -> std::result::Result<(super::rules::Resolved, &'static str), NoNeed> {
+        if ia == ib {
+            return Err(NoNeed::OneNet);
+        }
+        let (sa, sb) = (self.nets.get(ia), self.nets.get(ib));
+        // Two islands of one net alone: an open's gap, not a clearance.
+        if let (Some(x), Some(y)) = (&sa, &sb)
+            && x.len() == 1
+            && x == y
+        {
+            return Err(NoNeed::OneNet);
+        }
+        // Two pieces of one part's copper graphics (a logo's letters):
+        // the footprint's own drawing, not a board's gap (#1381).
+        if let (Key::Graphic { occ: a, .. }, Key::Graphic { occ: b, .. }) = (a, b)
+            && a == b
+        {
+            return Err(NoNeed::OnePart);
+        }
+        // Two board drawings, or two pieces of one: a logo is often
+        // several (ryueda 25.B), and a gap to copper of no net is no
+        // hazard between them. Islands that each carry a net are held
+        // apart.
+        if let (Key::Drawing { .. }, Key::Drawing { .. }) = (a, b)
+            && [&sa, &sb]
+                .iter()
+                .any(|n| n.as_ref().is_none_or(|n| n.is_empty()))
+        {
+            return Err(NoNeed::Drawings);
+        }
+        // ryueda 16.A: two items of one net each are judged by what they
+        // are, and so is copper with no net (#2707); islands carrying
+        // several nets (a short) by the nets.
+        let (sa, sb) = (sa.unwrap_or_default(), sb.unwrap_or_default());
+        let na: Vec<&str> = sa.iter().map(String::as_str).collect();
+        let nb: Vec<&str> = sb.iter().map(String::as_str).collect();
+        Ok(if self.by_subject && na.len() <= 1 && nb.len() <= 1 {
+            self.rules.pair_need_kind(
+                &subject_of(self.c, self.rules, a, layer),
+                &subject_of(self.c, self.rules, b, layer),
+            )
+        } else {
+            (self.rules.pair_clearance(&na, &nb), "clearance")
+        })
+    }
+
+    /// The same-net spacing of two items of one net on a layer (ryueda
+    /// 16.A); `None` for a pair with none. Copper that touches is joined,
+    /// and never held to it.
+    pub(crate) fn same_net(
+        &self,
+        a: &Key,
+        b: &Key,
+        layer: usize,
+    ) -> Option<super::rules::Resolved> {
+        let judged = |k: &Key| {
+            !matches!(
+                k,
+                Key::Pour { .. } | Key::Graphic { .. } | Key::Drawing { .. }
+            )
+        };
+        if a == b || !judged(a) || !judged(b) {
+            return None;
+        }
+        let net = |k: &Key| self.c.copper.item(k).and_then(|i| i.net.as_deref());
+        if net(a)? != net(b)? {
+            return None;
+        }
+        // One part's own pads are its footprint's, never judged here.
+        if let (Key::Pad { occ: x, .. }, Key::Pad { occ: y, .. }) = (a, b)
+            && x == y
+        {
+            return None;
+        }
+        let need = self.rules.same_net_need(
+            &subject_of(self.c, self.rules, a, layer),
+            &subject_of(self.c, self.rules, b, layer),
+        )?;
+        let bodies = self.c.copper.bodies();
+        let (x, y) = (bodies.body(a)?, bodies.body(b)?);
+        (measure::touches(x, y) != Verdict::Yes).then_some(need)
+    }
+
+    /// The clearance a hole of `kind` asks of a piece of copper on a
+    /// layer of its span, `joined` the island its plating joins there;
+    /// `None` for its own pad's or via's copper and copper it joins.
+    pub(crate) fn hole(
+        &self,
+        (hole, kind, joined): (&Key, HoleKind, Option<&IslandId<Key>>),
+        (item, island): (&Key, &IslandId<Key>),
+        layer: usize,
+    ) -> Option<super::rules::Resolved> {
+        let own = match (hole, item) {
+            (Key::ViaDrill(a), Key::Via(b, _)) => a == b,
+            (Key::PadDrill { occ: a, pad: b }, Key::Pad { occ: x, pad: y, .. }) => a == x && b == y,
+            _ => false,
+        };
+        if own || joined == Some(island) {
+            return None;
+        }
+        if let Some(j) = joined
+            && let (Some(x), Some(y)) = (self.nets.get(j), self.nets.get(island))
+            && x.len() == 1
+            && x == y
+        {
+            return None;
+        }
+        let inner = layer != 0 && layer + 1 != self.c.built.layout.layers.len();
+        let mut need = hole_need(self.rules, kind, inner, &[]);
+        if self.rules.has_hole_rules() {
+            // The copper and the hole, each on its island's nets (a hole
+            // in none on its own).
+            for (k, x) in [(item, Some(island)), (hole, joined)] {
+                let own = subject_of(self.c, self.rules, k, layer);
+                let set = x.and_then(|x| self.nets.get(x));
+                let names: Vec<&str> = set
+                    .iter()
+                    .flat_map(|n| n.iter())
+                    .map(String::as_str)
+                    .collect();
+                let on: Vec<crate::query::Subject> = if names.is_empty() {
+                    vec![crate::query::Subject {
+                        net: None,
+                        class: None,
+                        diff_pair: None,
+                        ..own
+                    }]
+                } else {
+                    names
+                        .iter()
+                        .map(|n| {
+                            let by = self.rules.subject_net(Some(n));
+                            crate::query::Subject {
+                                net: by.net,
+                                class: by.class,
+                                diff_pair: by.diff_pair,
+                                ..own
+                            }
+                        })
+                        .collect()
+                };
+                let n = hole_need(self.rules, kind, inner, &on);
+                if n.value > need.value {
+                    need = n;
+                }
+            }
+        }
+        Some(need)
+    }
+}
+
+/// How far two holes' walls stand apart: the via rule when both are
+/// vias', the general one otherwise; `None` where no copper layer is in
+/// both their spans (#2392).
+pub(crate) fn hole_spacing_need(
+    preset: &Preset,
+    a: &super::shapes::HoleInfo,
+    b: &super::shapes::HoleInfo,
+) -> Option<Nm> {
+    let via = |h: &super::shapes::HoleInfo| matches!(h.of, super::shapes::HoleOf::Via(_));
+    (a.span.0 <= b.span.1 && b.span.0 <= a.span.1).then(|| {
+        if via(a) && via(b) {
+            preset.via_hole_spacing_nm
+        } else {
+            preset.hole_spacing_nm
+        }
+    })
+}
+
 /// Copper of two islands closer than the rule on a layer, once per pair
 /// of items (their closest pieces); not two islands of one net alone.
 pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
@@ -1147,18 +1415,12 @@ fn clearance_by(
     pours: Option<&PourCache>,
 ) -> Vec<Finding> {
     let board = c.built.board.as_str();
-    let nets = IslandNets::new(c);
-    let one_net = |a: &IslandId<Key>, b: &IslandId<Key>| match (nets.get(a), nets.get(b)) {
-        (Some(x), Some(y)) => x.len() == 1 && x == y,
-        _ => false,
-    };
+    let needs = Needs::new(c, rules);
     // One finding per pair of references (a pad or via is one reference
     // on both layers): the closest gap, with every layer it is under on.
     let mut best: BTreeMap<(String, String), Closest> = BTreeMap::new();
     let mut layers: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
-    let widest = rules.widest_clearance();
-    // ryueda 16.C: plane clearance is judged by subject too.
-    let by_subject = rules.by_subject() || rules.has_planes();
+    let widest = needs.widest;
     for layer in 0..c.built.layout.layers.len() {
         let gaps = match (pours, scope) {
             (Some(p), _) => p.clear(c, layer, widest, scope),
@@ -1167,50 +1429,13 @@ fn clearance_by(
         };
         for mut g in gaps {
             scope.judging();
-            if one_net(&g.islands.0, &g.islands.1) {
-                continue;
-            }
-            // Two pieces of one part's copper graphics (a logo's letters):
-            // the footprint's own drawing, not a board's gap (#1381).
-            if let (Key::Graphic { occ: a, .. }, Key::Graphic { occ: b, .. }) = (&g.a.0, &g.b.0)
-                && a == b
-            {
-                continue;
-            }
-            // Two board drawings, or two pieces of one: a logo is often
-            // several (ryueda 25.B), and a gap to copper of no net is no
-            // hazard between them. Islands that each carry a net are held
-            // apart.
-            if let (Key::Drawing { .. }, Key::Drawing { .. }) = (&g.a.0, &g.b.0)
-                && [&g.islands.0, &g.islands.1]
-                    .iter()
-                    .any(|i| nets.get(i).is_none_or(|n| n.is_empty()))
-            {
-                continue;
-            }
             // The pair's own clearance: the engine was asked the widest.
-            // ryueda 16.A: two items of one net each are judged by what
-            // they are, and so is copper with no net (#2707); islands
-            // carrying several nets (a short) as before.
-            let (sa, sb) = (
-                nets.get(&g.islands.0).unwrap_or_default(),
-                nets.get(&g.islands.1).unwrap_or_default(),
-            );
-            let na: Vec<&str> = sa.iter().map(String::as_str).collect();
-            let nb: Vec<&str> = sb.iter().map(String::as_str).collect();
-            let (need, kind) = if by_subject && na.len() <= 1 && nb.len() <= 1 {
-                rules.pair_need_kind(
-                    &subject_of(c, rules, &g.a.0, layer),
-                    &subject_of(c, rules, &g.b.0, layer),
-                )
-            } else {
-                (rules.pair_clearance(&na, &nb), "clearance")
+            let Ok((need, kind)) =
+                needs.copper((&g.a.0, &g.islands.0), (&g.b.0, &g.islands.1), layer)
+            else {
+                continue;
             };
-            let verdict = if need.value == widest {
-                g.verdict
-            } else {
-                under(&g.distance, need.value)
-            };
+            let verdict = needs.copper_under(need.value, &g.distance, || g.verdict);
             if verdict == Verdict::No {
                 continue;
             }
@@ -1249,7 +1474,7 @@ fn clearance_by(
                 "b_at": [g.distance.b.x, g.distance.b.y],
                 "rule_nm": need.value,
             });
-            if rules.has_clearance_rules() || by_subject {
+            if rules.has_clearance_rules() || needs.by_subject {
                 details["rule"] = json!(need.source);
                 details["rule_kind"] = json!(kind);
             }
@@ -1283,6 +1508,7 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
         return Vec::new();
     }
     let bodies = c.copper.bodies();
+    let needs = Needs::new(c, rules);
     let only_vias = !rules.same_net_beyond_vias();
     let mut best: BTreeMap<(String, String), (Finding, Nm)> = BTreeMap::new();
     for layer in 0..c.built.layout.layers.len() {
@@ -1339,51 +1565,17 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
             ps.into_iter().map(|p| (p.a, p.b)).collect()
         };
         for (a, b) in pairs {
-            if a == b
-                || matches!(
-                    a,
-                    Key::Pour { .. } | Key::Graphic { .. } | Key::Drawing { .. }
-                )
-                || matches!(
-                    b,
-                    Key::Pour { .. } | Key::Graphic { .. } | Key::Drawing { .. }
-                )
-            {
-                continue;
-            }
-            let net = |k: &Key| c.copper.item(k).and_then(|i| i.net.clone());
-            let (Some(na), Some(nb)) = (net(&a), net(&b)) else {
+            let Some(need) = needs.same_net(&a, &b, layer) else {
                 continue;
             };
-            if na != nb {
-                continue;
-            }
-            // One part's own pads are its footprint's, never judged here.
-            if let (Key::Pad { occ: x, .. }, Key::Pad { occ: y, .. }) = (&a, &b)
-                && x == y
-            {
-                continue;
-            }
+            scope.judging();
+            let na = (c.copper.item(&a).and_then(|i| i.net.clone())).unwrap_or_default();
             let (ra, rb) = (c.built.reference(&a), c.built.reference(&b));
             if !scope.reference(&ra) && !scope.reference(&rb) && !scope.key(&a) && !scope.key(&b) {
                 continue;
             }
-            scope.judging();
-            let (sa, sb) = (
-                subject_of(c, rules, &a, layer),
-                subject_of(c, rules, &b, layer),
-            );
-            let Some(need) = rules.same_net_need(&sa, &sb) else {
-                continue;
-            };
-            let (Some(ba), Some(bb)) = (bodies.body(&a), bodies.body(&b)) else {
-                continue;
-            };
-            if measure::touches(ba, bb) == Verdict::Yes {
-                continue;
-            }
             // Between their copper as it is, which another's drill may have
-            // cut, as `board measure` measures it.
+            // cut (#2750), as `board measure` measures it.
             let (pa, pb) = (c.copper.piece_bodies(&a), c.copper.piece_bodies(&b));
             let Some(d) = (pa.iter())
                 .flat_map(|(_, x)| pb.iter().filter_map(|(_, y)| measure::distance(x, y)))
@@ -1396,7 +1588,8 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
                 continue;
             }
             let (ra, rb) = if ra <= rb { (ra, rb) } else { (rb, ra) };
-            let kinds = super::rules::kinds_key(sa.kind, sb.kind).unwrap_or_default();
+            let kinds = super::rules::kinds_key(Some(kind_of(c, &a)), Some(kind_of(c, &b)))
+                .unwrap_or_default();
             let f = finding(
                 Code::DrcSameNetSpacing,
                 Severity::Error,
@@ -1430,7 +1623,7 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
 
 /// Whether a measured distance is under `rule`: exact distances compare
 /// directly, bounded ones by their bound either way, else uncertain.
-fn under(d: &ryu_copper::measure::Distance, rule: Nm) -> Verdict {
+pub(crate) fn under(d: &ryu_copper::measure::Distance, rule: Nm) -> Verdict {
     if d.exact {
         if d.nm < rule {
             Verdict::Yes
@@ -3120,7 +3313,6 @@ impl Clusters {
 /// from the far side.
 pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let wide = preset.hole_spacing_nm.max(preset.via_hole_spacing_nm);
-    let is_via = |h: &super::shapes::HoleInfo| matches!(h.of, super::shapes::HoleOf::Via(_));
     let opts = BodyOptions::default();
     let n = s.holes.len();
     let index = ryu_copper::index::Index::from_bodies(
@@ -3132,10 +3324,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             .collect(),
         opts,
     );
-    let meet = |i: usize, j: usize| {
-        let (a, b) = (s.holes[i].span, s.holes[j].span);
-        a.0 <= b.1 && b.0 <= a.1
-    };
+    let need = |i: usize, j: usize| hole_spacing_need(preset, &s.holes[i], &s.holes[j]);
     let pair = |a: &super::shapes::HoleInfo,
                 b: &super::shapes::HoleInfo,
                 rule: Nm,
@@ -3164,7 +3353,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
                 for near in index.near(&i, 1) {
                     let j = near.key;
                     if j > i
-                        && meet(i, j)
+                        && need(i, j).is_some()
                         && measure::closer(&ba, &s.holes[j].shape.body(), 1) == Verdict::Yes
                     {
                         sets.union(i, j);
@@ -3185,18 +3374,14 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             index
                 .near(&i, wide)
                 .into_iter()
-                .filter(|near| near.key > i && root[near.key] != root[i] && meet(i, near.key))
+                .filter(|near| near.key > i && root[near.key] != root[i])
                 .filter_map(|near| {
                     let b = &s.holes[near.key];
+                    let rule = need(i, near.key)?;
                     if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
                         return None;
                     }
                     scope.judging();
-                    let rule = if is_via(a) && is_via(b) {
-                        preset.via_hole_spacing_nm
-                    } else {
-                        preset.hole_spacing_nm
-                    };
                     let bb = b.shape.body();
                     let v = measure::closer(&ba, &bb, rule);
                     if v == Verdict::No {
@@ -3219,11 +3404,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
         }
         scope.judging();
         if let [a, b] = holes[..] {
-            let rule = if is_via(a) && is_via(b) {
-                preset.via_hole_spacing_nm
-            } else {
-                preset.hole_spacing_nm
-            };
+            let rule = hole_spacing_need(preset, a, b).unwrap_or(preset.hole_spacing_nm);
             let d = measure::distance(&a.shape.body(), &b.shape.body()).map(|d| d.nm);
             out.push(pair(a, b, rule, d, false));
             continue;
@@ -6330,12 +6511,7 @@ fn hole_clearance_by(
         let inner = layer != 0 && layer + 1 != n;
         preset.hole_clearance(kind_of(k), inner)
     };
-    let own = |hole: &Key, item: &Key| match (hole, item) {
-        (Key::ViaDrill(a), Key::Via(b, _)) => a == b,
-        (Key::PadDrill { occ: a, pad: b }, Key::Pad { occ: x, pad: y, .. }) => a == x && b == y,
-        _ => false,
-    };
-    let nets = IslandNets::new(c);
+    let needs = Needs::new(c, rules);
     type Best = (
         ryu_copper::connect::HoleGap<Key>,
         super::rules::Resolved,
@@ -6375,66 +6551,16 @@ fn hole_clearance_by(
             };
             for g in gaps {
                 scope.judging();
-                if own(&g.hole, &g.piece.0) {
-                    continue;
-                }
                 let floor = rule_of(&g.hole, layer);
                 if !ruled && floor != r {
                     continue;
                 }
-                let mut need = hole_need(rules, kind_of(&g.hole), inner, &[]);
-                debug_assert_eq!(need.value, floor);
-                if ruled {
-                    // The copper and the hole, each on its island's nets
-                    // (a hole in none on its own).
-                    for (k, x) in [(&g.piece.0, Some(&g.island)), (&g.hole, g.joined.as_ref())] {
-                        let own = subject_of(c, rules, k, layer);
-                        let set = x.and_then(|x| nets.get(x));
-                        let names: Vec<&str> = set
-                            .iter()
-                            .flat_map(|n| n.iter())
-                            .map(String::as_str)
-                            .collect();
-                        let on: Vec<crate::query::Subject> = if names.is_empty() {
-                            vec![crate::query::Subject {
-                                net: None,
-                                class: None,
-                                diff_pair: None,
-                                ..own
-                            }]
-                        } else {
-                            names
-                                .iter()
-                                .map(|n| {
-                                    let by = rules.subject_net(Some(n));
-                                    crate::query::Subject {
-                                        net: by.net,
-                                        class: by.class,
-                                        diff_pair: by.diff_pair,
-                                        ..own
-                                    }
-                                })
-                                .collect()
-                        };
-                        let n = hole_need(rules, kind_of(&g.hole), inner, &on);
-                        if n.value > need.value {
-                            need = n;
-                        }
-                    }
-                }
-                let verdict = if need.value == r {
-                    g.verdict
-                } else {
-                    under(&g.distance, need.value)
-                };
-                if verdict == Verdict::No {
+                let hole = (&g.hole, kind_of(&g.hole), g.joined.as_ref());
+                let Some(need) = needs.hole(hole, (&g.piece.0, &g.island), layer) else {
                     continue;
-                }
-                if let Some(j) = &g.joined
-                    && let (Some(x), Some(y)) = (nets.get(j), nets.get(&g.island))
-                    && x.len() == 1
-                    && x == y
-                {
+                };
+                let verdict = needs.hole_under((need.value, layer), &g.distance, || g.verdict);
+                if verdict == Verdict::No {
                     continue;
                 }
                 let key = (
