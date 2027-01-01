@@ -67,6 +67,18 @@ impl Twice {
     }
 }
 
+/// Reads the project again with `read` once a try is taken back. One that
+/// met a file saved meanwhile (`met`) waits as before a request
+/// ([`crate::fresh::before_request`]): its tool may have deleted it to
+/// write it again (#2779). The first of two met none, and waits for none:
+/// the files it made are gone for good.
+pub fn read_again<T>(met: bool, read: impl FnOnce() -> T) -> T {
+    match met {
+        true => crate::fresh::before_request(read),
+        false => read(),
+    }
+}
+
 /// Whether `var` (`<NAME>_CHECK_TWICE`) asks for every write to be run
 /// twice.
 pub fn asked(var: &str) -> bool {

@@ -1133,8 +1133,33 @@ fn unused(p: &Project, seen: &BTreeSet<String>) -> Vec<Value> {
         .collect()
 }
 
+/// What to do about a `part_unidentified` (#2786): give library component
+/// `of` its part number, or leave its parts off the board.
+fn unidentified_fix(of: &str) -> String {
+    let edit = match of.strip_prefix("lib/self/libcomp/") {
+        Some(id) => format!("`ryueda libcomp edit {id} --mpn … --manufacturer …`"),
+        None => "`libcomp edit … --mpn … --manufacturer …` in its library's project".to_owned(),
+    };
+    format!("{edit}, or for a part not to be fitted `ryueda tag … --add dnp`")
+}
+
 /// The answer for findings: the list and how many errors and warnings.
+/// A `part_unidentified` says its fix here and not in the finding itself,
+/// which a release's recorded `erc` result hashes (#2786): there, every
+/// older release would read as changed.
 pub fn report(design: &Id, findings: &[Finding]) -> Value {
+    let listed: Vec<Value> = findings
+        .iter()
+        .map(|x| {
+            let mut v = json!(x);
+            if x.code == Code::PartUnidentified
+                && let Some(of) = x.details["libcomp"].as_str()
+            {
+                v["details"]["fix"] = json!(unidentified_fix(of));
+            }
+            v
+        })
+        .collect();
     let count = |s: Severity| {
         findings
             .iter()
@@ -1143,7 +1168,7 @@ pub fn report(design: &Id, findings: &[Finding]) -> Value {
     };
     json!({
         "design": design,
-        "findings": findings,
+        "findings": listed,
         "errors": count(Severity::Error),
         "warnings": count(Severity::Warning),
         "waived": findings.iter().filter(|x| x.waived.is_some()).count(),
@@ -1955,6 +1980,17 @@ mod tests {
         assert_eq!(
             of(&found, Code::PartUnsourced),
             [vec!["lib/self/libcomp/half", "d:r9"]]
+        );
+        let unidentified = (found.iter())
+            .find(|f| f.code == Code::PartUnidentified)
+            .unwrap();
+        // Not in the finding, which a release records the hash of.
+        assert!(unidentified.details.get("fix").is_none());
+        let answer = report(&id("d"), std::slice::from_ref(unidentified));
+        let fix = answer["findings"][0]["details"]["fix"].as_str().unwrap();
+        assert!(
+            fix.contains("ryueda libcomp edit bare --mpn") && fix.contains("--add dnp"),
+            "{fix}"
         );
         let unsourced = found
             .iter()
