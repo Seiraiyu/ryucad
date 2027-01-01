@@ -55,9 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { side: a, sha: 1c29a7bc9 }
-          - { side: b, sha: f06e1f28d }
-          - { side: c, sha: d40200e7e9f8b584c82341c4bacdebd3c2d4a78d }
+          - { side: c, sha: 239e5b49feb5d6a8ee611cd6f80e02c73488ca8b }
     timeout-minutes: 100
     defaults: { run: { shell: bash } }
     env:
