@@ -9,31 +9,58 @@ use eframe::egui;
 const MARGIN: f32 = 60.0;
 
 /// What a list keeps between frames: each row's height, with the space
-/// below it, as last laid out. `None` until it was.
+/// below it, as last laid out, and where the keyboard is.
 #[derive(Clone, Debug, Default)]
 pub struct Heights {
-    rows: Vec<Option<f32>>,
-    /// The height of the first row ever laid out: what a row not seen yet
-    /// takes. It never changes, since rows in view that changed it would
-    /// move the rows in view: a list of two heights then showed two places
-    /// in turn, a frame each, with nobody scrolling.
-    guess: Option<f32>,
+    /// Each row's sort and height. `None` until it was laid out.
+    rows: Vec<Option<(bool, f32)>>,
+    /// The height of the first row ever laid out of each sort, headed or
+    /// not: what a row of it not seen yet takes. It never changes, since
+    /// rows in view that changed it would move the rows in view: a list of
+    /// two heights then showed two places in turn, a frame each, with
+    /// nobody scrolling.
+    guess: [Option<f32>; 2],
+    /// The widget with the keyboard's focus, and the row it is in.
+    focus: Option<(egui::Id, usize)>,
 }
 
 impl Heights {
     /// Lays out the rows of `0..n` that show in `ui`'s visible part (a
-    /// scroll area's) with `row`, which must name its widgets by the row's
-    /// number, and leaves the others' room empty.
-    pub fn show(&mut self, ui: &mut egui::Ui, n: usize, mut row: impl FnMut(&mut egui::Ui, usize)) {
+    /// scroll area's) with `row`, and leaves the others' room empty.
+    pub fn show(&mut self, ui: &mut egui::Ui, n: usize, row: impl FnMut(&mut egui::Ui, usize)) {
+        self.show_headed(ui, n, |_| false, row);
+    }
+
+    /// As [`Heights::show`], where the rows `headed` names have a heading
+    /// over them, drawn by `row` too: their heights are guessed apart.
+    ///
+    /// Tab goes through every row, in view or not: the rows next to the one
+    /// with the focus are laid out wherever they are, and so are the first
+    /// and the last, which the focus comes in by. What it reaches is
+    /// scrolled into view.
+    pub fn show_headed(
+        &mut self,
+        ui: &mut egui::Ui,
+        n: usize,
+        headed: impl Fn(usize) -> bool,
+        mut row: impl FnMut(&mut egui::Ui, usize),
+    ) {
         self.rows.resize(n, None);
         let clip = ui.clip_rect();
         let (top, bottom) = (clip.top() - MARGIN, clip.bottom() + MARGIN);
+        let held = self.focus.map(|(_, k)| k);
+        // Each row laid out, and the widgets it put in the layer.
+        let mut drawn = Vec::new();
         // The room of rows passed over, taken in one step.
         let mut room = 0.0;
         for i in 0..n {
+            let sort = headed(i);
             let at = ui.cursor().top() + room;
-            if let Some(h) = self.rows[i].or(self.guess)
+            let known = self.rows[i].filter(|(s, _)| *s == sort).map(|(_, h)| h);
+            let keys = i == 0 || i + 1 == n || held.is_some_and(|k| k.abs_diff(i) <= 1);
+            if let Some(h) = known.or(self.guess[usize::from(sort)])
                 && (at + h < top || at > bottom)
+                && !keys
             {
                 room += h;
                 continue;
@@ -42,16 +69,59 @@ impl Heights {
                 ui.add_space(room);
                 room = 0.0;
             }
-            let from = ui.cursor().top();
-            row(ui, i);
+            let (from, first) = (ui.cursor().top(), widgets(ui));
+            // Named by its number alone: what a row is named otherwise depends
+            // on how many are laid out above it, and one that changes its
+            // name loses the focus.
+            let id = ui.unique_id().with(("row", i));
+            ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| row(ui, i));
+            drawn.push((i, first..widgets(ui)));
             let h = ui.cursor().top() - from;
-            self.rows[i] = Some(h);
-            self.guess.get_or_insert(h);
+            self.rows[i] = Some((sort, h));
+            self.guess[usize::from(sort)].get_or_insert(h);
         }
         if room > 0.0 {
             ui.add_space(room);
         }
+        self.follow(ui, &drawn);
     }
+
+    /// Finds the row the keyboard's focus is in, and scrolls to what it has
+    /// just reached.
+    fn follow(&mut self, ui: &egui::Ui, drawn: &[(usize, std::ops::Range<usize>)]) {
+        let was = self.focus.take();
+        let Some(id) = ui.memory(|m| m.focused()) else {
+            return;
+        };
+        let found = ui.ctx().viewport(|v| {
+            let all = &v.this_pass.widgets;
+            let (layer, at) = all.order(id)?;
+            Some((layer, at, all.get(id)?.rect))
+        });
+        let Some((layer, at, rect)) = found else {
+            return;
+        };
+        if layer != ui.layer_id() {
+            return;
+        }
+        self.focus = (drawn.iter())
+            .find(|(_, w)| w.contains(&at))
+            .map(|(k, _)| (id, *k));
+        // A click is on what is in view already, and must not move it.
+        let pointer = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        if self.focus.is_some() && was.map(|(w, _)| w) != Some(id) && !pointer {
+            ui.scroll_to_rect(rect, None);
+        }
+    }
+}
+
+/// How many widgets `ui`'s layer holds so far in this frame.
+fn widgets(ui: &egui::Ui) -> usize {
+    let layer = ui.layer_id();
+    ui.ctx().viewport(|v| {
+        let mut all = v.this_pass.widgets.layers();
+        all.find(|(l, _)| **l == layer).map_or(0, |(_, w)| w.len())
+    })
 }
 
 #[cfg(test)]
@@ -100,14 +170,18 @@ mod tests {
         let mut kept = Heights::default();
         let (drawn, height) = frame(&ctx, &mut kept, 10_000, &|_| false, 0.0);
         assert_eq!(drawn[0], 0);
-        assert!(drawn.len() < 20, "the first frame too: {}", drawn.len());
+        assert!(drawn.len() < 21, "the first frame too: {}", drawn.len());
         assert_eq!(height, 200_000.0);
         let (drawn, _) = frame(&ctx, &mut kept, 10_000, &|_| false, 100_000.0);
         assert!(
             drawn.contains(&5_000) && drawn.contains(&5_009),
             "{drawn:?}"
         );
-        assert!(drawn.len() < 20, "{}", drawn.len());
+        assert!(
+            drawn.contains(&0) && drawn.contains(&9_999),
+            "the keyboard comes in by the ends: {drawn:?}"
+        );
+        assert!(drawn.len() < 21, "{}", drawn.len());
         let (drawn, height) = frame(&ctx, &mut kept, 10_000, &|_| false, 199_800.0);
         assert_eq!(drawn.last(), Some(&9_999), "the end is reached");
         assert_eq!(height, 200_000.0);
@@ -136,10 +210,124 @@ mod tests {
             let mut kept = Heights::default();
             frame(&ctx, &mut kept, 5_000, &tall, 0.0);
             let first = frame(&ctx, &mut kept, 5_000, &tall, to).0;
-            assert!(!first.is_empty() && first[0] > 900, "{to}: {first:?}");
+            assert!(first.len() > 2 && first[1] > 900, "{to}: {first:?}");
             for _ in 0..4 {
                 assert_eq!(frame(&ctx, &mut kept, 5_000, &tall, to).0, first, "{to}");
             }
         }
+    }
+    type Keys = (Heights, usize);
+
+    /// A list of `n` buttons, every tenth with a heading over it, between
+    /// two others, in a view 200 points high.
+    fn buttons(n: usize) -> egui_kittest::Harness<'static, Keys> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 200.0))
+            .build_ui_state(
+                |ui, (kept, n): &mut Keys| {
+                    let _ = ui.button("before");
+                    egui::ScrollArea::vertical()
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            let headed = |i: usize| i.is_multiple_of(10);
+                            kept.show_headed(ui, *n, headed, |ui, i| {
+                                if headed(i) {
+                                    ui.label(format!("heading {i}"));
+                                }
+                                let _ = ui.button(format!("row {i}"));
+                            });
+                        });
+                    let _ = ui.button("after");
+                },
+                (Heights::default(), n),
+            );
+        h.run_steps(4);
+        h
+    }
+
+    /// What has the focus, and whether it is all in the list's view.
+    fn focused(h: &egui_kittest::Harness<'static, Keys>) -> (String, bool) {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let n = h.get_by(|n| n.is_focused() && n.label().is_some());
+        let (top, bottom) = (h.get_by_label("before"), h.get_by_label("after"));
+        let (at, room) = (n.rect(), top.rect().bottom()..=bottom.rect().top());
+        let seen = room.contains(&at.top()) && room.contains(&at.bottom());
+        (n.accesskit_node().label().unwrap_or_default(), seen)
+    }
+
+    /// Tab goes through every row in order and Shift+Tab back, each brought
+    /// into view, and both leave the list at its ends.
+    #[test]
+    fn the_keyboard_reaches_every_row_both_ways() {
+        const N: usize = 60;
+        let mut h = buttons(N);
+        let mut press = |shift: bool| {
+            let m = egui::Modifiers {
+                shift,
+                ..egui::Modifiers::NONE
+            };
+            h.key_press_modifiers(m, egui::Key::Tab);
+            // The scroll that follows runs over a few frames.
+            h.run_steps(25);
+            focused(&h)
+        };
+        assert_eq!(press(false).0, "before");
+        for k in 0..N {
+            assert_eq!(press(false), (format!("row {k}"), true));
+        }
+        assert_eq!(press(false).0, "after");
+        for k in (0..N).rev() {
+            assert_eq!(press(true), (format!("row {k}"), true));
+        }
+        assert_eq!(press(true).0, "before");
+    }
+
+    /// The wheel takes the list away from the row with the focus, and the
+    /// next Tab goes on from that row.
+    #[test]
+    fn a_row_scrolled_out_of_view_keeps_the_focus() {
+        let mut h = buttons(500);
+        for _ in 0..4 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(25);
+        }
+        assert_eq!(focused(&h), ("row 2".to_owned(), true));
+        h.hover_at(egui::pos2(50.0, 100.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -3_000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(60);
+        assert_eq!(focused(&h), ("row 2".to_owned(), false));
+        h.key_press(egui::Key::Tab);
+        h.run_steps(60);
+        assert_eq!(focused(&h), ("row 3".to_owned(), true));
+    }
+
+    /// The room of rows not seen yet is right where some have a heading:
+    /// the first one's height isn't every row's.
+    #[test]
+    fn headed_rows_are_guessed_apart() {
+        let ctx = egui::Context::default();
+        let mut kept = Heights::default();
+        let mut height = 0.0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out = egui::ScrollArea::vertical()
+                .max_height(200.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let headed = |i: usize| i.is_multiple_of(500);
+                    kept.show_headed(ui, 1_000, headed, |ui, i| {
+                        let h = if headed(i) { 50.0 } else { 20.0 };
+                        ui.allocate_space(egui::vec2(100.0, h));
+                    });
+                });
+            height = out.content_size.y;
+        });
+        out.textures_delta.clear();
+        assert_eq!(height, 998.0 * 20.0 + 2.0 * 50.0);
     }
 }

@@ -146,16 +146,19 @@ fn list(ui: &mut egui::Ui, w: &mut Window, used: &BTreeSet<String>, kept: &mut L
                         .default_open(kind == Kind::Libcomp)
                         .show(ui, |ui| {
                             let heights = kept.entry((lib.alias.clone(), kind)).or_default();
-                            heights.show(ui, rows.len(), |ui, k| {
-                                let r = rows[k];
-                                // Components by category: its heading is
-                                // part of its first row.
+                            // Components by category: its heading is part
+                            // of its first row.
+                            let headed = |k: usize| {
                                 let over = k.checked_sub(1).map(|k| &rows[k].category);
-                                if kind == Kind::Libcomp && over != Some(&r.category) {
+                                kind == Kind::Libcomp && over != Some(&rows[k].category)
+                            };
+                            heights.show_headed(ui, rows.len(), headed, |ui, k| {
+                                let r = rows[k];
+                                if headed(k) {
                                     ui.weak(&r.category);
                                 }
                                 let on = w.library.page.reference == r.reference;
-                                if ui.push_id(k, |ui| row(ui, on, r)).inner {
+                                if row(ui, on, r) {
                                     chosen = Some((kind, r.reference.clone()));
                                 }
                             });
@@ -453,13 +456,19 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
 mod tests {
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use serde_json::json;
 
-    type State = (Window, Lists);
+    /// The window, what the lists keep, and the content's height.
+    type State = (Window, Lists, f32);
 
     /// The list of a library of `n` components in two categories.
     fn tile(n: usize) -> Harness<'static, State> {
+        sized(n, 400.0)
+    }
+
+    /// The same in a window `high` points high.
+    fn sized(n: usize, high: f32) -> Harness<'static, State> {
         let mut w = Window::for_test_as("me");
         w.library.listed(&json!({"libraries": [
             {"alias": "self", "revision": "s1", "libcomps": n, "symbols": 0, "footprints": 0}]}));
@@ -472,13 +481,15 @@ mod tests {
             .collect();
         (w.library).rows_of("self", Kind::Libcomp, &json!({"libcomps": comps}));
         let mut h = Harness::builder()
-            .with_size(egui::vec2(320.0, 400.0))
+            .with_size(egui::vec2(320.0, high))
             .with_context_setup(ryu_app::fonts::install)
             .build_ui_state(
-                |ui, (w, kept): &mut State| {
-                    egui::ScrollArea::vertical().show(ui, |ui| list(ui, w, &BTreeSet::new(), kept));
+                |ui, (w, kept, height): &mut State| {
+                    let out = egui::ScrollArea::vertical()
+                        .show(ui, |ui| list(ui, w, &BTreeSet::new(), kept));
+                    *height = out.content_size.y;
                 },
-                (w, Lists::new()),
+                (w, Lists::new(), 0.0),
             );
         h.run_steps(4);
         h
@@ -529,5 +540,32 @@ mod tests {
             let row = h.get_by_label(first).rect();
             assert!(head.bottom() <= row.top() && row.top() - head.bottom() < 10.0);
         }
+    }
+    /// The list is as long before its rows were seen as with each laid out:
+    /// a category's heading isn't counted for every row, so the scroll bar
+    /// is right and the wheel moves as far as it asks.
+    #[test]
+    fn the_list_is_as_long_as_its_rows() {
+        let (part, whole) = (tile(300), sized(300, 12_000.0));
+        let drawn = whole.query_all_by_label_contains("part ").count();
+        assert_eq!(drawn, 300, "the tall window shows them all");
+        let (part, whole) = (part.state().2, whole.state().2);
+        assert!((part - whole).abs() < 1.0, "{part} against {whole}");
+    }
+
+    /// Tab goes from the first component to the last, as it did when every
+    /// row was laid out.
+    #[test]
+    fn the_keyboard_reaches_every_component() {
+        let mut h = tile(200);
+        let mut reached = BTreeSet::new();
+        for _ in 0..210 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            let on = h.query_all_by(|n| n.is_focused());
+            reached.extend(on.filter_map(|n| n.accesskit_node().label()));
+        }
+        let parts = (0..200).filter(|k| reached.contains(&format!("part {k}")));
+        assert_eq!(parts.count(), 200);
     }
 }
