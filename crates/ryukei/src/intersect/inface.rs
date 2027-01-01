@@ -248,22 +248,28 @@ impl Loops {
             surface: &body.surfaces[body.faces[face].surface],
             edges: &self.edges,
         };
-        let ray = Rays {
-            chains: &self.chains,
-            joints: &self.joints,
-            corners: &corners,
-            periods: self.periods,
-            tree,
-            tested,
-            pinch: &pinch,
-        };
-        for &target in targets {
-            if let Some(left) = ray.first_crossing(uv, target) {
-                return Ok(if left == self.left_is_inside {
-                    Place::Inside
-                } else {
-                    Place::Outside
-                });
+        // A face as small as its edges' tolerances, or as narrow, has every
+        // crossing near another, and the first rays settle nothing: then
+        // the order the crossings come in is the best there is, as it is
+        // for a disc 40 nm across.
+        for pinch in [&pinch as &dyn Pinch, &Apart] {
+            let ray = Rays {
+                chains: &self.chains,
+                joints: &self.joints,
+                corners: &corners,
+                periods: self.periods,
+                tree,
+                tested,
+                pinch,
+            };
+            for &target in targets {
+                if let Some(left) = ray.first_crossing(uv, target) {
+                    return Ok(if left == self.left_is_inside {
+                        Place::Inside
+                    } else {
+                        Place::Outside
+                    });
+                }
             }
         }
         Err(Failure::Uncertain)
@@ -651,6 +657,19 @@ trait Pinch {
     fn past(&self, at: Point2, d: Vector2) -> f64;
 }
 
+/// No two crossings are too near: every ray's first decides.
+struct Apart;
+
+impl Pinch for Apart {
+    fn same(&self, _: (Point2, usize), _: (Point2, usize)) -> bool {
+        false
+    }
+
+    fn past(&self, _: Point2, _: Vector2) -> f64 {
+        0.0
+    }
+}
+
 /// [`Pinch`] as a face's edges' tolerances say.
 struct EdgePinch<'a> {
     body: &'a Body,
@@ -950,19 +969,6 @@ mod tests {
     use crate::name::OpKey;
     use crate::primitive;
     use core::f64::consts::{FRAC_PI_2, PI};
-
-    /// No two crossings are the same place.
-    struct Apart;
-
-    impl Pinch for Apart {
-        fn same(&self, _: (Point2, usize), _: (Point2, usize)) -> bool {
-            false
-        }
-
-        fn past(&self, _: Point2, _: Vector2) -> f64 {
-            0.0
-        }
-    }
 
     /// Crossings of different chains within `0` of each other may be
     /// either way round.
