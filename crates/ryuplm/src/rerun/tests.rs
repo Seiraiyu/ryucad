@@ -399,6 +399,8 @@ fn every_write_can_be_run_again() {
         ("cost.clear", json!({"items": ["P-2"]})),
         ("import.guess", json!({"file": csv, "save": "guessed"})),
         ("import.run", json!({"name": "erp", "file": csv})),
+        // Not once it is committed: it is implemented then.
+        ("eco.remove", json!({"eco": "E-1"})),
         ("release.propose", json!({"items": ["P-2"]})),
     ] {
         run(&mut s, method, params);
@@ -418,7 +420,6 @@ fn every_write_can_be_run_again() {
         json!({"item": "P-1", "line": line, "quantity": "3"}),
     );
     run(&mut s, "bom.remove", json!({"item": "P-1", "line": line}));
-    run(&mut s, "eco.remove", json!({"eco": "E-1"}));
     run(
         &mut s,
         "document.remove",
