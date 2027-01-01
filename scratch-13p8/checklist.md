@@ -20,3 +20,7 @@ Nothing is tagged without the coxswain's word.
 5. **Notes.** Every figure in `notes-draft.md` measured before v0.13.8 is checked again on pre.1 or named as older.
 6. **e2e report**, reviewed. It carries the Ctrl+C table (`ctrlc/r1/table.txt`, run 53063796644, #2768) and its limits: ryueda only, and no request that ended in the moment of the cancel. Then wait for the go.
 7. **Final tag** `v0.13.8` on the go, at the same commit. Notes under the generated list and read back; latest; 8 assets; PyPI install; the final e2e run; the card's tag; the README's install line; epic 27118 closed.
+
+**Smolhaj figures (from ryuplm-release-2p3b), for the report.** v0.13.8-pre.1 on the quiet runner (cpp-v3-runner-3, run 53093206987): volume 2.142340501647174e-6 ± 3.8340781540240637e-8 m³, area 0.002160448098681901 ± 5.225879978971496e-5 m², 19.22 s. Recorded in the test: 2.1423404921823934e-6 ± 3.834075368398429e-8 m³. To come: both versions on ubuntu-latest. v0.13.7 is measured on that one machine only.
+
+**For v0.13.9.** PR #2816 (draft, ryuplm-release-2p3b, on release/0.13) records Smolhaj's mass again (#2389). It merges last: once #2504 (#2544), #2355 (cox/release-13p9-2646), #2583 and #2065 are all in, send ryuplm-release-2p3b that commit, or pass the request on to whoever makes the picks. Nothing merges before v0.13.8's final tag.
