@@ -29,8 +29,8 @@ pub struct PadKind {
 pub fn owner_kind(kind: &str, pad: Option<PadKind>, arc: bool) -> Kind {
     match kind {
         "pad" => match pad {
-            Some(p) if p.inner || (p.top && p.bottom) => Kind::ThPad,
-            _ => Kind::SmdPad,
+            Some(p) => super::shapes::pad_kind(p.top, p.bottom, p.inner),
+            None => Kind::SmdPad,
         },
         "track" if arc => Kind::Arc,
         "track" => Kind::Track,

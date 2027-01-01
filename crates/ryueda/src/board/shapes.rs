@@ -782,17 +782,24 @@ impl BoardShapes {
     }
 }
 
+/// A pad's kind in the query's words, by the layers its copper is on: the
+/// one place that says so, for the fill, DRC, `query` and a pad's openings
+/// (#2734).
+pub fn pad_kind(top: bool, bottom: bool, inner: bool) -> crate::query::Kind {
+    if inner || (top && bottom) {
+        crate::query::Kind::ThPad
+    } else {
+        crate::query::Kind::SmdPad
+    }
+}
+
 impl PadInfo {
     /// What a rule's query knows it as (#2707's review): a through pad is
     /// one with copper on inner layers or on both sides, as the query's
     /// words say, whatever its drill is. The fill and DRC both ask here,
     /// so a plated board hole's ring is one to each.
     pub fn kind(&self) -> crate::query::Kind {
-        if self.inner || (self.top && self.bottom) {
-            crate::query::Kind::ThPad
-        } else {
-            crate::query::Kind::SmdPad
-        }
+        pad_kind(self.top, self.bottom, self.inner)
     }
 
     /// Whether the pad has copper on layer `l` of `n` (after unused
@@ -1235,10 +1242,13 @@ fn one(
             paste_forbidden: p.paste == Some(crate::footprint::PasteUse::Forbidden),
             ..Default::default()
         };
-        let kind = if pad::hole(p).is_some() {
+        // By its copper, as DRC has it (#2734). A hole with no copper, a
+        // mounting hole's, has none to go by: its openings stay a through
+        // pad's, though `query` calls it `smd_pad`.
+        let kind = if !(top || bottom || inner) && pad::hole(p).is_some() {
             crate::query::Kind::ThPad
         } else {
-            crate::query::Kind::SmdPad
+            pad_kind(top, bottom, inner)
         };
         let rooms = open.and_then(|r| r.rooms(&placed, super::room::pad_sides(bottom)));
         for (i, side) in ["top", "bottom"].into_iter().enumerate() {
@@ -5615,6 +5625,168 @@ pub(crate) mod tests {
         assert_eq!(opened(json!({"part_class": "c"}), of), all);
         let others = opened(json!({"part_class": "c"}), json!({"not": one}));
         assert!(want.iter().all(|x| !others.contains(x)), "{others:?}");
+    }
+
+    fn drill(d: i64) -> Option<crate::footprint::Drill> {
+        Some(crate::footprint::Drill::Round {
+            diameter_nm: d,
+            offset: Default::default(),
+        })
+    }
+
+    /// [`placed`]'s board, built with `rules` and every pad 1 mm round,
+    /// `made` so, drilled `drill`, on the `copper` layers, open to the mask
+    /// on both sides and to paste on the top (#2734).
+    fn round_pads(
+        rules: Option<&str>,
+        made: crate::footprint::PadKind,
+        drill: Option<crate::footprint::Drill>,
+        copper: &[&str],
+    ) -> BoardShapes {
+        let file = rules.map(|r| ("boards/b/rules.json".into(), r.into()));
+        let (_d, mut p, id) = placed_with(&Vec::from_iter(file));
+        for lib in Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+            for f in lib.footprints.values_mut() {
+                for pad in f.item.as_mut().unwrap().pads.values_mut() {
+                    pad.kind = made;
+                    pad.shape = crate::footprint::PadShape::Circle;
+                    pad.size = [1_000_000, 1_000_000];
+                    pad.drill = drill.clone();
+                    pad.stack = None;
+                    pad.margins = Default::default();
+                    pad.layers = (copper.iter())
+                        .chain(&["mask.top", "mask.bottom", "paste.top"])
+                        .map(|l| (*l).to_owned())
+                        .collect();
+                }
+            }
+        }
+        build(&p, &p.boards[&id]).unwrap()
+    }
+
+    /// #2734: a mounting hole's mask and paste files are what they were
+    /// before pads were sorted by their copper: a `th_pad` rule resizes its
+    /// openings and an `smd_pad` rule doesn't.
+    #[test]
+    fn a_mounting_holes_mask_file_follows_th_pad_and_not_smd_pad() {
+        let sw = ryu_gerber::Software {
+            vendor: "v".into(),
+            application: "a".into(),
+            version: "0".into(),
+        };
+        let files = |scoped: serde_json::Value| -> Vec<String> {
+            let rules = serde_json::json!({"format": 3, "kind": "ryueda.board-rules",
+                "scoped": scoped});
+            // As KiCad's footprints have one: a hole on the mask alone.
+            let s = round_pads(
+                Some(&rules.to_string()),
+                crate::footprint::PadKind::Npth,
+                drill(1_000_000),
+                &[],
+            );
+            assert!((s.pads.iter()).all(|p| !p.top && !p.bottom && !p.inner));
+            let names = ["mask-top", "mask-bottom", "paste-top"];
+            let all = super::super::fab::layers("b", &s).unwrap();
+            let some: Vec<_> = (all.into_iter())
+                .filter(|f| names.contains(&f.function.as_str()))
+                .map(|f| {
+                    assert!(!f.layer.items.is_empty(), "{}", f.function);
+                    format!("{:?}", ryu_gerber::gerber::write(&f.layer, &sw).unwrap())
+                })
+                .collect();
+            assert_eq!(some.len(), 3);
+            some
+        };
+        let rule = |kind: serde_json::Value, mask: i64| {
+            serde_json::json!({"priority": mask, "scope": kind,
+                "set": {"mask": {"expansion_nm": mask}, "paste": {"margin_nm": -mask}}})
+        };
+        use serde_json::json;
+        let (smd, th) = (json!({"kind": "smd_pad"}), json!({"kind": "th_pad"}));
+        let none = files(json!({}));
+        assert_eq!(files(json!({"smd": rule(smd.clone(), 31_000)})), none);
+        // Both, the surface rule the stronger: as one rule for every pad.
+        let every = files(json!({"all": rule(json!({"kind": "pad"}), 73_000)}));
+        assert_ne!(every, none);
+        let both = json!({"smd": rule(smd, 90_000), "th": rule(th, 73_000)});
+        assert_eq!(files(both), every);
+    }
+
+    /// #2734: a mask or paste rule scoped by `smd_pad` or `th_pad` sorts a
+    /// pad by its copper, as DRC does, not by its drill. A hole with no
+    /// copper stays `th_pad` to them, so a mounting hole's mask is what it
+    /// was.
+    #[test]
+    fn openings_sort_pads_by_their_copper_as_drc_does() {
+        use crate::footprint::PadKind as Made;
+        use crate::query::Kind;
+        let rules = r#"{"format":3,"kind":"ryueda.board-rules","scoped":{
+            "smd":{"priority":1,"scope":{"kind":"smd_pad"},
+                "set":{"mask":{"expansion_nm":31000},"paste":{"margin_nm":-11000}}},
+            "th":{"priority":2,"scope":{"kind":"th_pad"},
+                "set":{"mask":{"expansion_nm":73000},"paste":{"margin_nm":-17000}}}}}"#;
+        // Each pad 1 mm round. Its rule, and the kind DRC has it as.
+        for (what, made, drill, copper, rule, kind) in [
+            (
+                "surface",
+                Made::Smd,
+                None,
+                &["copper.top"][..],
+                "smd",
+                Kind::SmdPad,
+            ),
+            (
+                "plated through",
+                Made::Through,
+                drill(500_000),
+                &["copper.all"],
+                "th",
+                Kind::ThPad,
+            ),
+            (
+                "both sides, no drill",
+                Made::Smd,
+                None,
+                &["copper.top", "copper.bottom"],
+                "th",
+                Kind::ThPad,
+            ),
+            (
+                "unplated, copper on one side",
+                Made::Npth,
+                drill(500_000),
+                &["copper.top"],
+                "smd",
+                Kind::SmdPad,
+            ),
+            // No copper: DRC never asks, and `query` says `smd_pad`.
+            (
+                "a mounting hole",
+                Made::Npth,
+                drill(1_000_000),
+                &["copper.all"],
+                "th",
+                Kind::SmdPad,
+            ),
+        ] {
+            let s = round_pads(Some(rules), made, drill, copper);
+            assert!(!s.pads.is_empty(), "{what}");
+            let (mask, paste) = match rule {
+                "smd" => (31_000, -11_000),
+                _ => (73_000, -17_000),
+            };
+            for x in &s.pads {
+                assert_eq!(x.kind(), kind, "{what}");
+                let said = |c: &Option<super::super::opening::Change>| {
+                    c.as_ref().map(|c| (c.source.clone(), c.change_nm))
+                };
+                let want = Some((format!("rule:{rule}"), mask));
+                assert_eq!(said(&x.openings.mask[0]), want, "{what}");
+                assert_eq!(said(&x.openings.mask[1]), want, "{what}");
+                let want = Some((format!("rule:{rule}"), paste));
+                assert_eq!(said(&x.openings.paste[0]), want, "{what}");
+            }
+        }
     }
 
     /// ryueda 16.B: a scoped mask rule grows one part's openings,

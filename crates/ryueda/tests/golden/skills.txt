@@ -20,7 +20,7 @@ ryueda-board/references/renetting.md f7df85f6613b8a5d8d9c0eee2cacfa84f50f55fc033
 
 ryueda-board/references/routing.md a0de1539b7bb0280a984df4617e54ef9551eea0bdd38e9030e4b6523163fa1a0
 
-ryueda-board/references/stackup-and-rules.md 358383050697016289e5a59273c2829578899ee44fea2e88323b627c9d429f24
+ryueda-board/references/stackup-and-rules.md ae91bff40a49a268c303df2c33d9c0fdb6c66b885d1075b4b8f930947b69a5bf
 
 ryueda-parts/SKILL.md 32a29d2b44bd1fd7dfc3e58a515efa268fddddbdc17ffbf7614960b84b0da755
 
