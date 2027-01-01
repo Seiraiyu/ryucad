@@ -1,0 +1,32 @@
+name: scratch library frame times
+on:
+  push:
+    branches: [scratch-wf-libtime]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUCAD_REQUIRE_GPU: 1
+  RYUEDA_REQUIRE_GPU: 1
+  CARGO_TERM_COLOR: never
+jobs:
+  frames:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        branch: [scratch-wf-libtime-before, scratch-wf-libtime-after]
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.branch }}" }
+      - run: rustup toolchain install
+      - name: build
+        env: { CARGO_TARGET_DIR: "/tmp/wf-${{ matrix.branch }}/target" }
+        run: |
+          cargo build --release -p ryueda --bin ryueda
+          cargo test --release -p ryueda-app --test frames --no-run
+          cd /tmp; mkdir -p wf-${{ matrix.branch }}/target/tmp
+          tar czf $GITHUB_WORKSPACE/frames.tar.gz wf-${{ matrix.branch }}/target/tmp wf-${{ matrix.branch }}/target/release/ryueda $(ls wf-${{ matrix.branch }}/target/release/deps/frames-* | grep -v '\.d$')
+          sha256sum wf-${{ matrix.branch }}/target/release/deps/frames-*
+      - uses: actions/upload-artifact@v4
+        with: { name: "frames-${{ matrix.branch }}", path: frames.tar.gz, retention-days: 7 }
