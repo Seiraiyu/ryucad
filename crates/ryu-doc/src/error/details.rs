@@ -1299,6 +1299,14 @@ details! {
         key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
         key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
     ],
+    DrcHoleSpacing => [
+        key("distance_nm", Num, "The gap between the holes' walls, in nanometres: 0 when they overlap."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
+        key("rule_nm", Num, "The hole spacing asked for, in nanometres."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+        key("overlapping", Num, "How many holes overlap, when it is three or more."),
+        key("at", Arr, "The gap's two ends, in nanometres, in the references' order; for overlapping holes, where two of them do."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -2024,6 +2032,7 @@ details! {
         key("by", Str, "What blocked the route, by its board reference."),
         key("board", Str, "The board a write is refused on, when the request guard refused it (ryueda 15.A)."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
+        key("entries", Arr, "The entries of a refused `--ops` list the findings name, `[{index, reference}]`, `index` from 0 and `reference` as the findings have it (#2679)."),
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),

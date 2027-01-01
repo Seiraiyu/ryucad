@@ -393,6 +393,7 @@ pub fn answer(
         dry,
         brief: preview.brief,
         allow_errors: preview.allow_errors,
+        listed: method != "batch" && params["ops"].is_array(),
         staged: dry || (mutating && !logs_itself && !DIRECT.contains(&method.as_str())),
         logs_itself,
         allowed: false.into(),
@@ -547,6 +548,8 @@ struct Ask {
     dry: bool,
     brief: bool,
     allow_errors: bool,
+    /// A list of things to add, whose entries a refusal names (#2679).
+    listed: bool,
     /// Whether it is judged as a dry run first.
     staged: bool,
     logs_itself: bool,
@@ -672,6 +675,15 @@ fn answer_once(
                         Ok(a)
                     } else {
                         let e = crate::guard::refusal(method, &found);
+                        // Which of `--ops` it was (#2679).
+                        let e = if ask.listed {
+                            let refs: Vec<String> = (found.iter())
+                                .flat_map(|(_, f)| f.refs.iter().cloned())
+                                .collect();
+                            crate::guard::with_entries(e, &crate::guard::entries(&a.result, &refs))
+                        } else {
+                            e
+                        };
                         // A batch is judged on its end state: no one op.
                         Err(if method == "batch" {
                             e.with("op", Value::Null)
