@@ -109,6 +109,25 @@ settle() {
   return 1
 }
 
+# What this machine is doing, for a time nobody can explain. In a container
+# the load average may be the whole host's: the cgroup's own figures say
+# whether this job was short of CPU or waited on the disk. Programs by name
+# alone, never their arguments.
+machine() {
+  [ -r /proc/loadavg ] || return 0
+  echo "-- machine $1: load $(cut -d' ' -f1-4 /proc/loadavg)"
+  local f
+  for f in cpu.pressure io.pressure memory.pressure; do
+    [ ! -r "/sys/fs/cgroup/$f" ] || sed "s/^/   $f /" "/sys/fs/cgroup/$f"
+  done
+  [ ! -r /sys/fs/cgroup/cpu.stat ] ||
+    awk '/usage_usec|nr_throttled|throttled_usec/ { printf "   %s %s", $1, $2 } END { print "" }' /sys/fs/cgroup/cpu.stat
+  ps -eo stat= 2>/dev/null | awk '/^R/ { r++ } /^D/ { d++ } END { printf "   processes running %d, waiting on the disk %d\n", r, d }'
+  top -b -n 2 -d 1 -w 200 2>/dev/null | awk '
+    /^ *PID/ { pass++; next }
+    pass == 2 && n < 10 && NF { n++; printf "   %s%% cpu %s%% mem %s %s\n", $9, $10, $8, $12 }' || true
+}
+
 # The tests the other rows of this row's target name, `hand` ones too.
 elsewhere() {
   awk -F'|' -v c="$1" -v t="$2" -v mine="$3" '
@@ -165,7 +184,9 @@ case $cmd in
       esac
       settle || busy+="${busy:+, }$crate $target ($load)"
       echo "== $crate $target ($switch=1): $(uptime 2>/dev/null || date)"
+      machine before
       env "$switch=1" "${line[@]}" 2>&1 | tee "$out" || ok=false
+      machine after
       missed=$(judge "$out" "$args" "$(elsewhere "$crate" "$target" "$args")") || ok=false
       rm -f "$out"
       if $ok; then passed+="  $crate $target"$'\n'; else failed+="  $crate $target"$'\n'"$missed"$'\n'; fi
