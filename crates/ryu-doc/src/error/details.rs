@@ -2409,6 +2409,7 @@ details! {
         key("nets", Arr, "The two nets."),
         key("layers", Arr, "The two layers, the first net's first."),
         key("distance_nm", Num, "The least distance between their copper through the board, nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `min_nm` or more (#2791)."),
         key("height_nm", Num, "How much of it is between the layers: everything between the two copper faces in the stackup."),
         key("gap_nm", Num, "How much of it is across the board."),
         key("min_nm", Num, "The least its rule allows."),

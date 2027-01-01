@@ -392,7 +392,7 @@ mod tests {
                 trace(1, p(0, 300_000), p(0, 900_000), 150_000, Some("B")),
             );
             l.items.insert("n", blot(cut, p(0, 200_000), 50_000));
-            l.holes.insert("h", via(p(0, 900_000), 100_000, (0, 1)));
+            l.holes.insert("h", via(p(0, 900_000), 200_000, (0, 1)));
             let c = Copper::new(&l, BodyOptions::default());
             assert!(c.is_resolved(&"b"));
             c.flat_gaps(&[("a", "b", 200_000)])[0].expect("closer").0

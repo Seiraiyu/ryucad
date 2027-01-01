@@ -12,7 +12,7 @@ use ryu_copper::measure::{Distance, Verdict};
 use serde_json::json;
 
 use super::connect::Connectivity;
-use super::drc::{Ctx, Finding, finding, subject_of};
+use super::drc::{Ctx, Finding, figure_mm, finding, finer, subject_of};
 use super::file::CopperLayer;
 use super::layout::Key;
 use super::rules::{Apart, ApartSides, Rules};
@@ -57,11 +57,31 @@ fn across(least: i64, height: i64) -> Option<i64> {
     i64::try_from(r + u128::from(r * r < x)).ok()
 }
 
-/// The distance through the board, to the nearest nanometre.
-fn through(gap: i64, height: i64) -> i64 {
-    let sq = |x: i64| u128::from(x.unsigned_abs()).pow(2);
-    let twice = (4 * (sq(gap) + sq(height))).isqrt();
-    i64::try_from(twice.div_ceil(2)).unwrap_or(i64::MAX)
+/// The distance through the board, whole picometres of it: with no bound,
+/// never the rule or more where it is under the rule.
+fn through_pm(gap_pm: i64, height: i64) -> i64 {
+    let sq = |x: u128| x * x;
+    let (g, h) = (gap_pm.unsigned_abs(), height.unsigned_abs());
+    let root = (sq(u128::from(g)) + sq(u128::from(h) * 1000)).isqrt();
+    i64::try_from(root).unwrap_or(i64::MAX)
+}
+
+/// The distance through the board of copper `flat` apart across it.
+fn through(flat: &Distance, height: i64) -> Distance {
+    let pm = through_pm(flat.pm, height);
+    Distance {
+        nm: (pm + 500) / 1000,
+        pm,
+        ..*flat
+    }
+}
+
+/// Whether copper `flat` apart across the board keeps `least` after all: a
+/// gap under [`across`]'s, which is rounded up, may still be over the root
+/// by less than a nanometre. An exact gap is a whole number of them and
+/// never is; the picometres' last is their rounding.
+fn kept(flat: &Distance, height: i64, least: i64) -> bool {
+    !flat.exact && flat.bound == 0 && through_pm(flat.pm - 1, height) >= least * 1000
 }
 
 /// One layer's copper of some net: its key, net, and what a rule asks of.
@@ -200,7 +220,7 @@ fn pair<'a>(
     (judged.into_iter())
         .zip(c.copper.flat_gaps(&ask))
         .filter_map(|((keys, least, source, _), gap)| {
-            let (flat, verdict) = gap?;
+            let (flat, verdict) = gap.filter(|(flat, _)| !kept(flat, h, least))?;
             Some(Near {
                 keys,
                 flat,
@@ -217,11 +237,10 @@ fn pair<'a>(
 fn say(c: &Connectivity, layers: &[String; 2], h: i64, all: Vec<Near>, imported: bool) -> Finding {
     let places = all.len();
     let x = (all.into_iter())
-        .min_by_key(|x| (x.uncertain, x.flat.nm))
+        .min_by_key(|x| (x.uncertain, x.flat.pm))
         .expect("a place");
     let board = c.built.board.as_str();
-    let distance = through(x.flat.nm, h);
-    let mm = |nm: i64| format!("{:.3} mm", nm as f64 / 1e6);
+    let distance = through(&x.flat, h);
     // Each net there, its layer's in the layers' order.
     let nets = (x.keys).map(|k| {
         c.copper
@@ -234,8 +253,8 @@ fn say(c: &Connectivity, layers: &[String; 2], h: i64, all: Vec<Near>, imported:
         "nets {a} on {} and {b} on {} are {} apart through the board, under their {} layer clearance",
         layers[0],
         layers[1],
-        mm(distance),
-        mm(x.least)
+        figure_mm(&distance, x.least),
+        crate::textconv::mm(x.least)
     );
     if places > 1 {
         message += &format!(", in {places} places");
@@ -249,7 +268,7 @@ fn say(c: &Connectivity, layers: &[String; 2], h: i64, all: Vec<Near>, imported:
     let mut details = json!({
         "nets": nets,
         "layers": layers,
-        "distance_nm": distance,
+        "distance_nm": distance.nm,
         "height_nm": h,
         "gap_nm": x.flat.nm,
         "min_nm": x.least,
@@ -258,6 +277,7 @@ fn say(c: &Connectivity, layers: &[String; 2], h: i64, all: Vec<Near>, imported:
         "places": places,
         "rule": x.source,
     });
+    finer(&mut details, &distance, x.least);
     if x.uncertain {
         details["uncertain"] = json!(true);
     }
@@ -380,6 +400,77 @@ mod tests {
         assert_eq!(said(&one, &hv(h + 1)).len(), 2, "c is over b alone");
     }
 
+    /// #2812: a drilled track at exactly its rule is clean, and a
+    /// nanometre under it is a certain finding at its own distance.
+    #[test]
+    fn a_drilled_track_keeps_its_distance() {
+        let h = height(&four(), 0, 1).unwrap();
+        let gap = h * 4 / 3;
+        for x in 0..20 {
+            // Past a's end, so the via's own copper is further off; off
+            // the nanometres a polygon's corner would fall on.
+            let end = 9 * MM + 400_000 + 12_345 * x;
+            let board = |gap: i64| {
+                let mut s = crate::board::testing::board(20 * MM, 10 * MM);
+                s.layers(4);
+                let y = 3 * MM + 200_000 + gap;
+                let top = [(2 * MM, 3 * MM), (8 * MM + 403_397, 3 * MM)];
+                s.track("a", "hv", CopperLayer::at(0, 4), 200_000, &top);
+                let under = [(2 * MM, y), (end, y)];
+                s.track("b", "lv", CopperLayer::at(1, 4), 200_000, &under);
+                s.via("v", "lv", (end, y), 300_000, 600_000);
+                s
+            };
+            let f = said(&board(gap), &hv(h * 5 / 3));
+            assert!(f.is_empty(), "{x}: {f:?}");
+            let f = said(&board(gap - 1), &hv(h * 5 / 3));
+            assert_eq!(f.len(), 1, "{x}: {f:?}");
+            assert_eq!(f[0].details["gap_nm"], json!(gap - 1), "{x}");
+            assert_eq!(f[0].details.get("uncertain"), None, "{x}");
+        }
+    }
+
+    /// A distance a fraction of a nanometre under its rule says so, and
+    /// one a fraction over it is clean, though both round to it (#2791).
+    #[test]
+    fn a_fraction_of_a_nanometre_is_told() {
+        let h = height(&four(), 0, 1).unwrap();
+        // Two tracks' ends, seen flat: the gap is their middles' less a
+        // track's width.
+        let board = |dy: i64| {
+            let mut s = crate::board::testing::board(20 * MM, 10 * MM);
+            s.layers(4);
+            let (x, y) = (9 * MM, 3 * MM);
+            let top = [(2 * MM, y), (x, y)];
+            s.track("a", "hv", CopperLayer::at(0, 4), 200_000, &top);
+            let under = [(x + 300_000, y + dy), (x + 5 * MM, y + dy)];
+            s.track("b", "lv", CopperLayer::at(1, 4), 200_000, &under);
+            s
+        };
+        let (mut under, mut over) = (0, 0);
+        for dy in 10_000..10_400 {
+            let gap = ryu_math::hypot(300_000.0, dy as f64) - 200_000.0;
+            let through = ryu_math::hypot(gap, h as f64);
+            let part = through - through.floor();
+            let rule = through.round() as i64;
+            let f = said(&board(dy), &hv(rule));
+            if part > 0.51 && part < 0.99 {
+                under += 1;
+                assert_eq!(f.len(), 1, "{dy}");
+                let d = &f[0].details;
+                assert_eq!(d["distance_nm"], json!(rule), "{dy}");
+                let pm = d["distance_pm"].as_i64().expect("picometres");
+                assert!(pm < rule * 1000 && pm > rule * 1000 - 500, "{dy}: {pm}");
+                let said = format!("{}", pm as f64 / 1e9);
+                assert!(f[0].message.contains(&said), "{said}: {}", f[0].message);
+            } else if part > 0.01 && part < 0.49 {
+                over += 1;
+                assert!(f.is_empty(), "{dy}: {f:?}");
+            }
+        }
+        assert!(under > 50 && over > 50, "{under} {over}");
+    }
+
     /// A net under many of another's: one finding with the count, the
     /// same on one thread and eight; a level holds it against every net.
     #[test]
@@ -439,8 +530,9 @@ mod tests {
             (Some(4), None, None)
         );
         assert_eq!(across(6, 3), Some(6), "root 27 is 5.196");
-        assert_eq!((through(4, 3), through(1, 1), through(0, 7)), (5, 1, 7));
-        assert_eq!(through(2, 2), 3, "2.83");
+        let pm = |gap: i64, h| through_pm(gap * 1000, h);
+        assert_eq!((pm(4, 3), pm(1, 1), pm(0, 7)), (5_000, 1_414, 7_000));
+        assert_eq!(pm(2, 2), 2_828);
         let far = 1_000_000_000;
         assert_eq!(across(far, 0), Some(far));
     }

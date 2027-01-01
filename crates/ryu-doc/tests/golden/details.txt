@@ -1794,6 +1794,7 @@ drc_layer_clearance exit 1 "Layers' copper too near"
   nets arr The two nets.
   layers arr The two layers, the first net's first.
   distance_nm num The least distance between their copper through the board, nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `min_nm` or more (#2791).
   height_nm num How much of it is between the layers: everything between the two copper faces in the stackup.
   gap_nm num How much of it is across the board.
   min_nm num The least its rule allows.
