@@ -1,0 +1,15 @@
+name: review probe
+on: {push: {branches: [scratch/review-2788-probe]}}
+permissions: {contents: read}
+jobs:
+  int:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: {fail-fast: false, matrix: {v: ["main:b0776f86d718a3d49dccf9d9e23a1ccec9383ac5", "pr:9f2b9c2cefc54a751fe5be89e5aaf019a197def1"]}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - shell: bash
+        run: |
+          set -e; V="${{ matrix.v }}"; cp rv/int.py /tmp/int.py; git checkout -q -f ${V#*:}
+          cargo build -p ryucad; python3 -u /tmp/int.py target/debug/ryucad ${V%%:*}
