@@ -1033,6 +1033,7 @@ pub fn apply(root: &std::path::Path, writes: &Writes) -> Result<()> {
         .iter()
         .filter_map(|(rel, bytes)| Some((path(rel), bytes.as_deref()?)))
         .collect();
+    crate::doc::source::plan_writes(writes.keys().map(|rel| path(rel)));
     crate::doc::source::write_batch(&files)?;
     for (rel, _) in writes.iter().filter(|(_, b)| b.is_none()) {
         let p = path(rel);

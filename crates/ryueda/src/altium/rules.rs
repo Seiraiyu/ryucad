@@ -3254,6 +3254,7 @@ mod tests {
             ),
             "|RULEKIND=Width|NAME=Thin|PRIORITY=1|SCOPE1EXPRESSION=InRoom('analog')|PREFEREDWIDTH=8mil",
             "|RULEKIND=PasteMaskExpansion|NAME=Paste|PRIORITY=1|SCOPE1EXPRESSION=InRoom('Analog')|EXPANSION=-1mil",
+            "|RULEKIND=RoutingTopology|NAME=Star|PRIORITY=1|SCOPE1EXPRESSION=InRoom('Analog')|TOPOLOGY=Starburst",
         ]);
         let room = &b.rooms[&Key::new("room", "Analog")];
         assert_eq!(room.contour.edges.len(), 4);
@@ -3265,8 +3266,12 @@ mod tests {
             b.scoped["altium-thin"].rule.scope,
             Query::Touching("Analog".into())
         );
-        // A room doesn't reach pastes, so no rule pretends to.
-        assert!(!b.scoped.contains_key("altium-paste"));
+        // A room reaches pastes (#2216), but no whole net, so no rule
+        // pretends to.
+        let paste = &b.scoped["altium-paste"].rule;
+        assert_eq!(paste.scope, Query::Touching("Analog".into()));
+        assert_eq!(paste.set.paste.unwrap().margin_nm, Some(-25_400));
+        assert!(!b.scoped.contains_key("altium-star"));
         let why: Vec<String> = reasons(&notes).into_iter().map(|r| r.0).collect();
         assert_eq!(why, ["constraint", "scope_not_honoured"]);
     }

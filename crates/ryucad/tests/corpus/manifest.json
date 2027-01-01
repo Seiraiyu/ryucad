@@ -124,7 +124,7 @@
           "findings": {
             "dwg_hole_uncalled": 3
           },
-          "pdf": "955cd1b956c0db1c8c2dff585c1596bec4c7d9c545e58a56d1d85363931a2fc7",
+          "pdf": "263b371755402ed070aa8efc6130a897233bd04f08ba3d90a64bc019b339c489",
           "scores": {
             "s1": 91
           },
@@ -148,7 +148,7 @@
             "t1": "hole table of housing, 16 holes"
           },
           "findings": {},
-          "pdf": "5b697606d8583813105150b4e83fc7fa995c3379c1e29763352d7aa1c8d39e13",
+          "pdf": "5c60774b42bb91f299f8c7ba806c1d3ff79a79f37be3cb32ffe6c6ee7acd250a",
           "scores": {
             "s1": 100
           },
@@ -220,7 +220,7 @@
             "d1": "⌀20.00 H7 (+0.021/0)"
           },
           "findings": {},
-          "pdf": "4615677356f4091aec692019d2d0595aa35a8652793205b62c702064af144b89",
+          "pdf": "2370caafbb6e788baa1203348a8a55a37b8a51c8591a7e74e0aa1f54f6154fc2",
           "scores": {
             "s1": 100
           },
@@ -324,7 +324,7 @@
             "d1": "⌀24.00 H7 (+0.021/0)"
           },
           "findings": {},
-          "pdf": "816028289120aaf79825bdf6789f266bb5808107fb8ac5de39c5296c2fd3c05e",
+          "pdf": "8187b55e29cba1132d80b498f5015ed5daa2c74a4510b249387842ae56ec8685",
           "scores": {
             "s1": 100
           },
@@ -1041,7 +1041,7 @@
           "findings": {
             "drawing_view_uncertain": 3
           },
-          "pdf": "057a26bd3a3ee7f43f1dae18e017dca62095e1f9500190e33d9bcbb5b4422d06",
+          "pdf": "0fc95d984725be32a5a766984a3cc34c714b7ef5d12e8849efe70a58312956cc",
           "scores": {
             "s1": 100
           },

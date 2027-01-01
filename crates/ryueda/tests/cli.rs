@@ -31,6 +31,8 @@ mod buck_parts;
 mod draw;
 #[path = "support/enclosure_board.rs"]
 mod enclosure_board;
+#[path = "support/gitrepo.rs"]
+mod gitrepo;
 #[path = "support/kicad_gen.rs"]
 mod kicad_gen;
 #[path = "support/notch_board.rs"]
@@ -2921,6 +2923,155 @@ fn library_writes_preview_their_boards_drc() {
     ]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
+}
+
+/// #2687: a password in an address is refused when it is added, however it
+/// is written, before anything is fetched, and is never repeated; what
+/// holds none is taken (each fetch then fails here: nothing answers).
+#[test]
+fn an_address_with_a_password_is_refused() {
+    let p = Pair::new();
+    for top in p.tops() {
+        assert_eq!(p.run_in(top, "board", &["init"]).0, 0);
+    }
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    let add = |root: &Path, url: &str| say(root, &["lib", "add", "parts", "--url", url]);
+    for url in [
+        "https://me:s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret@git.example.invalid:8443/lib.git",
+        "https://me:s3cret%2F%40@git.example.invalid/lib.git",
+        "https://me:s3cret/s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret s3cret@git.example.invalid/lib.git",
+        "https://s3cret:@git.example.invalid/lib.git",
+        "ssh://me:s3cret@git.example.invalid/lib.git",
+        "me:s3cret@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(1), "{said}");
+            assert!(said.contains("dependency_invalid"), "{said}");
+            assert!(said.contains("Git's stored login"), "{said}");
+            let kept = fs::read_to_string(root.join("board/ryueda.json")).unwrap();
+            assert!(!kept.contains("s3cret"), "{kept}");
+        }
+    }
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    for url in [
+        &format!("http://me@127.0.0.1:{port}/lib.git"),
+        "ssh://git@git.example.invalid:2222/lib.git",
+        "git@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(4), "{said}");
+            assert!(said.contains("dependency_fetch_failed"), "{said}");
+        }
+    }
+    // Mistyped, so read as something else: `say` holds what is echoed.
+    for url in [
+        "me:s3cret@git.example.invalid/path",
+        "me:p/s3cret@git.example.invalid:path",
+        "me:p\\s3cret@git.example.invalid:path",
+        ":s3cret@git.example.invalid:path",
+        "s3cret@git.example.invalid/path",
+        "me@example.invalid:s3cret@git.example.invalid:path",
+        "ssh://me%3As3cret@git.example.invalid/x",
+        "https:/me:s3cret@git.example.invalid/x",
+        "https:me:s3cret@git.example.invalid/x",
+        "https:///me:s3cret@git.example.invalid/x",
+        "htps://s3cret@git.example.invalid/x?token=s3cret",
+        "git.example.invalid/x?token=s3cret",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(said.contains("***"), "{said}");
+        }
+    }
+}
+
+/// #2687: a project already holding a credential in an address opens and
+/// works; `check` warns, naming the field; and no answer, line on stderr
+/// or daemon's log shows the credential.
+#[test]
+fn a_credential_already_in_a_project_is_warned_of_and_masked() {
+    let p = Pair::new();
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    for root in p.tops() {
+        assert_eq!(p.run_in(root, "board", &["init"]).0, 0);
+        let at = root.join("board/ryueda.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+        m["format"] = json!(3);
+        m["libraries"] = json!({
+            "web": {"path": "", "project": "1".repeat(32), "url": "http://s3cret-user@127.0.0.1:1/a.git"},
+            "ssh": {"path": "", "project": "2".repeat(32), "url": "ssh://git:s3cret@git.example.invalid/a.git"},
+        });
+        fs::write(&at, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+        let (code, said) = say(root, &["lib", "list"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("http://***@127.0.0.1:1/a.git"), "{said}");
+        assert!(
+            said.contains("ssh://git:***@git.example.invalid/a.git"),
+            "{said}"
+        );
+        let (_, said) = say(root, &["check"]);
+        for alias in ["web", "ssh"] {
+            assert!(said.contains(&format!("/libraries/{alias}/url")), "{said}");
+        }
+        assert_eq!(
+            said.matches("\"dependency_url_credential\"").count(),
+            2,
+            "{said}"
+        );
+        let (code, said) = say(root, &["lib", "fetch"]);
+        assert_eq!(code, Some(4), "{said}");
+        let (code, said) = say(root, &["git", "textconv", "ryueda.json"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("ssh://git:***@"), "{said}");
+        // The file keeps what the fetch needs.
+        assert!(fs::read_to_string(&at).unwrap().contains("s3cret-user@"));
+    }
+    let mut logs = 0;
+    for f in fs::read_dir(&p.run).unwrap() {
+        let f = f.unwrap().path();
+        logs += usize::from(f.extension().is_some_and(|e| e == "log"));
+        if f.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&f).unwrap()).into_owned();
+            assert!(!text.contains("s3cret"), "{}: {text}", f.display());
+        }
+    }
+    assert!(logs > 0, "the daemon has a log in {}", p.run.display());
 }
 
 /// ryueda 15.A: `lib add` and `doctor repair` take --dry-run, answer as
@@ -13800,10 +13951,10 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 1708 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom, its nearest end or bend 1708 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top, its nearest end or bend 3257 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
 /// The RP2040 with its Tag-Connect as agent round 23.D routed it
@@ -15998,6 +16149,59 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     assert!(view()["board"].is_null());
 }
 
+/// #2464: `board near` and `board scene` refuse a layer the board doesn't
+/// have, in `board render`'s words; one that is there and empty answers.
+#[test]
+fn near_and_scene_refuse_a_layer_the_board_lacks() {
+    let p = Pair::buck_board();
+    let near = |l: &'static str| {
+        [
+            "board", "near", "buck", "10,10", "--within", "10", "--layer", l,
+        ]
+    };
+    let scene = |l: &'static str| ["board", "scene", "buck", "--layer", l];
+    let want = p.fails(
+        &[
+            "board", "render", "buck", "--out", "x.svg", "--layer", "nope",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(want["details"]["layer"], "nope");
+    assert_eq!(p.fails(&near("nope"), "invalid_param", 1), want);
+    assert_eq!(p.fails(&scene("nope"), "invalid_param", 1), want);
+    // The buck has two inner layers.
+    p.fails(&near("in9"), "invalid_param", 1);
+    // `near` takes a copper layer by its short name, `scene` doesn't.
+    assert_eq!(
+        p.ok(&near("top"))["items"],
+        p.ok(&near("copper.top"))["items"]
+    );
+    p.ok(&near("in1"));
+    p.fails(&scene("top"), "invalid_param", 1);
+    assert_eq!(p.ok(&near("room"))["items"], json!([]));
+    assert_eq!(p.ok(&scene("room"))["owners"], json!([]));
+    // A revision's scene and a compare against one refuse it too. The two
+    // folders' commits differ, so each is asked alone.
+    for top in p.tops() {
+        let git = |args: &[&str]| gitrepo::git(&top.join("board"), args);
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "buck"]);
+        for flag in ["--rev", "--compare"] {
+            let ask = |l: &str| {
+                let args = ["board", "scene", "buck", flag, "HEAD", "--layer", l];
+                p.run_in(top, "board", &args)
+            };
+            let (code, v) = ask("nope");
+            assert_eq!(code, 1, "{flag}: {v}");
+            assert_eq!(v["error"]["message"], want["message"], "{flag}: {v}");
+            let (code, v) = ask("copper.top");
+            assert_eq!((code, &v["ok"]), (0, &json!(true)), "{flag}: {v}");
+        }
+    }
+}
+
 /// The buck's board as ryueda-app draws it, alike in process and through
 /// the daemon: its four copper layers, and owners sent without polygons
 /// once their hashes are held.
@@ -16410,6 +16614,91 @@ fn a_scoped_pour_clearance_is_filled() {
         "plane_clearance=0.6mm",
     ]);
     assert!(clearance(&p).is_empty(), "{:?}", clearance(&p));
+}
+
+/// #2707: a scoped clearance keeps a pour from a plated hole's ring with no
+/// net, and a track beside one is an error, in a session and in a fresh
+/// process alike: each edit runs both ways, and the answers are held equal.
+#[test]
+fn a_scoped_clearance_reaches_a_ring_with_no_net() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let run = |args: &[&str]| {
+        let all = [&["board"], args, &["--allow-errors"]].concat();
+        p.ok(&all)
+    };
+    run(&[
+        "hole", "add", id, "--at", "6,9", "--drill", "1mm", "--plated", "--pad", "1.6mm", "--id",
+        "h1",
+    ]);
+    run(&[
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--whole",
+        "--islands",
+        "keep",
+        "--id",
+        "g",
+    ]);
+    // The drill's gap to the pour, the ring's 0.3 mm within it, and what
+    // DRC says of the ring.
+    let gap = || {
+        let v = p.ok(&[
+            "board", "measure", id, "pour/g", "hole/h1", "--layer", "bottom",
+        ]);
+        v["closest"]["distance_nm"].as_i64().unwrap()
+    };
+    let of_ring = || -> Vec<Value> {
+        let (_, v) = p.both_in("board", &["board", "drc", id]);
+        let report = match v["ok"] == true {
+            true => &v["result"],
+            false => &v["error"]["details"]["report"],
+        };
+        (report["findings"].as_array().unwrap().iter())
+            .filter(|f| f["code"] == "drc_clearance" && f["refs"].to_string().contains("hole/h1"))
+            .cloned()
+            .collect()
+    };
+    let before = gap();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"layer":["bottom"]}"#,
+        "--priority",
+        "1",
+        "clearance=0.7mm",
+    ]);
+    let after = gap();
+    assert!(
+        before < 900_000 && (1_000_000..1_010_000).contains(&after),
+        "{before} {after}"
+    );
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
+    // A track nearer the ring than the rule, of a net or none, is an error.
+    run(&[
+        "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path", "7.3,8.6",
+        "7.3,9.4", "--width", "0.2mm", "--id", "near",
+    ]);
+    let said = of_ring();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["details"]["distance_nm"], 400_000, "{said:?}");
+    assert_eq!(said[0]["details"]["rule"], "rule:wide", "{said:?}");
+    // And neither once the rule is gone.
+    p.ok(&["board", "rules", "remove", id, "wide"]);
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
 }
 
 /// ryueda 16.C: a pour states its spokes, their angle, and `connect none`;

@@ -2,6 +2,7 @@
 //! meaningful exit code.
 
 use clap::{Args, Parser, Subcommand};
+use ryu_doc::address::redact;
 use ryu_session::job::Job;
 use ryucad::doc::project::{find_project, find_root, plain};
 use ryucad::error::{Code, Error, Result};
@@ -8543,8 +8544,8 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let ask = cancel::ask(cli.progress && long);
             let printer = cancel::Printer::new(&method);
             let mut fell_back = false;
+            client::say_waits();
             if !no_daemon(cli) {
-                client::say_waits();
                 if long {
                     let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
                     cancel::install(
@@ -9465,7 +9466,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
     let projects = match ryucad::git::merging_projects(here) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("ryucad: checking the merge: {}", e.message);
+            eprintln!("ryucad: checking the merge: {}", redact(&e.message));
             return ExitCode::from(1);
         }
     };
@@ -9480,13 +9481,16 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     root.display()
                 );
                 for f in &list {
-                    eprintln!("  {}: {}", f.code, f.message);
+                    eprintln!("  {}: {}", f.code, redact(&f.message));
                 }
             }
         }
         Err(e) => {
             failed = true;
-            eprintln!("ryucad: checking the release records staged: {}", e.message);
+            eprintln!(
+                "ryucad: checking the release records staged: {}",
+                redact(&e.message)
+            );
         }
     }
     for root in projects {
@@ -9509,14 +9513,14 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                         c["id"].as_str().unwrap_or_default(),
                         c["kind"].as_str().unwrap_or_default(),
                         c["cause"].as_str().unwrap_or_default(),
-                        c["message"].as_str().unwrap_or_default()
+                        redact(c["message"].as_str().unwrap_or_default())
                     );
                 }
             }
             Err(e) if e.code == Code::NotMerging => {}
             Err(e) => {
                 failed = true;
-                eprintln!("ryucad: checking the merge in {at}: {}", e.message);
+                eprintln!("ryucad: checking the merge in {at}: {}", redact(&e.message));
             }
         }
         // The check read the work tree; the commit takes the index.
@@ -9538,7 +9542,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
             }
             Err(e) => {
                 failed = true;
-                eprintln!("ryucad: reading the index in {at}: {}", e.message);
+                eprintln!("ryucad: reading the index in {at}: {}", redact(&e.message));
             }
         }
     }
@@ -9604,7 +9608,7 @@ fn finish(outcome: Result<Value>, warnings: Vec<String>, pretty: bool) -> ExitCo
     let _ = writeln!(
         std::io::stdout().lock(),
         "{}",
-        s.expect("JSON values always serialize")
+        redact(&s.expect("JSON values always serialize"))
     );
     ExitCode::from(code)
 }

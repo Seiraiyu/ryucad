@@ -93,14 +93,13 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             let at0 =
                 super::text::aligned(text, [0, 0], 0, *size_nm, *thickness_nm, false, *justify)
                     .ok()?;
+            // Reduced before it is turned or negated: a file's may be
+            // i64::MIN. Read from its own side, it reads at its own turn.
+            let own = i64::from(Mdeg::new(*rotation_mdeg).get());
+            let turn = own + super::text::upright(&g.layer, own);
             let place = Place {
                 at: Point::new(at[0], at[1]),
-                // Reduced before it is negated: a file's may be i64::MIN.
-                rot: Mdeg::new(if bottom {
-                    -i64::from(Mdeg::new(*rotation_mdeg).get())
-                } else {
-                    *rotation_mdeg
-                }),
+                rot: Mdeg::new(if bottom { -turn } else { turn }),
                 mirror: bottom,
                 scale: None,
             };
@@ -147,6 +146,26 @@ mod tests {
             *text = "R12".into();
         }
         g
+    }
+
+    /// #2415: a text is upright on a layer people read, on either side,
+    /// and as it was placed on one that is made.
+    #[test]
+    fn a_text_on_a_layer_people_read_is_upright() {
+        let draw = |layer: &str, rot| shape(&flagged(layer, rot, None)).unwrap().0;
+        for layer in ["fab.top", "fab.bottom", "drawings", "user.1"] {
+            for (turned, upright) in [(180_000, 0), (270_000, 90_000), (135_000, -45_000)] {
+                assert_eq!(
+                    draw(layer, turned),
+                    draw(layer, upright),
+                    "{layer} {turned}"
+                );
+            }
+            assert_ne!(draw(layer, 90_000), draw(layer, 0), "{layer}");
+        }
+        for layer in ["silk.top", "silk.bottom", "copper.top", "mask.top"] {
+            assert_ne!(draw(layer, 180_000), draw(layer, 0), "{layer}");
+        }
     }
 
     /// #1814: `mirrored` says how a drawing reads in the board's frame,

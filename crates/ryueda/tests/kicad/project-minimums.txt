@@ -72,9 +72,9 @@ usb | min_clearance 0.5 + clearance (min 0.8mm) | clearance=18 | drc_clearance=1
 net | min_clearance 0.5 + clearance (min 0.05mm) | clearance=5 | drc_clearance=12 | under_rule
 net | min_clearance 0.5 + clearance (min 0.5mm) | clearance=12 | drc_clearance=12 | under_rule
 net | min_clearance 0.5 + clearance (min 0.8mm) | clearance=31 | drc_clearance=31 | under_rule
-area | min_clearance 0.5 + clearance (min 0.05mm) | clearance=12 | drc_clearance=12 rule_scope_unreliable=1 | under_rule
-area | min_clearance 0.5 + clearance (min 0.5mm) | clearance=12 | drc_clearance=12 rule_scope_unreliable=1 | under_rule
-area | min_clearance 0.5 + clearance (min 0.8mm) | clearance=12 | drc_clearance=12 rule_scope_unreliable=1 | under_rule
+area | min_clearance 0.5 + clearance (min 0.05mm) | clearance=12 | drc_clearance=12 | under_rule
+area | min_clearance 0.5 + clearance (min 0.5mm) | clearance=12 | drc_clearance=12 | under_rule
+area | min_clearance 0.5 + clearance (min 0.8mm) | clearance=12 | drc_clearance=12 | under_rule
 outer | min_clearance 0.5 + clearance (min 0.05mm) |  |  | under_rule
 outer | min_clearance 0.5 + clearance (min 0.5mm) | clearance=12 | drc_clearance=12 | under_rule
 outer | min_clearance 0.5 + clearance (min 0.8mm) | clearance=50 | drc_clearance=50 | under_rule
@@ -143,9 +143,9 @@ usb | min_copper_edge_clearance 12 + edge_clearance (min 15mm) | copper_edge_cle
 net | min_copper_edge_clearance 12 + edge_clearance (min 0.1mm) | copper_edge_clearance=21 | drc_edge_clearance=23 |
 net | min_copper_edge_clearance 12 + edge_clearance (min 12mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 |
 net | min_copper_edge_clearance 12 + edge_clearance (min 15mm) | copper_edge_clearance=45 | copper_antenna=7 drc_edge_clearance=51 net_open=1 |
-area | min_copper_edge_clearance 12 + edge_clearance (min 0.1mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 rule_scope_unreliable=1 |
-area | min_copper_edge_clearance 12 + edge_clearance (min 12mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 rule_scope_unreliable=1 |
-area | min_copper_edge_clearance 12 + edge_clearance (min 15mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 rule_scope_unreliable=1 |
+area | min_copper_edge_clearance 12 + edge_clearance (min 0.1mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 |
+area | min_copper_edge_clearance 12 + edge_clearance (min 12mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 |
+area | min_copper_edge_clearance 12 + edge_clearance (min 15mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 |
 outer | min_copper_edge_clearance 12 + edge_clearance (min 0.1mm) |  | copper_antenna=5 net_open=1 |
 outer | min_copper_edge_clearance 12 + edge_clearance (min 12mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 |
 outer | min_copper_edge_clearance 12 + edge_clearance (min 15mm) | copper_edge_clearance=56 | copper_antenna=5 drc_edge_clearance=64 net_open=1 |
@@ -173,9 +173,9 @@ area | min_clearance 0.5 + diff_pair_gap (min 0.8mm) | clearance=12 | drc_cleara
 outer | min_clearance 0.5 + diff_pair_gap (min 0.1mm) | clearance=12 | drc_clearance=12 | scope under_rule
 outer | min_clearance 0.5 + diff_pair_gap (min 0.5mm) | clearance=12 | drc_clearance=12 | scope under_rule
 outer | min_clearance 0.5 + diff_pair_gap (min 0.8mm) | clearance=12 | drc_clearance=12 | scope under_rule
-part | min_clearance 0.5 + clearance (min 0.05mm) | clearance=12 | drc_clearance=12 rule_scope_unreliable=1 | under_rule
-part | min_clearance 0.5 + clearance (min 0.5mm) | clearance=12 | drc_clearance=12 rule_scope_unreliable=1 | under_rule
-part | min_clearance 0.5 + clearance (min 0.8mm) | clearance=14 | drc_clearance=17 rule_scope_unreliable=1 | under_rule
+part | min_clearance 0.5 + clearance (min 0.05mm) | clearance=12 | drc_clearance=12 | under_rule
+part | min_clearance 0.5 + clearance (min 0.5mm) | clearance=12 | drc_clearance=12 | under_rule
+part | min_clearance 0.5 + clearance (min 0.8mm) | clearance=14 | drc_clearance=14 | under_rule
 part | min_track_width 0.5 + track_width (min 0.05mm) | track_width=23 | drc_track_width=23 | under_rule
 part | min_track_width 0.5 + track_width (min 0.5mm) | track_width=26 | drc_track_width=26 | under_rule
 part | min_track_width 0.5 + track_width (min 0.8mm) | track_width=26 | drc_track_width=26 | under_rule
@@ -191,12 +191,12 @@ part | min_via_annular_width 0.25 + annular_width (min 0.4mm) | annular_width=11
 part | min_hole_to_hole 3 + hole_to_hole (min 0.1mm) | hole_to_hole=2 | drc_hole_spacing=2 | constraint
 part | min_hole_to_hole 3 + hole_to_hole (min 3mm) | hole_to_hole=2 | drc_hole_spacing=2 | constraint
 part | min_hole_to_hole 3 + hole_to_hole (min 4mm) | hole_to_hole=2 | drc_hole_spacing=2 | constraint
-part | min_copper_edge_clearance 12 + edge_clearance (min 0.1mm) | copper_edge_clearance=34 | copper_antenna=5 drc_edge_clearance=39 net_open=1 rule_scope_unreliable=1 |
-part | min_copper_edge_clearance 12 + edge_clearance (min 12mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 rule_scope_unreliable=1 |
-part | min_copper_edge_clearance 12 + edge_clearance (min 15mm) | copper_edge_clearance=42 | copper_antenna=5 drc_edge_clearance=48 net_open=1 rule_scope_unreliable=1 |
+part | min_copper_edge_clearance 12 + edge_clearance (min 0.1mm) | copper_edge_clearance=34 | drc_edge_clearance=39 |
+part | min_copper_edge_clearance 12 + edge_clearance (min 12mm) | copper_edge_clearance=38 | copper_antenna=5 drc_edge_clearance=43 net_open=1 |
+part | min_copper_edge_clearance 12 + edge_clearance (min 15mm) | copper_edge_clearance=42 | copper_antenna=7 drc_edge_clearance=47 net_open=1 |
 part | min_hole_clearance 1.5 + hole_clearance (min 0.05mm) | hole_clearance=3 | drc_hole_clearance=2 |
 part | min_hole_clearance 1.5 + hole_clearance (min 1.5mm) | hole_clearance=3 | drc_hole_clearance=2 |
-part | min_hole_clearance 1.5 + hole_clearance (min 2mm) | hole_clearance=3 | drc_hole_clearance=6 |
+part | min_hole_clearance 1.5 + hole_clearance (min 2mm) | hole_clearance=3 | drc_hole_clearance=2 |
 part | min_clearance 0.5 + diff_pair_gap (min 0.1mm) | clearance=12 | drc_clearance=12 | scope under_rule
 part | min_clearance 0.5 + diff_pair_gap (min 0.5mm) | clearance=12 | drc_clearance=12 | scope under_rule
 part | min_clearance 0.5 + diff_pair_gap (min 0.8mm) | clearance=12 | drc_clearance=12 | scope under_rule

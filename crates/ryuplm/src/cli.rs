@@ -3071,8 +3071,8 @@ fn participant(cli: &Cli) -> Option<String> {
 /// none can be reached (or with --no-daemon), as every request goes.
 fn send(cli: &Cli, root: &Path, req: Request, warnings: &mut Vec<String>) -> Result<Value> {
     let mut fell_back = false;
+    ryu_session::client::say_waits();
     if !no_daemon(cli) {
-        ryu_session::client::say_waits();
         match client::request(root, &req, participant(cli).as_deref()) {
             Ok(answer) => return answer.map(|a| a.result),
             // Never delivered, so running it here is safe.
