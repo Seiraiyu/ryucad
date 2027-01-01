@@ -20353,14 +20353,6 @@ fn a_drawing_that_cant_be_read_leaves_the_boards_outline_mark() {
     );
     let read = |rel: &str| fs::read_to_string(p.direct.join(rel)).unwrap();
     let plain = read(board);
-    let text = |words: &str| {
-        let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
-            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
-            "size_nm": [1_000_000, 1_000_000], "text": words, "thickness_nm": 150_000},
-            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": words,
-            "thickness_nm": 150_000, "type": "text"});
-        serde_json::to_string_pretty(&j).unwrap() + "\n"
-    };
     let said = || {
         let v = p.both_in("board", &["check"]).1.to_string();
         v.contains("board_outline_mark_stale")
@@ -20373,12 +20365,12 @@ fn a_drawing_that_cant_be_read_leaves_the_boards_outline_mark() {
         assert_eq!(got, then, "{when}");
         p.write(board, then);
     };
-    p.write(a, &text("REV A"));
+    p.write(a, &outlined_text("REV A"));
     p.ok(&["board", "edit", "main", "--name", "Main"]);
     let marked = read(board);
     assert!(marked.contains("\"outlined_texts\": true"), "{marked}");
     // A merge's conflict markers in the one outlined text.
-    p.write(a, &format!("<<<<<<< ours\n{}", text("REV A")));
+    p.write(a, &format!("<<<<<<< ours\n{}", outlined_text("REV A")));
     assert!(!said(), "check doesn't judge the mark");
     p.ok(&["board", "edit", "main", "--name", "Yours"]);
     let yours = read(board);
@@ -20397,7 +20389,7 @@ fn a_drawing_that_cant_be_read_leaves_the_boards_outline_mark() {
     assert!(!said());
     p.ok(&["board", "edit", "main", "--name", "Yours"]);
     assert!(!read(board).contains("outlined_texts"));
-    p.write(b, &text("REV B"));
+    p.write(b, &outlined_text("REV B"));
     assert!(said(), "one holds an outline, whatever the other does");
     p.ok(&["board", "edit", "main", "--name", "Main"]);
     assert_eq!(read(board), marked);
@@ -20411,6 +20403,104 @@ fn a_drawing_that_cant_be_read_leaves_the_boards_outline_mark() {
     p.ok(&["board", "edit", "main", "--name", "Main"]);
     assert_eq!(read(board), plain);
     assert!(!said());
+}
+
+/// A drawing's file: a text on silk with an outline of its own (#2331).
+fn outlined_text(words: &str) -> String {
+    let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+        "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+        "size_nm": [1_000_000, 1_000_000], "text": words, "thickness_nm": 150_000},
+        "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": words,
+        "thickness_nm": 150_000, "type": "text"});
+    serde_json::to_string_pretty(&j).unwrap() + "\n"
+}
+
+/// #2814: a deleted board taken back has the mark the log held, its one
+/// outlined text half a save as it was; and a file the board's drawings
+/// aren't loaded from, a tool's backup or a note, keeps no mark.
+#[test]
+fn an_undo_judges_the_boards_outline_mark_by_its_drawings_alone() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let (board, a) = (
+        "board/boards/main/board.json",
+        "board/boards/main/drawings/rev_a.json",
+    );
+    let now = || fs::read_to_string(p.daemon.join(board)).unwrap();
+    let run = |args: &[&str]| {
+        let (code, v) = p.run_in(&p.daemon, "board", args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+    };
+    let plain = now();
+    p.write(a, &outlined_text("REV A"));
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    let marked = now();
+    assert!(marked.contains("\"outlined_texts\": true"), "{marked}");
+    for other in [
+        "rev_a.json.orig",
+        "NOTES.txt",
+        "Rev B.json",
+        "old/rev_c.json",
+    ] {
+        let other = format!("board/boards/main/drawings/{other}");
+        fs::create_dir_all(p.daemon.join(&other).parent().unwrap()).unwrap();
+        fs::write(p.daemon.join(&other), outlined_text("REV A") + "<").unwrap();
+        run(&["board", "drawing", "delete", "main", "rev_a"]);
+        assert_eq!(now(), plain, "{other}: a write");
+        run(&["undo"]);
+        assert_eq!(now(), marked, "{other}: an undo");
+        run(&["redo"]);
+        assert_eq!(now(), plain, "{other}: a redo");
+        run(&["undo"]);
+        fs::remove_file(p.daemon.join(&other)).unwrap();
+    }
+    fs::write(p.daemon.join(a), "{\"at\": [1,").unwrap();
+    run(&["board", "delete", "main"]);
+    assert!(!p.daemon.join(board).exists());
+    run(&["undo"]);
+    assert_eq!(now(), marked, "a delete taken back");
+}
+
+/// #2814: an import's update plans `board.json` without the mark, and the
+/// one outlined text holds a merge's conflict markers: the mark stays, as
+/// the board's other changes come in.
+#[test]
+fn an_update_keeps_the_outline_mark_of_a_drawing_that_cant_be_read() {
+    let p = with_kicad_demo();
+    let line = "(gr_line (start 100 100) (end 160 100)";
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        line,
+        &format!("{}\n\t{line}", demo_text(true)),
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap();
+    let file = format!("board/boards/{board}/board.json");
+    let read = |top: &Path| fs::read_to_string(top.join(&file)).unwrap();
+    for top in p.tops() {
+        let drawings = top.join(format!("board/boards/{board}/drawings"));
+        let held: Vec<PathBuf> = (fs::read_dir(drawings).unwrap())
+            .map(|e| e.unwrap().path())
+            .filter(|f| fs::read_to_string(f).unwrap().contains("\"outline\""))
+            .collect();
+        assert_eq!(held.len(), 1);
+        let text = fs::read_to_string(&held[0]).unwrap();
+        fs::write(&held[0], format!("<<<<<<< ours\n{text}")).unwrap();
+    }
+    let was = read(&p.direct);
+    assert!(was.contains("\"outlined_texts\": true"), "{was}");
+    widen_demo(&p);
+    p.ok(&["import", "update", "ryu_demo"]);
+    for top in p.tops() {
+        let b = read(top);
+        assert_ne!(b, was, "the board is wider");
+        let b: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(b["format"], 7, "{b}");
+        assert_eq!(b["outlined_texts"], true, "{b}");
+    }
 }
 
 /// #2331: undo writes its files itself, so it sets the board's mark of an
