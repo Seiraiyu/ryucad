@@ -11,8 +11,8 @@
 
 use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
-use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
+use ryukei::check::{Fault, check, check_intersections};
+use ryukei::geom::{Frame, Point3, Rigid, Surface, UnitVector3, Vector3};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -206,6 +206,27 @@ fn a_lid_just_under_a_touch_is_cut_and_joined() {
                 "{refused:?}"
             );
         }
+    }
+}
+
+/// Two bodies booleans made of a cone and a post before they looked at
+/// their own cuts (#2353): the post's lid crosses its own outline, `check`
+/// passes them, and no two faces cross. The checker says which face.
+#[test]
+fn a_crossed_lid_is_reported() {
+    for bytes in [
+        &include_bytes!("data/crossed-lid.body")[..],
+        include_bytes!("data/crossed-lid-low.body"),
+    ] {
+        let body = ryukei::codec::decode_body(bytes).unwrap();
+        assert_eq!(check(&body), []);
+        let faults = check_intersections(&body);
+        let [Fault::OutlineCrossesItself { face, edges }] = faults[..] else {
+            panic!("{faults:?}");
+        };
+        let flat = body.surface(body.face(face).unwrap().surface);
+        assert!(matches!(flat, Some(Surface::Plane(_))));
+        assert!(edges[0] != edges[1]);
     }
 }
 
