@@ -1367,6 +1367,7 @@ fn one(
                 hidden,
                 mirrored,
                 justify: _,
+                outline: _,
             } => {
                 if *hidden {
                     continue;
@@ -3806,6 +3807,7 @@ pub(crate) mod tests {
         let (_, occs) = occ::occurrences(&p, &design).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let board = super::super::file::Board {
+            outlined_texts: false,
             mcad: None,
             name: "B".into(),
             design: design.clone(),
@@ -3951,6 +3953,7 @@ pub(crate) mod tests {
         let design = crate::netlist::one_design(p, None).unwrap();
         let net = a_net(p);
         let board = super::super::file::Board {
+            outlined_texts: false,
             mcad: None,
             name: "B".into(),
             design,
@@ -5297,6 +5300,7 @@ pub(crate) mod tests {
 
     fn square_board(mm: i64) -> Board {
         Board {
+            outlined_texts: false,
             mcad: None,
             name: "B".into(),
             design: crate::id::Id::parse("d", "design").unwrap(),

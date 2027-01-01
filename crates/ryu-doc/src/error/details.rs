@@ -1415,6 +1415,10 @@ details! {
         key("preset", Str, "The board's preset."),
         key("offered", Arr, "The builds it offers: `board edit --stackup template:<id>` takes one."),
     ],
+    BoardOutlineMarkStale => [
+        key("board", Str, "The board, by its ID."),
+        key("outlined_texts", Bool, "What its `board.json` should say: whether a drawing of it holds a text's own outline."),
+    ],
     StackupRole => [
         key("layer", Str, "The plane layer."),
         key("nets", Arr, "Its plane's nets."),

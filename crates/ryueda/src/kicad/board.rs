@@ -28,6 +28,7 @@ use crate::import::model::{
     self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To, ViaInPadFrom,
 };
 use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
+use ryu_board::geom::{Mdeg, Place};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the mapping reads besides the board.
@@ -178,6 +179,95 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
 /// The edge a board text's lines align to (#2191): only one of several
 /// lines has any to align. KiCad's `left` is where a line starts, a
 /// `mirror`ed one too.
+/// The outline KiCad keeps beside a text in a font of its own
+/// (`render_cache`): its words, the angle it was drawn at, and its polygons
+/// where they lie on the board.
+struct Cached {
+    text: String,
+    mdeg: i64,
+    polygons: Vec<Vec<[i64; 2]>>,
+}
+
+fn cached_outline(g: &super::sexpr::Sexpr, notes: &mut Notes) -> Result<Option<Cached>> {
+    let Some(c) = g.child("render_cache") else {
+        return Ok(None);
+    };
+    let Some(turned) = c.items().get(1) else {
+        return Ok(None);
+    };
+    let turned = notes.deg(turned)?;
+    let mut polygons = Vec::new();
+    for p in c.children("polygon") {
+        for pts in p.children("pts") {
+            let ring = pts
+                .children("xy")
+                .map(|xy| super::pcb::point(xy, notes))
+                .collect::<Result<Vec<_>>>()?;
+            // An arc in one isn't read: the text is drawn as before.
+            if ring.len() != pts.items().iter().filter(|x| x.head().is_some()).count() {
+                return Ok(None);
+            }
+            polygons.push(ring);
+        }
+    }
+    Ok(Some(Cached {
+        text: super::footprint::drawn_text(c.arg(0, "the words")?).to_owned(),
+        mdeg: turned,
+        polygons,
+    }))
+}
+
+/// `text` with the outline its file kept, brought into the text's own frame
+/// (#2331): as it is, where the outline is of other words or can't be drawn.
+fn with_outline(mut shape: Shape, layer: &str, cached: Option<Cached>) -> Shape {
+    let (
+        Some(c),
+        Shape::Text {
+            text,
+            at,
+            size_nm,
+            thickness_nm,
+            mirrored,
+            justify,
+            outline,
+            ..
+        },
+    ) = (cached, &mut shape)
+    else {
+        return shape;
+    };
+    if c.text != *text {
+        return shape;
+    }
+    let mirror = mirrored.unwrap_or(layer.ends_with(".bottom"));
+    // A drawing's text is mirrored, then turned (`drawing::shape`): undone
+    // in the other order.
+    let back = Place {
+        rot: Mdeg::new(if mirror { c.mdeg } else { -c.mdeg }),
+        ..Place::IDENTITY
+    };
+    let own = |p: &[i64; 2]| {
+        let q = back.point(ryu_board::geom::Point::new(p[0] - at[0], p[1] - at[1]));
+        [if mirror { -q.x } else { q.x }, q.y]
+    };
+    let made = crate::footprint::Outline {
+        text: text.clone(),
+        size_nm: *size_nm,
+        thickness_nm: *thickness_nm,
+        justify: *justify,
+        polygons: (c.polygons.iter())
+            .map(|p| crate::board::outlined::unbridged(p))
+            // One of fewer than three points fills nothing (a space's).
+            .filter(|rings| rings[0].len() > 2)
+            .map(|rings| (rings.iter().map(|r| r.iter().map(own).collect())).collect())
+            .collect(),
+    };
+    if crate::board::outlined::fault(&made).is_none() {
+        *outline = Some(Box::new(made));
+    }
+    shape
+}
+
 fn lines_justified(g: &super::sexpr::Sexpr) -> Option<crate::footprint::Justify> {
     use crate::footprint::Justify;
     if !super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")).contains('\n') {
@@ -895,6 +985,7 @@ pub fn map(
             );
             continue;
         }
+        let cached = cached_outline(g, &mut kn)?;
         let drawn = if head == "gr_text" {
             field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
                 layer: fl.layer.clone(),
@@ -919,6 +1010,7 @@ pub fn map(
                         (m != fl.layer.ends_with(".bottom")).then_some(m)
                     },
                     justify: lines_justified(g),
+                    outline: None,
                 },
             })
         } else {
@@ -930,6 +1022,11 @@ pub fn map(
                 _ => None,
             }
         };
+        // Drawn in a font of its own: as its file drew it (#2331).
+        let drawn = drawn.map(|mut d| {
+            d.shape = with_outline(d.shape, &d.layer, cached);
+            d
+        });
         let drawn = match (drawn, on) {
             // `In2.Cu` alone reads as a footprint's `copper.inner`.
             (Some(d), Some(l)) => Some(crate::footprint::Graphic {
@@ -2591,6 +2688,100 @@ mod tests {
                 panic!("{g:?}")
             };
             assert_eq!(*justify, want, "{uuid}");
+        }
+    }
+
+    /// #2331: a text in a font of its own is drawn by the outline its file
+    /// kept, where the file has it, turned and mirrored as it is; one of
+    /// other words, or one that can't be drawn, by ryueda's font.
+    #[test]
+    fn a_text_in_its_own_font_is_drawn_by_its_outline() {
+        // An `L` with a hole, joined to it by a bridge: no turn or mirror
+        // brings it onto itself.
+        let list: [(f64, f64); 13] = [
+            (0.0, 0.0),
+            (6.0, 0.0),
+            (6.0, -2.0),
+            (4.0, -2.0),
+            (4.0, -1.5),
+            (3.0, -1.5),
+            (3.0, -0.5),
+            (4.0, -0.5),
+            (4.0, -1.5),
+            (4.0, -2.0),
+            (2.0, -2.0),
+            (2.0, -9.0),
+            (0.0, -9.0),
+        ];
+        let at = [(40.25, 30.5), (12.0, 21.0)];
+        let text = |name: &str, layer: &str, mdeg: &str, words: &str, cut: usize, place: usize| {
+            let (x, y) = at[place];
+            let pts: String = list[..cut]
+                .iter()
+                .map(|(a, b)| format!("(xy {} {}) ", x + a, y + b))
+                .collect();
+            let mirror = if layer.starts_with('B') { "mirror" } else { "" };
+            format!(
+                r#"(gr_text "L" (at {x} {y} {mdeg}) (layer "{layer}") (uuid "{name}") (effects (font (face "Lato") (size 1 1) (thickness 0.15)) (justify left {mirror})) (render_cache "{words}" {mdeg} (polygon (pts {pts}))))"#
+            )
+        };
+        let items = [
+            text("plain", "F.SilkS", "0", "L", 13, 0),
+            text("quarter", "F.SilkS", "90", "L", 13, 1),
+            text("turned", "F.Cu", "37.5", "L", 13, 0),
+            text("back", "B.SilkS", "0", "L", 13, 0),
+            text("back-turned", "B.SilkS", "120", "L", 13, 1),
+            text("other", "F.SilkS", "0", "M", 13, 0),
+            text("short", "F.SilkS", "0", "L", 2, 0),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        let of = |uuid: &str| {
+            let key = format!("gr_text:{uuid}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            g
+        };
+        for (uuid, place) in [
+            ("plain", 0),
+            ("quarter", 1),
+            ("turned", 0),
+            ("back", 0),
+            ("back-turned", 1),
+        ] {
+            let g = of(uuid);
+            assert!(g.shape.outline().is_some(), "{uuid}");
+            let (shape, missing) = crate::board::drawing::shape(g).unwrap();
+            assert!(missing.is_empty());
+            let [part] = &shape.parts[..] else {
+                panic!("{uuid}: {shape:?}")
+            };
+            let ryu_board::shape::Piece::Region(r) = &part.piece else {
+                panic!("{uuid}: {shape:?}")
+            };
+            assert_eq!(r.holes.len(), 1, "{uuid}");
+            let mut got: Vec<_> = std::iter::once(&r.outer)
+                .chain(&r.holes)
+                .flat_map(|c| c.edges().iter().map(|e| e.start()))
+                .collect();
+            // The bridge's own point on the boundary stays.
+            assert_eq!(got.len(), 11, "{uuid}");
+            got.sort_unstable();
+            for (a, c) in &list {
+                let want = [
+                    ((at[place].0 + a) * 1e6).round() as i64,
+                    (-(at[place].1 + c) * 1e6).round() as i64,
+                ];
+                assert!(
+                    got.iter()
+                        .any(|p| (p.x - want[0]).abs() <= 1 && (p.y - want[1]).abs() <= 1),
+                    "{uuid} {want:?} {got:?}"
+                );
+            }
+        }
+        for uuid in ["other", "short"] {
+            assert!(of(uuid).shape.outline().is_none(), "{uuid}");
+            assert!(crate::board::drawing::shape(of(uuid)).is_some());
         }
     }
 

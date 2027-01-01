@@ -1634,6 +1634,9 @@ pub enum Code {
     /// 19.D): a warning, since a custom stackup is legitimate, but the
     /// fab may not build it.
     BoardStackupUnoffered,
+    /// A board's `outlined_texts` isn't what its drawings are (#2331): a
+    /// merge left it behind them. Any write to the board sets it right.
+    BoardOutlineMarkStale,
     /// A plane copper layer carries tracks of a net that isn't one of its
     /// plane's nets (ryueda 19.D): a warning.
     StackupRole,
@@ -3027,6 +3030,7 @@ impl Code {
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
         Code::BoardStackupUnoffered,
+        Code::BoardOutlineMarkStale,
         Code::StackupRole,
         Code::StackupPlaneEmpty,
         Code::RuleScopeUnreliable,
