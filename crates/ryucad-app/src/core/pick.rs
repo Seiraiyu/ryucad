@@ -2699,6 +2699,8 @@ mod tests {
         assert_eq!(picker.bounds(), fresh.bounds());
         // A display mesh that comes again supersedes the last: its trees
         // go with the refresh that lets it go, not at the next picker.
+        // The thread of its first trees holds the mesh while it builds.
+        until("built ahead", || picker.trees().waiting() == 0);
         let trees = MeshTrees::default();
         let mut picker = picker.with_trees(&trees);
         drop(fresh);

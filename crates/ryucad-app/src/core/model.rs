@@ -3379,8 +3379,22 @@ mod tests {
         };
         // Asked for once, for all three keys showing body 1.
         assert_eq!(m.ask(want).len(), 1);
+        let (rev, generation) = (m.tree_rev(), m.generation);
         assert!(m.take_mesh("frame", wire.clone()));
         let key = |p: &str, s: &str| (p.to_owned(), s.to_owned());
+        // A first mesh, whole, changes no row of the tree (#2474); it is
+        // what came since.
+        assert_eq!((m.tree_rev(), m.generation), (rev, generation + 1));
+        let came: Vec<_> = m.arrived(generation).unwrap().collect();
+        let shows = [
+            key("bolt", "s"),
+            key("frame", "b1/s"),
+            key("frame", "b2/s"),
+            key("p", "s"),
+        ];
+        assert_eq!(came, shows.iter().collect::<Vec<_>>());
+        assert!(m.arrived(generation + 1).is_none(), "nothing since");
+        assert!(m.arrived(generation - 1).is_none(), "more than meshes");
         let shared = &m.meshes[&key("frame", "b2/s")];
         assert!(Arc::ptr_eq(shared, &m.meshes[&key("frame", "b1/s")]));
         assert!(Arc::ptr_eq(shared, &m.meshes[&key("p", "s")]));
@@ -3397,8 +3411,11 @@ mod tests {
         holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
         assert!(m.take_mesh("frame", holed.clone()));
         assert_eq!(m.missing_faces(), [(&key("bolt", "s"), 2)]);
+        // The tree's rows say what was left out, and that it came back.
+        assert_eq!(m.tree_rev(), rev + 1);
         assert!(m.take_mesh("frame", wire.clone()));
         assert!(m.missing_faces().is_empty());
+        assert_eq!(m.tree_rev(), rev + 2);
         // So does dropping every mesh.
         assert!(m.take_mesh("frame", holed.clone()));
         m.clear_meshes();
