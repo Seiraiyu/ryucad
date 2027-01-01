@@ -1076,23 +1076,38 @@ impl Grower<'_, '_> {
             if es == ee && from == to {
                 // A closed edge between the same two ends: MEF puts its end
                 // before its start in the rotation.
-                let rot = &self.plan.rotation[&es];
-                let si = rot.iter().position(|x| *x == End { ge: g, start: true });
-                let ei = rot.iter().position(|x| {
-                    *x == End {
+                let (out, back) = (
+                    End { ge: g, start: true },
+                    End {
                         ge: g,
                         start: false,
-                    }
-                });
-                let (Some(si), Some(ei)) = (si, ei) else {
-                    return Err(BuildError::Inconsistent);
+                    },
+                );
+                // Whether the end comes just before the start, or just
+                // after; neither where other ends lie between both ways.
+                let normal = |rot: &[End]| {
+                    let at = |x: End| rot.iter().position(|y| *y == x);
+                    let (s, e) = (at(out)?, at(back)?);
+                    let n = rot.len();
+                    ((e + 1) % n == s)
+                        .then_some(true)
+                        .or(((s + 1) % n == e).then_some(false))
                 };
-                if (ei + 1) % rot.len() != si && !matches!(from, Corner::Lone(_)) {
+                let rot = &self.plan.rotation[&es];
+                // Edges not placed yet don't count: of two closed edges
+                // touching at the vertex, one is placed with the other's
+                // ends still to come between its own (#2505).
+                let placed = || -> Vec<End> {
+                    let there = |x: &&End| x.ge == g || self.edges.contains_key(&x.ge);
+                    rot.iter().filter(there).copied().collect()
+                };
+                let normal = matches!(from, Corner::Lone(_))
+                    || normal(rot)
+                        .or_else(|| normal(&placed()))
+                        .ok_or(BuildError::Inconsistent)?;
+                if !normal {
                     // Its start just before its end (issue #323): the
                     // edge's own face lies against it.
-                    if (si + 1) % rot.len() != ei {
-                        return Err(BuildError::Inconsistent);
-                    }
                     let curve = self.curve(g);
                     let made = euler::mef_closed_reversed(
                         &mut self.body,
