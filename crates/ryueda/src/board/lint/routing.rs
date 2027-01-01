@@ -73,14 +73,23 @@ fn items_of(s: &BoardShapes, keep: impl Fn(&str) -> bool) -> Vec<(&str, NetItems
 /// group's, by its name or its pair's. Its detours and meanders are wanted.
 fn tuned(r: &Rules, net: &str) -> bool {
     let other = r.pair_of.get(net).map(|(q, _)| q.as_str());
-    r.length_of(net).is_some()
+    let lengths = |l: crate::board::rules::LengthRule| {
+        let vias = crate::board::rules::LengthRule {
+            vias_match: l.vias_match,
+            ..Default::default()
+        };
+        l != vias
+    };
+    r.length_of(net).is_some_and(|(_, l)| lengths(l))
         || r.file.match_groups.values().any(|g| {
-            g.nets
-                .iter()
-                .any(|p| crate::rulelang::pattern::matches(p, net))
-                || g.pairs
+            (g.tolerance_nm.is_some() || g.tolerance_ps.is_some())
+                && (g
+                    .nets
                     .iter()
-                    .any(|p| p == net || Some(p.as_str()) == other)
+                    .any(|p| crate::rulelang::pattern::matches(p, net))
+                    || g.pairs
+                        .iter()
+                        .any(|p| p == net || Some(p.as_str()) == other))
         })
 }
 
@@ -953,6 +962,34 @@ pub(crate) mod tests {
         assert_eq!(judge(353, true), [(1, 499_217)]);
         assert!(judge(354, true).is_empty());
         assert!(judge(353, false).is_empty(), "a chamfer");
+    }
+
+    #[test]
+    fn a_via_near_its_nets_pad_where_drc_lets_it_be() {
+        // The pad's edge is 0.5 mm out and the via's 0.3 mm in.
+        let judge = |gap: i64, rules: &str, lint| {
+            of(
+                &found(Laid {
+                    pads: &[(0, 0)],
+                    vias: &[(800 + gap, 0)],
+                    rules: Some(rules),
+                    lint,
+                    ..Laid::default()
+                }),
+                Code::PcbViaNearPad,
+            )
+        };
+        let drc = r#"{"defaults":{"same_net":{"smd_pad/via":100000}}}"#;
+        assert!(judge(250, drc, None).is_empty());
+        assert_eq!(judge(249, drc, None), [(1, 249_000)]);
+        assert_eq!(judge(100, drc, None), [(1, 100_000)]);
+        // DRC's own finding, said once.
+        assert!(judge(99, drc, None).is_empty());
+        assert!(judge(-1, drc, None).is_empty(), "drc_via_in_pad's");
+        let allowed = r#"{"defaults":{"via_in_pad":"allowed"}}"#;
+        assert!(judge(200, allowed, None).is_empty());
+        let lint = r#"{"params":{"pcb_via_near_pad":{"gap_min_nm":100000}}}"#;
+        assert!(judge(100, drc, Some(lint)).is_empty());
     }
 
     #[test]

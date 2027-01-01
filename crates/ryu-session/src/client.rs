@@ -979,11 +979,11 @@ fn stop_endpoint<P>(endpoint: &Endpoint<P>) -> Stopped {
 /// [`stop_endpoint`], waiting `answer` for the reply and `gone` for the
 /// daemon to go.
 fn stop_endpoint_within<P>(endpoint: &Endpoint<P>, answer: Duration, gone: Duration) -> Stopped {
+    let there = crate::daemon::socket_id(&endpoint.address);
     match call_within(endpoint, daemon_shutdown(), answer) {
         Asked::Nobody => {
             // A socket file nobody answers on is a crashed daemon's.
-            #[cfg(unix)]
-            let _ = std::fs::remove_file(&endpoint.address);
+            crate::daemon::remove_deserted(endpoint, there.as_deref());
             Stopped::None
         }
         // An answer, or the connection closed under us, which a daemon

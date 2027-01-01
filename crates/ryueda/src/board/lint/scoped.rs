@@ -1191,7 +1191,7 @@ mod tests {
         );
     }
 
-    /// All 27 rules against every term: a scope is taken exactly where the
+    /// All 28 rules against every term: a scope is taken exactly where the
     /// rule's subject answers it, and refused, at the scope, with the terms
     /// that would do, everywhere else. Never ignored.
     #[test]

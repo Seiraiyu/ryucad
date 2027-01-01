@@ -33,6 +33,17 @@ pub(crate) fn entry_ruled(rules: &Rules, pd: &PadInfo, t: &TrackInfo, e: &Entry)
     entering("", rules, pd, t, e, &subject, &[]).is_some()
 }
 
+/// Whether `smd_entry` or `smd_to_corner` finds against a track of the
+/// pad's net that isn't on the board yet: a fanout's stub (ryueda 16.K).
+pub(crate) fn stub_ruled(s: &BoardShapes, rules: &Rules, pd: &PadInfo, t: &TrackInfo) -> bool {
+    let Some(e) = pad_frame::entry(pd, t) else {
+        return false;
+    };
+    let layer = format!("copper.{}", t.layer.short());
+    let subject = super::drc::pad_subject(rules, pd, &layer);
+    entry_ruled(rules, pd, t, &e) || to_corner(s, "", rules, pd, t, &e, &subject, &[]).is_some()
+}
+
 /// Every entry of a track into an SMD pad of its net, where the scope
 /// holds the pad or the track, given with the two's references (the
 /// track's first).

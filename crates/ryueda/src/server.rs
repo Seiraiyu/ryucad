@@ -5449,7 +5449,7 @@ mod tests {
     /// the session is still told, each edit once.
     #[test]
     fn a_boards_findings_are_worked_out_again_only_when_they_may_have_moved() {
-        use crate::board::lint::SUMMED;
+        use crate::board::lint::RUNS;
         let (dir, s) = crate::board::shapes::tests::session_with_via_in_pour();
         let root = s.root().to_path_buf();
         let mut slot = Some(s);
@@ -5470,7 +5470,7 @@ mod tests {
         // A read's `board.checked`, if it told one, and how many times it
         // priced a board's lint.
         let read = |slot: &mut Option<Session>, live: &mut Live<Eda>| {
-            let was = SUMMED.with(|n| n.get());
+            let was = RUNS.with(|n| n.get());
             ask(slot, Some(&mut *live), "project.info", json!({}));
             // Something always waits, so `next` never does.
             live.hub.send(Topic::Boards, "end", &json!({}));
@@ -5483,7 +5483,7 @@ mod tests {
                 }
                 told.push(v["params"].clone());
             }
-            (told, SUMMED.with(|n| n.get()) - was)
+            (told, RUNS.with(|n| n.get()) - was)
         };
         let (told, priced) = read(&mut slot, &mut live);
         assert_eq!((told.len(), priced), (1, 1), "a board first seen is told");

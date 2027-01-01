@@ -1295,7 +1295,8 @@ impl Workspace {
     }
 
     /// Handles events until `done` holds or `timeout` passes; returns
-    /// whether it holds. For tests and the smoke run.
+    /// whether it holds. It gives up at once when the daemon is lost. For
+    /// tests and the smoke run.
     pub fn wait_until(
         &mut self,
         timeout: Duration,
@@ -1305,6 +1306,11 @@ impl Workspace {
         loop {
             if done(self) {
                 return true;
+            }
+            // Lost in this wait or before it: only `tick` reconnects, so
+            // nothing more would come (#2818).
+            if self.lost {
+                return false;
             }
             let mut left = timeout.saturating_sub(start.elapsed());
             // A deferred doctor's report is asked when due (#849).
@@ -1331,9 +1337,6 @@ impl Workspace {
                 // Something came due before the time was up.
                 None if start.elapsed() < timeout => self.doctor_tick(Instant::now()),
                 None => return done(self),
-            }
-            if self.lost {
-                return done(self);
             }
         }
     }
