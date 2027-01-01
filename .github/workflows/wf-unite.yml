@@ -1,0 +1,39 @@
+name: scratch unite memory (#1943)
+on:
+  push:
+    branches: [scratch-wf-unite]
+permissions:
+  contents: read
+jobs:
+  unite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/rustc-units.sh
+      CARGO_BUILD_JOBS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal --component rust-src
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+        env: { RUSTC_WRAPPER: "", CARGO_BUILD_JOBS: 4 }
+      - working-directory: fuzz
+        run: cargo +nightly fuzz build unite
+      # The same seed and time, side by side: as fuzz.yml runs it; with
+      # one frame kept of each allocation's stack; and with next to no
+      # quarantine. ASan says at the end what its stack depot holds.
+      - name: run
+        working-directory: fuzz
+        run: |
+          mkdir -p ../out
+          bin=$(find target ../target -path '*release/unite' -type f 2>/dev/null | head -1); echo "$bin"
+          base=allocator_release_to_os_interval_ms=1000:print_stats=1:atexit=1
+          go() { n=$1; shift; mkdir -p c-$n; ASAN_OPTIONS=$base:$1 "$bin" c-$n $(test -d corpus/unite && echo corpus/unite) -seed=1943 -max_total_time=600 -rss_limit_mb=5000 -timeout=1200 > ../out/$n.log 2>&1; echo "$n exit $?" >> ../out/exits; }
+          go usual quarantine_size_mb=64 &
+          go shallow quarantine_size_mb=64:malloc_context_size=1 &
+          go noquarantine quarantine_size_mb=1:thread_local_quarantine_size_kb=64 &
+          wait
+          cat ../out/exits
+          for f in ../out/*.log; do echo "== $f"; grep -E "rss: " $f | tail -1; grep -iE "depot|SUMMARY" $f | tail -3; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: unite, path: out, retention-days: 7 }
