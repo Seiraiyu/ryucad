@@ -1951,6 +1951,7 @@ silk_overlap exit 1 "Silk overlap"
   rule str Where that came from.
   rule_kind str `silk_to_silk`.
   designators arr Whether each of the two (in `refs` order) is a designator.
+  own_part bool True when the two are one part's designator and the rest of its silk (ryueda 16.K); `refs` then names that part alone.
   uncertain bool Whether the verdict is uncertain.
   fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
   fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).

@@ -1567,6 +1567,7 @@ details! {
         key("rule", Str, "Where that came from."),
         key("rule_kind", Str, "`silk_to_silk`."),
         key("designators", Arr, "Whether each of the two (in `refs` order) is a designator."),
+        key("own_part", Bool, "True when the two are one part's designator and the rest of its silk (ryueda 16.K); `refs` then names that part alone."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
         key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
