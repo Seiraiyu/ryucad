@@ -5573,9 +5573,6 @@ pub(crate) mod tests {
         assert_eq!(with(false, other), with(false, ""));
     }
 
-    /// ryueda 16.B: a scoped mask rule grows one part's openings,
-    /// `mask.none` takes the others' away and shrinks their paste, and a
-    /// board without opening rules builds as before.
     /// #2664: a rule scoped by a part class or a category opens what one
     /// naming the part does; only the part's own name did.
     #[test]
@@ -5620,6 +5617,9 @@ pub(crate) mod tests {
         assert!(want.iter().all(|x| !others.contains(x)), "{others:?}");
     }
 
+    /// ryueda 16.B: a scoped mask rule grows one part's openings,
+    /// `mask.none` takes the others' away and shrinks their paste, and a
+    /// board without opening rules builds as before.
     #[test]
     fn openings_follow_the_rules_and_only_when_there_are_some() {
         let (_d0, p0, id) = placed();
