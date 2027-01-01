@@ -1,0 +1,13 @@
+diff --git a/crates/ryueda/tests/review_2716.rs b/crates/ryueda/tests/review_2716.rs
+index 5097f3798..06b65e446 100644
+--- a/crates/ryueda/tests/review_2716.rs
++++ b/crates/ryueda/tests/review_2716.rs
+@@ -23,7 +23,7 @@ fn go(what: &str, pours: &[(Id, Pour)], c: &drc::BoardCheck, seed: u64, rounds:
+     let (mut full, mut n) = (0, 0);
+     for k in 0..rounds {
+         // straddling the threshold, the board's size and far past it
+-        let sizes = [99, 100, 101, 105, 120, 150, 200, 400, 1000, 3000];
++        let sizes = [99, 100, 101, 101, 102, 105, 110, 120, 150, 200];
+         let nm = sizes[(next(&mut r) % 10) as usize] * MM + (next(&mut r) % 3) as i64 - 1;
+         let field = ["clearance_nm", "hole_clearance_nm", "edge_clearance_nm", "plane_clearance_nm", "thermal_gap_nm"][(next(&mut r) % 5) as usize];
+         let net = &nets[(next(&mut r) % nets.len() as u64) as usize];

@@ -1,0 +1,24 @@
+diff --git a/crates/ryustep/tests/zz_cuts.rs b/crates/ryustep/tests/zz_cuts.rs
+index 1db464911..c0748de2f 100644
+--- a/crates/ryustep/tests/zz_cuts.rs
++++ b/crates/ryustep/tests/zz_cuts.rs
+@@ -63,10 +63,18 @@ fn cuts() {
+             let spin = Rigid::from_frame(&{ let (s, c) = ryukei::math::sin_cos(g.next_f64(0.0, tau)); Frame::new(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1.0), Vector3::new(c, s, 0.0)).ok()? });
+             let place = spin.then_after(&Rigid::from_frame(&Frame::new(Point3::new(at[0], 0.0, at[1]), z, x0 * c + y0 * s).ok()?));
+             let len = base * 14.0;
+-            let rod = primitive::cylinder(OpKey(5), rr, len, &Rigid::translation(Vector3::new(0.0, 0.0, -len / 2.0))).ok()?.0;
++            let mid = Rigid::translation(Vector3::new(0.0, 0.0, -len / 2.0));
++            let rod = match env("TOOL", 0) {
++                1 => primitive::cone(OpKey(5), 2.0 * rr, len, &mid).ok()?.0,
++                2 => primitive::torus(OpKey(5), base * 3.0, rr, &Rigid::from_frame(&Frame::new(Point3::new(base * 3.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0), Vector3::new(1.0, 0.0, 0.0)).ok()?)).ok()?.0,
++                3 => primitive::block(OpKey(5), 2.0 * rr, 2.0 * rr, len, &Rigid::translation(Vector3::new(-rr, -rr, -len / 2.0))).ok()?.0,
++                _ => primitive::cylinder(OpKey(5), rr, len, &mid).ok()?.0,
++            };
+             if env("PARAMS", 0) == 1 { let m = Rigid::from_frame(&Frame::new(Point3::new(at[0], 0.0, at[1]), z, x0 * c + y0 * s).unwrap()); let (o, zz, xx) = (place.apply_point(Point3::ORIGIN), place.apply_point(Point3::new(0.0, 0.0, 1.0)) - place.apply_point(Point3::ORIGIN), place.apply_point(Point3::new(1.0, 0.0, 0.0)) - place.apply_point(Point3::ORIGIN)); let _ = m; eprintln!("P {i} base {base:?} h {:?} r {rr:?} o {o:?} z {zz:?} x {xx:?}", base * (0.5 + 2.5 * shape)); }
+             let op = [BooleanOp::Subtract, BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite][(g.next_f64(0.0, 4.0)) as usize & 3];
+             let b = match boolean(OpKey(9), op, &body, &[Tool { body: &rod, place, key: ToolKey(1) }]) { Ok(b) => b.0, Err(_) => return Some("CUTREFUSED".into()) };
++            let b = if env("TWICE", 0) == 1 { let far = place.then_after(&Rigid::translation(Vector3::new(rr * 2.6, 0.0, 0.0)));
++                match boolean(OpKey(11), BooleanOp::Subtract, &b, &[Tool { body: &rod, place: far, key: ToolKey(2) }]) { Ok(b) => b.0, Err(_) => return Some("CUTREFUSED".into()) } } else { b };
+             if b.faces().next().is_none() { return Some("EMPTY".into()); }
+             Some(match write(&model(&b), &WriteOptions::default()) {
+                 Err(e) => format!("REFUSED {e:?}").replace(' ', "").chars().take(60).collect(),

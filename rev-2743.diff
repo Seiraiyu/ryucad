@@ -1,0 +1,40 @@
+diff --git a/crates/ryumate/tests/rv.rs b/crates/ryumate/tests/rv.rs
+index a21dd34d7..e400f6a8a 100644
+--- a/crates/ryumate/tests/rv.rs
++++ b/crates/ryumate/tests/rv.rs
+@@ -75,7 +75,7 @@ fn rv_random() {
+ /// Solves that fail at the size of the strict limits.
+ #[test]
+ fn rv_big_failures() {
+-    for (name, n, loops) in [("star of 1000 on one free plate", 1000u32, false), ("chain of 200 whose ends can't meet", 200, true), ("chain of 60", 60, true)] {
++    for (name, n, loops) in [("chain of 5", 5u32, true), ("chain of 10", 10, true), ("chain of 20", 20, true), ("chain of 30", 30, true), ("chain of 40", 40, true), ("chain of 60", 60, true), ("chain of 100", 100, true)] {
+         let mut asm = Assembly::default();
+         asm.bodies.insert(0, fixed(Pose::IDENTITY));
+         for k in 1..=n {
+@@ -87,9 +87,24 @@ fn rv_big_failures() {
+         // One that can't hold: past the chain's reach, or a pin's second mate.
+         let far = 0.02 * f64::from(n) + if loops { 0.05 } else { 0.01 };
+         asm.mates.insert(100_000, Mate { kind: Kind::Ball, a: on(0, moved([far, 0.0, 0.0])), b: on(n, Pose::IDENTITY), limits: Limits::NONE });
+-        let best = |f: &dyn Fn() -> Solved| { let mut t = f64::INFINITY; let mut s = None; for _ in 0..3 { let u = Instant::now(); s = Some(f()); t = t.min(u.elapsed().as_secs_f64()); } (t * 1e3, s.unwrap()) };
+-        let (a, p) = best(&|| solve(&asm).unwrap());
++        let best = |f: &dyn Fn() -> Solved| { let mut t = f64::INFINITY; let mut s = None; for _ in 0..1 { let u = Instant::now(); s = Some(f()); t = t.min(u.elapsed().as_secs_f64()); } (t * 1e3, s.unwrap()) };
++        let (a, p) = best(&|| solve(&asm).unwrap()); println!("RV   main {name} {a:.1} ms");
+         let (b, s) = best(&|| solve_starting_anew(&asm).unwrap());
+         println!("RV big {name}: holds {} {}; main {a:.1} ms, now {b:.1} ms, {:.1} times; same {}", p.report.converged, s.report.converged, b / a, p == s);
+     }
+ }
++
++#[test]
++fn zz_named() {
++    for seed in [9004335u64,9009570,9013570,9013946,9016320,9017999,9023610,9028905,9034375,9034900,9036340,9036787,9039505] {
++        let mut asm = troubled(seed);
++        if seed % 3 == 1 { let mut g = Lcg::new(seed ^ 77); jostle(&mut asm, &mut g, 3.14, 0.0); }
++        if seed % 3 == 2 { let mut g = Lcg::new(seed ^ 99); for m in asm.mates.values_mut() { m.b.frame.origin[0] += g.next_f64(-2.0e-8, 2.0e-8); } }
++        let p = solve(&asm).unwrap(); let s = solve_starting_anew(&asm).unwrap();
++        // The mates neither answer's own groups name must hold in its poses.
++        let check = |x: &Solved| { let mut a = asm.clone(); for g in &x.report.conflicting { for m in g { a.mates.remove(m); } } holds(&a, x) };
++        // With the group both name taken out, does the rest solve from where it lies?
++        let mut rest = asm.clone(); for g in &s.report.conflicting { for m in g { rest.mates.remove(m); } }
++        println!("RV {seed}: main names {:?}, its others hold {:?}; now {:?}, others hold {:?}; the rest alone: main {} now {}", p.report.conflicting, check(&p).is_ok(), s.report.conflicting, check(&s), solve(&rest).unwrap().report.converged, solve_starting_anew(&rest).unwrap().report.converged);
++    }
++}

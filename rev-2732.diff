@@ -1,0 +1,177 @@
+diff --git a/crates/ryukei/src/intersect/cs.rs b/crates/ryukei/src/intersect/cs.rs
+index 4d59a15e6..38ba0ec99 100644
+--- a/crates/ryukei/src/intersect/cs.rs
++++ b/crates/ryukei/src/intersect/cs.rs
+@@ -401,6 +401,107 @@ struct Context<'a> {
+     meter: &'a Meter<'a>,
+ }
+ 
++#[cfg(test)]
++impl Context<'_> {
++    fn within_old(&self, poly: &Bernstein, piece: &Piece3, wd: f64, budget: &mut u32) -> bool {
++        if self.meter.charge(1).is_err() {
++            return false;
++        }
++        let local = hull_local(self.imp, piece);
++        let f_max = (poly.range().mag() / wd).next_up();
++        if self.imp.distance_bound(f_max, local) <= self.tolerance {
++            return true;
++        }
++        // A middle plainly beyond the tolerance can't be brought in by
++        // halving: give up at once.
++        let mid = Point3::ORIGIN + piece.split(0.5)[1].pts[0].p;
++        if *budget < 2 || self.surface.distance(mid) > 2.0 * self.tolerance {
++            return false;
++        }
++        *budget -= 2;
++        let (p0, p1) = poly.split(0.5);
++        let [c0, c1] = piece.split(0.5);
++        self.within_old(&p0, &c0, wd, budget) && self.within_old(&p1, &c1, wd, budget)
++    }
++    fn near_parts_old(
++        &self,
++        poly: &Bernstein,
++        piece: &Piece3,
++        [lo, hi]: [f64; 2],
++        wd: f64,
++        budget: &mut u32,
++    ) -> Option<Vec<[f64; 2]>> {
++        self.meter.charge(1).ok()?;
++        let local = hull_local(self.imp, piece);
++        if self.imp.box_beyond_apex(local) {
++            return Some(Vec::new());
++        }
++        let f_max = (poly.range().mag() / wd).next_up();
++        if self.imp.distance_bound(f_max, local) <= self.tolerance {
++            return Some(vec![[lo, hi]]);
++        }
++        *budget = budget.checked_sub(2)?;
++        let mid = (lo + hi) / 2.0;
++        let (p0, p1) = poly.split(0.5);
++        let [c0, c1] = piece.split(0.5);
++        let mut out = self.near_parts_old(&p0, &c0, [lo, mid], wd, budget)?;
++        out.extend(self.near_parts_old(&p1, &c1, [mid, hi], wd, budget)?);
++        Some(out)
++    }
++    fn near_parts_alone_old(
++        &self,
++        own: &[Bernstein; 4],
++        [lo, hi]: [f64; 2],
++        budget: &mut u32,
++    ) -> Option<Vec<[f64; 2]>> {
++        self.meter.charge(1).ok()?;
++        let (f, local, distance) = self.bound_alone(own)?;
++        if self.imp.box_beyond_apex(local) {
++            return Some(Vec::new());
++        }
++        if distance <= self.tolerance {
++            return Some(vec![[lo, hi]]);
++        }
++        if f.sign().is_some_and(|s| s != Sign::Zero) {
++            return Some(Vec::new());
++        }
++        *budget = budget.checked_sub(2)?;
++        let mid = (lo + hi) / 2.0;
++        let halves = own.each_ref().map(|c| c.split(0.5));
++        let mut out =
++            self.near_parts_alone_old(&halves.each_ref().map(|h| h.0.clone()), [lo, mid], budget)?;
++        out.extend(self.near_parts_alone_old(&halves.map(|h| h.1), [mid, hi], budget)?);
++        Some(out)
++    }
++    fn within_alone_old(
++        &self,
++        (chain, i): (&Chain3, usize),
++        own: &[Bernstein; 4],
++        [lo, hi]: [f64; 2],
++        budget: &mut u32,
++    ) -> bool {
++        if self.meter.charge(1).is_err() {
++            return false;
++        }
++        if self
++            .bound_alone(own)
++            .is_some_and(|(_, _, d)| d <= self.tolerance)
++        {
++            return true;
++        }
++        let mid = (lo + hi) / 2.0;
++        let at = self.curve.point(chain.param(i, mid));
++        if *budget < 2 || self.surface.distance(at) > 2.0 * self.tolerance {
++            return false;
++        }
++        *budget -= 2;
++        let halves = own.each_ref().map(|c| c.split(0.5));
++        let first = halves.each_ref().map(|h| h.0.clone());
++        self.within_alone_old((chain, i), &first, [lo, mid], budget)
++            && self.within_alone_old((chain, i), &halves.map(|h| h.1), [mid, hi], budget)
++    }
++}
++
+ impl Context<'_> {
+     /// The candidates of piece `i` of the chain.
+     fn candidates(
+@@ -1066,6 +1167,64 @@ mod tests {
+         thread.spawn(run).unwrap().join().unwrap();
+     }
+ 
++    #[test]
++    fn zz_review_loop_is_recursion() {
++        use crate::geom::*;
++        let mut st = 0x2732_u64;
++        let mut f = move |a: f64, b: f64| { st = st.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407); a + (b - a) * ((st >> 11) as f64 / (1u64 << 53) as f64) };
++        let (mut n, mut yes, mut parts, mut spent_out, mut skipped) = (0u64, [0u64; 4], 0u64, 0u64, 0u64);
++        for _ in 0..60_000 {
++            let fr = Frame::WORLD;
++            let surface = match (f(0., 5.)) as u32 {
++                0 => Surface::Plane(Plane::new(fr)),
++                1 => Surface::Cylinder(Cylinder::new(fr, f(0.2, 1.)).unwrap()),
++                2 => Surface::Cone(Cone::new(fr, f(0., 0.5), f(0.1, 1.3)).unwrap()),
++                3 => Surface::Sphere(Sphere::new(fr, f(0.2, 1.)).unwrap()),
++                _ => Surface::Torus(Torus::new(fr, f(0.5, 1.), f(0.1, 0.4)).unwrap()),
++            };
++            let Some(imp) = Implicit::of(&surface) else { skipped += 1; continue };
++            // Control points on the surface, moved off by a random power of ten.
++            let (u0, v0, du, dv) = (f(0., 6.), f(-1., 1.), f(-1., 1.) * 10f64.powf(f(-3., 0.)), f(-1., 1.) * 10f64.powf(f(-3., 0.)));
++            let off = 10f64.powf(f(-10., -1.));
++            let curved = f(0., 1.) < 0.7;
++            let mut pt = |k: f64| { let p = surface.point(u0 + du * k, v0 + dv * k); p + Vector3::new(f(-1., 1.), f(-1., 1.), f(-1., 1.)) * off };
++            let pts = [pt(0.), pt(0.35), pt(0.7), pt(1.)];
++            let curve = if curved {
++                let kv = KnotVector::clamped(3, &[0., 1.], &[4, 4]).unwrap();
++                let w = vec![1., f(0.5, 2.), f(0.5, 2.), 1.];
++                match NurbsCurve::new(kv, pts.to_vec(), Some(w)) { Ok(c) => Curve::Nurbs(std::sync::Arc::new(c)), Err(_) => { skipped += 1; continue } }
++            } else { match Line::new(pts[0], pts[3] - pts[0]) { Ok(l) => Curve::Line(l), Err(_) => { skipped += 1; continue } } };
++            let len = if curved { 1. } else { pts[0].distance(pts[3]) };
++            let chain = Chain3::new(&curve, 0., len);
++            let piece = &chain.pieces[0];
++            let (poly, wd) = imp.on_piece(piece);
++            let own = imp.coordinates(piece);
++            let tolerance = if f(0., 1.) < 0.1 { 0. } else { off * 10f64.powf(f(-2., 1.)) };
++            let budget0 = [0, 1, 2, 3, 7, 40, 300, 2048][f(0., 8.) as usize];
++            let cap = if f(0., 1.) < 0.3 { Some(f(1., 60.) as u64) } else { None };
++            let run = |k: usize, old: bool| {
++                let work = match cap { Some(c) => crate::work::Work::unlimited().with_budget(c), None => crate::work::Work::unlimited() };
++                let meter = Meter::new(&work);
++                let c = Context { curve: &curve, range: [0., len], surface: &surface, imp: &imp, tolerance, meter: &meter };
++                let mut b = budget0; let e = [0.25, 0.75];
++                let bit = |x: bool| Some(if x { vec![[1., 1.]] } else { vec![] });
++                let r = match (k, old) {
++                    (0, false) => bit(c.within(&poly, piece, wd, &mut b)), (0, true) => bit(c.within_old(&poly, piece, wd, &mut b)),
++                    (1, false) => c.near_parts(&poly, piece, e, wd, &mut b), (1, true) => c.near_parts_old(&poly, piece, e, wd, &mut b),
++                    (2, false) => c.near_parts_alone(&own, e, &mut b), (2, true) => c.near_parts_alone_old(&own, e, &mut b),
++                    (_, false) => bit(c.within_alone((&chain, 0), &own, e, &mut b)), (_, true) => bit(c.within_alone_old((&chain, 0), &own, e, &mut b)),
++                };
++                (r.map(|v| v.iter().map(|x| [x[0].to_bits(), x[1].to_bits()]).collect::<Vec<_>>()), b, meter.spent())
++            };
++            for k in 0..4 {
++                let (a, b) = (run(k, false), run(k, true));
++                assert_eq!(a, b, "{k} {surface:?} {curve:?} {tolerance} {budget0} {cap:?}");
++                n += 1; if a.0.as_ref().is_some_and(|v| !v.is_empty()) { yes[k] += 1 } if a.0.as_ref().is_some_and(|v| v.len() > 1) { parts += 1 } if a.1 < 2 && budget0 > 1 { spent_out += 1 }
++            }
++        }
++        println!("ZZ compared {n}, yes {yes:?}, several parts {parts}, budget spent {spent_out}, skipped {skipped}");
++    }
++
+     fn line(o: (f64, f64, f64), d: (f64, f64, f64)) -> Curve {
+         Curve::Line(Line::new(Point3::new(o.0, o.1, o.2), Vector3::new(d.0, d.1, d.2)).unwrap())
+     }

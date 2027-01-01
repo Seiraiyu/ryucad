@@ -1,0 +1,1 @@
+for n in "$@"; do gh pr view $n -R Seiraiyu/ryucad --json number,state,headRefOid,statusCheckRollup --jq '[.number,.state,.headRefOid,([.statusCheckRollup[]|select(.conclusion=="SUCCESS")]|length),(.statusCheckRollup|length),([.statusCheckRollup[]|select(.conclusion!="SUCCESS")|.name+":"+.status+"/"+.conclusion]|.[:4]|join(", "))]|@tsv'; done

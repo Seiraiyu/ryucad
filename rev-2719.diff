@@ -1,0 +1,55 @@
+diff --git a/crates/ryu-draw/src/geom.rs b/crates/ryu-draw/src/geom.rs
+index fb4be0cef..15f316625 100644
+--- a/crates/ryu-draw/src/geom.rs
++++ b/crates/ryu-draw/src/geom.rs
+@@ -705,4 +705,50 @@ mod tests {
+             }
+         }
+     }
++
++    #[test]
++    fn zz_review_random_boxes() {
++        let mut st = 0x2719u64;
++        let mut r = move || { st = st.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1); (st >> 11) as f64 / (1u64 << 53) as f64 };
++        let turn = 2.0 * std::f64::consts::PI;
++        let (mut out, mut loose, mut worst_out, mut worst_loose, mut wider) = (0, 0, 0f64, 0f64, 0);
++        for case in 0..6000 {
++            let kind = case % 5;
++            // quarter-turn starts and whole turns often
++            let from = if r() < 0.4 { (r() * 9.0).floor() * turn / 8.0 - turn / 2.0 } else { (r() - 0.5) * 20.0 };
++            let sweep = (if r() < 0.4 { (1.0 + (r() * 8.0).floor()) * turn / 8.0 } else { r() * turn }) * if r() < 0.5 { -1.0 } else { 1.0 };
++            let c = [(r() - 0.5) * 100.0, (r() - 0.5) * 100.0];
++            let mut v = || [(r() - 0.5) * 20.0, (r() - 0.5) * 20.0];
++            let (a, b, start, q) = (v(), v(), v(), [v(), v(), v(), v(), v()]);
++            // squares off its axes too: control points level with an end
++            let q = if case % 3 == 0 { [[start[0], q[0][1]], q[1], [q[2][0], q[1][1]], q[3], q[4]] } else { q };
++            let w: Vec<f64> = (0..6).map(|_| 0.2 + 3.0 * r()).collect();
++            let exact = |t: f64| -> P { match kind {
++                0 => { let (s, o) = ryu_math::sin_cos(from + t * sweep); [c[0] + a[0].abs() * o, c[1] + a[0].abs() * s] }
++                1 => { let (s, o) = ryu_math::sin_cos(from + t * sweep); add(c, add(mul(a, o), mul(b, s))) }
++                _ => { let n = [2, 3, 5][kind - 2]; let ones = [1.0; 6]; let w: &[f64] = if case % 2 == 0 && kind != 3 { &w } else { &ones };
++                    let mut h: Vec<[f64; 3]> = std::iter::once(start).chain(q[..n].iter().copied()).zip(w).map(|(p, w)| [p[0] * w, p[1] * w, *w]).collect();
++                    while h.len() > 1 { h = h.windows(2).map(|x| std::array::from_fn(|k| x[0][k] * (1.0 - t) + x[1][k] * t)).collect(); }
++                    [h[0][0] / h[0][2], h[0][1] / h[0][2]] } } };
++            let segment = match kind {
++                0 => Segment::Arc { centre: c, radius: a[0].abs(), from, sweep },
++                1 => Segment::Ellipse { centre: c, a, b, from, sweep },
++                _ => { let n = [2, 3, 5][kind - 2]; Segment::Bezier { points: q[..n].to_vec(), weights: (case % 2 == 0 && kind != 3).then(|| w[..=n].to_vec()) } } };
++            let path = Path { start: exact(0.0), segments: vec![segment.clone()], closed: false };
++            let [lo, hi] = path.bounds();
++            let (mut l, mut h) = (exact(0.0), exact(0.0));
++            for i in 0..=20000 { let p = exact(f64::from(i) / 20000.0); for k in 0..2 { l[k] = l[k].min(p[k]); h[k] = h[k].max(p[k]); } }
++            // what main's box, the control points', would be: never smaller
++            let (mut ml, mut mh) = (path.start, path.start);
++            for x in path.cubics() { let v: Vec<P> = match x { Piece::Line(p) => vec![p], Piece::Cubic(c) => c.to_vec() }; for p in v { for k in 0..2 { ml[k] = ml[k].min(p[k]); mh[k] = mh[k].max(p[k]); } } }
++            for k in 0..2 {
++                if lo[k] < ml[k] - 1e-9 || hi[k] > mh[k] + 1e-9 { wider += 1; if wider < 4 { println!("WIDER than main {segment:?} {lo:?} {hi:?} {ml:?} {mh:?}"); } }
++                let o = (lo[k] - l[k]).max(h[k] - hi[k]); let e = (l[k] - lo[k]).max(hi[k] - h[k]);
++                if case % 5 != 2 && case % 5 != 4 { worst_out = worst_out.max(o); worst_loose = worst_loose.max(e); }
++                if o > 1e-5 { out += 1; if out < 5 { println!("OUTSIDE by {o:e} case {case} {segment:?}"); } }
++                if e > 1e-5 { loose += 1; if loose < 5 { println!("LOOSE by {e:e} case {case} {segment:?}"); } }
++            }
++        }
++        println!("REVIEW outside {out} worst {worst_out:e}; loose {loose} worst {worst_loose:e}; wider than main {wider}");
++    }
+ }

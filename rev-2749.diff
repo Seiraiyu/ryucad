@@ -1,0 +1,107 @@
+diff --git a/crates/ryucad-app/src/core/model.rs b/crates/ryucad-app/src/core/model.rs
+index 63188cfcc..ce6e75cfb 100644
+--- a/crates/ryucad-app/src/core/model.rs
++++ b/crates/ryucad-app/src/core/model.rs
+@@ -2388,6 +2388,43 @@ impl Model {
+         out
+     }
+ 
++    pub fn bodies_old(&self, refs: &[&str]) -> Vec<(BodyKey, usize)> {
++        let mut named: BTreeMap<&str, HashMap<&str, usize>> = BTreeMap::new();
++        for (i, r) in refs.iter().enumerate() {
++            if let Some((asm, path)) = r.split_once('/') {
++                named.entry(asm).or_default().insert(path, i);
++            }
++        }
++        let mut out = Vec::new();
++        for (asm, paths) in named {
++            let Some(p) = self.parts.get(asm).filter(|p| p.assembly) else {
++                continue;
++            };
++            let few: Vec<&str> = match paths.len() {
++                usize::MAX => paths.keys().copied().collect(),
++                _ => Vec::new(),
++            };
++            for s in &p.solids {
++                if !few.is_empty() && !few.iter().any(|path| s.id.starts_with(path)) {
++                    continue;
++                }
++                let Some((o, _)) = p.split_key(&s.id) else {
++                    continue;
++                };
++                // The occurrence itself, and everything it is under.
++                let last = (o.path.match_indices('/').map(|(i, _)| i))
++                    .chain([o.path.len()])
++                    .filter_map(|end| paths.get(&o.path[..end]))
++                    .max();
++                if let Some(i) = last {
++                    out.push(((asm.to_owned(), s.id.clone()), *i));
++                }
++            }
++        }
++        out
++    }
++
++
+     /// The solid a feature shows in: its own, or the first the model
+     /// shows of those it acts on.
+     pub fn solid_of(&self, key: &BodyKey) -> Option<BodyKey> {
+@@ -2401,6 +2438,58 @@ impl Model {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn review_probe49() {
++        let mut st = 12345u64;
++        let mut r = move |n: usize| {
++            st = st.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
++            (st >> 33) as usize % n
++        };
++        let (mut asked, mut some, mut sizes) = (0u64, 0u64, [0u64; 14]);
++        for _ in 0..4000 {
++            let names = ["m1", "m10", "m", "b", "b:1", "row:1", "row:10", "x", "é", "m1:2"];
++            let mut paths: BTreeSet<String> = BTreeSet::new();
++            for _ in 0..1 + r(14) {
++                let d = 1 + r(4);
++                paths.insert((0..d).map(|_| names[r(names.len())]).collect::<Vec<_>>().join("/"));
++            }
++            let paths: Vec<String> = paths.into_iter().collect();
++            let mut m = Model::default();
++            for asm in ["top", "to", "part"] {
++                let occ: Vec<_> = paths.iter().map(|p| {
++                    let solids: Vec<_> = (0..1 + r(3)).map(|_| {
++                        let d = 1 + r(3);
++                        json!({"solid": (0..d).map(|_| names[r(names.len())]).collect::<Vec<_>>().join("/"), "hash": "h"})
++                    }).collect();
++                    json!({"path": p, "part": "bolt", "solids": solids,
++                        "pose": {"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}})
++                }).collect();
++                let kind = if asm == "part" { "part" } else { "assembly" };
++                m.apply_part(&json!({"part": asm, "revision": "r", "kind": kind, "features": [], "occurrences": occ}));
++            }
++            for _ in 0..20 {
++                let refs: Vec<String> = (0..r(14)).map(|_| {
++                    let asm = ["top", "top", "top", "to", "part", "gone"][r(6)];
++                    match r(8) {
++                        0 => asm.to_owned(),
++                        1 => format!("{asm}/"),
++                        2 => format!("{asm}/{}", names[r(names.len())]),
++                        3 => { let p = &paths[r(paths.len())]; let k = p.char_indices().nth(r(p.chars().count())).unwrap().0; format!("{asm}/{}", &p[..k]) }
++                        4 => format!("{asm}/{}/{}", paths[r(paths.len())], names[r(names.len())]),
++                        _ => format!("{asm}/{}", paths[r(paths.len())]),
++                    }
++                }).collect();
++                let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
++                let (a, b) = (m.bodies_among(&refs), m.bodies_old(&refs));
++                assert_eq!(a, b, "{refs:?}");
++                asked += 1;
++                some += u64::from(!a.is_empty());
++                sizes[refs.iter().filter(|x| x.starts_with("top/")).count()] += 1;
++            }
++        }
++        println!("asked {asked} some {some} references into one assembly {sizes:?}");
++    }
++
+     /// #2428: many references at once cover what each covers alone, the
+     /// last one winning.
+     #[test]

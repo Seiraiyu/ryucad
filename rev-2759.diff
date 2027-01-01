@@ -1,0 +1,66 @@
+diff --git a/crates/ryueda/src/board/shapes.rs b/crates/ryueda/src/board/shapes.rs
+index eaf5f97c5..b888fc2cd 100644
+--- a/crates/ryueda/src/board/shapes.rs
++++ b/crates/ryueda/src/board/shapes.rs
+@@ -5079,6 +5079,61 @@ pub(crate) mod tests {
+         assert_eq!(drawn("top", r#","mirrored":false"#).1, top);
+     }
+ 
++    /// Scratch: review probe. The T's ink lies above its centre in the
++    /// text's frame, so its boxed middle says which way is up.
++    #[test]
++    fn rev_upright() {
++        struct Lcg(u64);
++        impl Lcg {
++            fn new(s: u64) -> Lcg { Lcg(s) }
++            fn next_u64(&mut self) -> u64 { self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15); let mut z = self.0; z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); z ^ (z >> 31) }
++            fn next_f64(&mut self, lo: f64, hi: f64) -> f64 { lo + (hi - lo) * (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64 }
++        }
++        let up = |s: &ryu_board::shape::Shape| {
++            // The bar of the T (its longest... whichever part is widest) against all.
++            let mut pts = Vec::new();
++            for p in &s.parts {
++                if let Some(b) = (ryu_board::shape::Shape { parts: vec![p.clone()], approximate: None, missing: vec![], skipped: false }).bounds() {
++                    pts.push([(b.min.x + b.max.x) as f64 / 2.0, (b.min.y + b.max.y) as f64 / 2.0]);
++                }
++            }
++            pts
++        };
++        let mut g = Lcg::new(2759);
++        let mut n = [0usize; 4];
++        for k in 0..40_000u32 {
++            let layer = ["fab.top", "fab.bottom", "drawings", "comments", "eco.1", "user.3", "silk.top", "silk.bottom", "copper.top", "mask.top"][(k % 10) as usize];
++            let read = k % 10 < 6;
++            let ang = |g: &mut Lcg| if g.next_u64() % 2 == 0 { (g.next_u64() % 16) as i64 * 45_000 - 360_000 } else { g.next_f64(-720_000.0, 720_000.0) as i64 };
++            let (own, part) = (ang(&mut g), ang(&mut g));
++            let (bottom, mirrored) = (g.next_u64() % 2 == 0, g.next_u64() % 2 == 0);
++            let place = Place { at: Point::new(5_000_000, -3_000_000), rot: Mdeg::new(part), mirror: bottom, scale: None };
++            // A dot over a dot: up is from the lower to the upper line.
++            let of = |turn: i64| text::centred("I\n.", [700_000, 200_000], turn, [1_000_000, 1_000_000], 150_000, mirrored).unwrap().placed(&place, Polarity::Positive);
++            let drawn = of(drawn_turn(layer, own, mirrored, &place));
++            let plain = of(own);
++            let half = of(own + 180_000);
++            if !read { assert_eq!(drawn, plain, "{layer}"); n[0] += 1; continue; }
++            assert!(drawn == plain || drawn == half);
++            let v = |s: &ryu_board::shape::Shape| { let p = up(s); (p[0][0] - p[p.len() - 1][0], p[0][1] - p[p.len() - 1][1]) };
++            let (x, y) = v(&drawn);
++            if y.abs() > 50.0 { assert!(y > 0.0, "{layer} own {own} part {part} bottom {bottom} mirrored {mirrored}: {x} {y}"); n[1] += 1; }
++            else {
++                // Vertical: up is to the left as read from its own side.
++                let seen = bottom != mirrored;
++                assert!(if seen { x > 0.0 } else { x < 0.0 }, "{layer} own {own} part {part} bottom {bottom} mirrored {mirrored}: {x}"); n[2] += 1;
++            }
++            // The board's own drawing of the same.
++            let mut gr = |r: i64| crate::footprint::Graphic { shape: crate::footprint::Shape::Text { text: "I\n.".into(), at: [0, 0], rotation_mdeg: r, size_nm: [1_000_000; 2], thickness_nm: 150_000, hidden: false, mirrored: Some(mirrored), justify: [None, Some(crate::footprint::Justify::Left), Some(crate::footprint::Justify::Right)][(g.next_u64() % 3) as usize] }, layer: layer.into() };
++            if let Some((s, _)) = super::super::drawing::shape(&gr(own)) {
++                let (x, y) = v(&s);
++                let _ = x;
++                if y.abs() > 700_000.0 { assert!(y > 0.0, "board {layer} {own} {mirrored}: {x} {y}"); n[3] += 1; }
++            }
++        }
++        println!("REV same {} upright {} vertical {} board {}", n[0], n[1], n[2], n[3]);
++    }
++
+     /// #2415: a part's text on its fab layer reads the same with the part
+     /// turned over, on either side; its designator on silk turns with it.
+     #[test]

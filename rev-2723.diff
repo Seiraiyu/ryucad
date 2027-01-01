@@ -1,0 +1,37 @@
+diff --git a/crates/ryukei/tests/review_2723.rs b/crates/ryukei/tests/review_2723.rs
+index 35f333fa4..b1319280c 100644
+--- a/crates/ryukei/tests/review_2723.rs
++++ b/crates/ryukei/tests/review_2723.rs
+@@ -17,15 +17,15 @@ fn survey() {
+     let next = std::sync::atomic::AtomicU64::new(0);
+     std::thread::scope(|sc| { for _ in 0..4 { sc.spawn(|| loop {
+         let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+-        if i >= n { break }
++        if i >= n { break } if let Ok(l) = std::env::var("ONLY") { if !l.split(',').any(|x| x == (shard * 1_000_000 + i).to_string()) { continue } }
+         let seed = shard * 1_000_000 + i;
+         let mut g = Lcg::new((0x2723 + seed).wrapping_mul(0x9E3779B97F4A7C15));
+         let mut f = |lo: f64, hi: f64| lo + (hi - lo) * g.next_f64(0., 1.);
+         let (r, h) = (f(0.004, 0.04), f(0.005, 0.08));
+         let kind = (f(0., 0.999) * 3.) as u32;
+         let tr = r * f(0.05, 1.2);
+-        let miss = match (f(0., 0.999) * 6.) as u32 {
+-            0 => 0., 1 | 2 => f(-1.2e-8, 1.2e-8), 3 => f(-1e-6, 1e-6), 4 => f(-1e-3, 1e-3), _ => f(-1., 1.) * r };
++        let miss = if std::env::var_os("FOCUS").is_some() { f(-1.1e-8, 1.1e-8) } else { match (f(0., 0.999) * 6.) as u32 {
++            0 => 0., 1 | 2 => f(-1.2e-8, 1.2e-8), 3 => f(-1e-6, 1e-6), 4 => f(-1e-3, 1e-3), _ => f(-1., 1.) * r } };
+         // direction out of the tip to the tool's surface
+         let (a, e, w) = (f(-3.14, 3.14), f(-1.57, 1.57), f(-3.14, 3.14));
+         let sc = ryukei::math::sin_cos;
+@@ -53,9 +53,11 @@ fn survey() {
+             let q = 1.2 * (h - z).max(0.02 * h) * r / h;
+             Point3::new(f(-q, q), f(-q, q), z) }).collect();
+         let swap = f(0., 1.) < 0.3;
++        if std::env::var_os("ONLY").is_some() { println!("PARAM {seed} kind{kind} swap{swap} r {r:?} h {h:?} tr {tr:?} miss {miss:?} o {o:?} axis {axis:?} out {out:?} slope {slope:?}") }
+         for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+-            let res = if swap { boolean(OpKey(9), op, &tool, &[Tool { key: ToolKey(1), body: &cone, place: inv }]) }
+-                else { boolean(OpKey(9), op, &cone, &[Tool { key: ToolKey(1), body: &tool, place }]) };
++            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if swap { boolean(OpKey(9), op, &tool, &[Tool { key: ToolKey(1), body: &cone, place: inv }]) }
++                else { boolean(OpKey(9), op, &cone, &[Tool { key: ToolKey(1), body: &tool, place }]) } }));
++            let Ok(res) = res else { println!("CASE {seed} {op:?} kind{kind} swap{swap} miss {miss:.3e} | PANIC"); continue };
+             let said = match res {
+                 Err(e) => format!("ERR {}", format!("{e:?}").chars().take(70).collect::<String>()),
+                 Ok((b, _)) => {

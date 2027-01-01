@@ -1,0 +1,34 @@
+diff --git a/crates/ryukei/src/sheet_metal/form/tests.rs b/crates/ryukei/src/sheet_metal/form/tests.rs
+index b3b4d62f1..c63f0117f 100644
+--- a/crates/ryukei/src/sheet_metal/form/tests.rs
++++ b/crates/ryukei/src/sheet_metal/form/tests.rs
+@@ -1755,16 +1755,16 @@ fn zz_review_over_is_after() {
+         let lead = radius + 2.0 * T;
+         let plate = crate::primitive::block(OpKey(1), 0.12, 0.08, T, &Rigid::IDENTITY).unwrap().0;
+         let lift = if up { height } else { -height };
+-        let count = 1 + (f(0., 2.999) as usize);
++        let count = 1 + (f(0., 1.5) as usize);
+         let (mut flat_tools, mut up_tools, mut clear, mut what) = (vec![], vec![], f64::INFINITY, String::new());
+         for k in 0..count {
+-            let kind = (f(0., 6.999)) as u32;
++            let kind = [0u32, 1, 2, 3, 6][f(0., 4.999) as usize];
+             let (hx, hy) = (f(0.0005, 0.004), f(0.0005, 0.004));
+-            let edgy = f(0., 1.) < 0.35;
++            let edgy = k == 0;
+             let (mut cx, mut cy) = (f(x0 + lead + hx, x1 - lead - hx), f(y0 + lead + hy, y1 - lead - hy));
+             if edgy {
+                 // against the plate's edge, by a hair or by a lot
+-                let d = [0., 1e-9, -1e-9, 2e-8, -2e-8, 1e-6, -1e-6, 1e-4, -1e-4, -3e-3, -8e-3][(f(0., 10.999)) as usize];
++                let d = [0., 1e-9, -1e-9, 2e-8, -2e-8, 1e-6, -1e-6, 1e-4, -1e-4, 1e-7, -1e-7][(f(0., 10.999)) as usize];
+                 if f(0., 1.) < 0.5 { cx = x1 - lead - hx - d } else { cy = y1 - lead - hy - d }
+             }
+             if open && kind == 5 { cy = 0.0 }
+@@ -1829,7 +1829,7 @@ fn zz_review_over_is_after() {
+                     let p = Point3::new(f(x0 - 0.008, x1 + 0.008), f((y0 - 0.008).max(-0.001), y1 + 0.008), f(-height - T, height + 2. * T));
+                     use crate::intersect::{Inclusion, point_in_body};
+                     if let (Ok(p1), Ok(p2)) = (point_in_body(&b, p), point_in_body(&a, p))
+-                        && p1 != p2 && p1 != Inclusion::On && p2 != Inclusion::On { bad.push(format!("point {p:?} {p1:?} {p2:?}")); break }
++                        && matches!((p1, p2), (Inclusion::Inside, Inclusion::Outside) | (Inclusion::Outside, Inclusion::Inside)) { bad.push(format!("point {p:?} {p1:?} {p2:?}")); break }
+                 }
+                 let fa = vec![super::form_renamed(&super::forms_made(&plain.0, &plain.1, [&spec])[0], &j2)];
+                 let flat = |b: &Body, m: &[Form]| -> Result<Vec<f64>, String> {
