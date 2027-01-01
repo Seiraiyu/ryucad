@@ -512,7 +512,7 @@ impl<'a> RouteWorld<'a> {
         let rules = &self.check.rules;
         let mine = self.name(net);
         let hole = |k: HoleKind| {
-            let of = |what| self.hole_rule(net, what, k, key, layer);
+            let of = |what| self.hole_rule(net, what, k, Some(key), layer);
             let (t, v) = (of(QKind::Track), of(QKind::Via));
             // The one that gave `value`, a track's where both did.
             if t.value == value || v.value != value {
@@ -552,7 +552,7 @@ impl<'a> RouteWorld<'a> {
         net: u32,
         what: crate::query::Kind,
         kind: super::preset::HoleKind,
-        key: &RouteKey,
+        key: Option<&RouteKey>,
         layer: usize,
     ) -> super::rules::Resolved {
         let rules = &self.check.rules;
@@ -564,7 +564,7 @@ impl<'a> RouteWorld<'a> {
         me.kind = Some(what);
         me.layer = (self.check.conn.built.layer_name(layer)).strip_prefix("copper.");
         let mut of = vec![me];
-        if let RouteKey::Copper(k) = key {
+        if let Some(RouteKey::Copper(k)) = key {
             of.push(crate::board::drc::subject_of(
                 &self.check.conn,
                 rules,
@@ -793,7 +793,7 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         let rules = &self.check.rules;
         let mine = self.name(net);
         let hole = |k: HoleKind| {
-            let of = |p| (self.hole_rule(net, query_kind(p), k, &other.key, layer)).value;
+            let of = |p| (self.hole_rule(net, query_kind(p), k, Some(&other.key), layer)).value;
             of(Placing::Track).max(of(Placing::NEW_VIA))
         };
         match self.kind_of(&other.key) {
@@ -839,7 +839,7 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
             _ => None,
         };
         if let Some(h) = hole {
-            return (self.hole_rule(net, query_kind(placing), h, &other.key, layer)).value;
+            return (self.hole_rule(net, query_kind(placing), h, Some(&other.key), layer)).value;
         }
         if self.kind_of(&other.key) != Kind::Copper {
             return self.need(net, other, layer);
@@ -857,8 +857,26 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         // The via's drill to this copper, as DRC judges it, seen from the
         // via's own copper (#2676). To DRC a drill is a hole, not a via.
         let hole = crate::query::Kind::Hole;
-        let drill = self.hole_rule(net, hole, HoleKind::Via, &other.key, layer);
+        let drill = self.hole_rule(net, hole, HoleKind::Via, Some(&other.key), layer);
         copper.max(drill.value - ring)
+    }
+
+    /// A hole by the route's own net's rule alone: the hole's may be wider,
+    /// and a path found by this is held to it all the same.
+    fn lesser(&self, net: u32, placing: Placing, other: &Item<RouteKey>, layer: usize) -> Nm {
+        use super::preset::HoleKind;
+        let kind = match self.kind_of(&other.key) {
+            Kind::ViaHole => HoleKind::Via,
+            Kind::PadHole => HoleKind::Pth,
+            Kind::Npth => HoleKind::Npth,
+            _ => return self.need_placing(net, placing, other, layer),
+        };
+        let what = query_kind(placing);
+        (self.hole_rule(net, what, kind, None, layer)).value
+    }
+
+    fn has_lesser(&self) -> bool {
+        self.check.rules.has_hole_rules()
     }
 
     fn via_floor(&self, net: u32, other: &Item<RouteKey>, layer: usize) -> Option<Nm> {

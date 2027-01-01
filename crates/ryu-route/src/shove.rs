@@ -342,6 +342,20 @@ fn with_chain<K>(r: Refusal<K>, chain: Vec<K>) -> Refusal<K> {
     }
 }
 
+/// Whether a via track `m` ends on is queued to be pushed.
+fn end_waits<K: Clone + Ord, O: Obstacles<K>>(
+    m: &Movable<K>,
+    trial: &Trial<'_, K, O>,
+    queue: &BTreeSet<Job<K>>,
+) -> bool {
+    let ends = m.ends();
+    queue.iter().any(|(_, k, _, _, disc)| {
+        *disc > 0
+            && (trial.movable(k))
+                .is_some_and(|v| v.net() == m.net() && v.ends().iter().any(|e| ends.contains(e)))
+    })
+}
+
 /// Queues every movable item pusher `i` comes too near; a fixed one
 /// refuses.
 fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
@@ -426,8 +440,16 @@ pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
                 if *layer != p.layer {
                     continue;
                 }
-                let moved =
-                    track(&key, pts, *width, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
+                let moved = match track(&key, pts, *width, &p, need) {
+                    Ok(moved) => moved,
+                    // An end of it is on a via still to be pushed: that one
+                    // first, and the track follows it (ryueda 29).
+                    Err(_) if end_waits(&m, trial, &queue) => {
+                        queue.insert((step + 1, key, i, need, disc));
+                        continue;
+                    }
+                    Err(e) => return Err(with_chain(e, chain(&key))),
+                };
                 if moved == *pts {
                     continue;
                 }
@@ -657,6 +679,45 @@ mod tests {
             via(&3u32, P::new(5_000_000, 0), 600_000, &p, 150_000),
             Err(Refusal::Crosses { by: 3 })
         );
+    }
+
+    /// A track whose end is too near, on a via that is too near as well:
+    /// the via is pushed and the track follows, whichever key comes first.
+    #[test]
+    fn a_track_held_by_a_via_to_be_pushed_follows_it() {
+        for (track, held_by) in [(2, 3), (3, 2)] {
+            let end = P::new(0, 500_000);
+            let w = crate::testing::Joined(vec![
+                Movable::Track {
+                    key: track,
+                    net: 2,
+                    layer: 0,
+                    pts: vec![end, P::new(5_000_000, 500_000)],
+                    width: 200_000,
+                    radius: 0,
+                },
+                Movable::Via {
+                    key: held_by,
+                    net: 2,
+                    at: end,
+                    diameter: 600_000,
+                    drill: 300_000,
+                    span: (0, 1),
+                    diameters: vec![],
+                },
+            ]);
+            let new = pusher(P::new(0, 0), P::new(0, 0), 600_000);
+            let mut t = Trial::new(&w);
+            shove(vec![new.clone()], &mut t, &Flat(150_000), Caps::DEFAULT).unwrap();
+            assert_eq!(t.moved_count(), 2, "track {track}");
+            let via = t.movable(&held_by).unwrap().ends()[0];
+            assert!((750_000..=750_004).contains(&via.y), "{via:?}");
+            assert!(t.movable(&track).unwrap().ends().contains(&via));
+            let (probe, need) = (Body::stroke(P::new(0, 0), P::new(0, 0), 600_000), 150_000);
+            for it in t.near(0, &probe, need) {
+                assert_eq!(measure::closer(&new.body, &it.body, need), Verdict::No);
+            }
+        }
     }
 
     #[test]

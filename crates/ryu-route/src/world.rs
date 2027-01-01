@@ -182,6 +182,17 @@ pub trait Clearances<K> {
         let _ = placing;
         self.need(net, other, layer)
     }
+    /// A need no larger than [`Clearances::need_placing`]'s, to look for a
+    /// path by where none was found by that: what is found must keep the
+    /// full need all the same. By default the same, so nothing is looked
+    /// for again.
+    fn lesser(&self, net: u32, placing: Placing, other: &Item<K>, layer: usize) -> Nm {
+        self.need_placing(net, placing, other, layer)
+    }
+    /// Whether any [`Clearances::lesser`] is less.
+    fn has_lesser(&self) -> bool {
+        false
+    }
     /// The largest `need` any item can ask: how far a query must reach.
     fn reach(&self) -> Nm;
 

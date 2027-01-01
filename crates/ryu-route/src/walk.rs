@@ -536,6 +536,67 @@ pub fn walk<K: Clone + Ord>(
     sides: &mut dyn Iterator<Item = bool>,
     turns: Turns,
 ) -> Result<Vec<Point>, Refusal<K>> {
+    let mut taken = Vec::new();
+    let mut asked = std::iter::from_fn(|| {
+        let side = sides.next()?;
+        taken.push(side);
+        Some(side)
+    });
+    let full = walk_by(
+        pts, layer, net, w, obstacles, clearances, detour_max, &mut asked, turns,
+    );
+    if !clearances.has_lesser() || !matches!(full, Err(Refusal::Blocked { .. })) {
+        return full;
+    }
+    // Rings by the least needs are the narrowest, and a path round them may
+    // still keep every need in full (ryueda 29): asked of each segment.
+    let mut asked = taken.into_iter().chain(sides);
+    let lesser = Lesser(clearances);
+    match walk_by(
+        pts, layer, net, w, obstacles, &lesser, detour_max, &mut asked, turns,
+    ) {
+        Ok(path)
+            if (path.windows(2)).all(|s| {
+                collisions(s[0], s[1], layer, net, w, obstacles, clearances).is_empty()
+            }) =>
+        {
+            Ok(path)
+        }
+        _ => full,
+    }
+}
+
+/// A caller's clearances at the least it would try a path by.
+struct Lesser<'a, C>(&'a C);
+
+impl<K, C: Clearances<K>> Clearances<K> for Lesser<'_, C> {
+    fn need(&self, net: u32, other: &Item<K>, layer: usize) -> Nm {
+        self.0.need(net, other, layer)
+    }
+    fn need_placing(&self, net: u32, placing: Placing, other: &Item<K>, layer: usize) -> Nm {
+        self.0.lesser(net, placing, other, layer)
+    }
+    fn reach(&self) -> Nm {
+        self.0.reach()
+    }
+    fn soft(&self, other: &Item<K>) -> bool {
+        self.0.soft(other)
+    }
+}
+
+/// [`walk`] by one set of needs.
+#[allow(clippy::too_many_arguments)]
+fn walk_by<K: Clone + Ord>(
+    pts: &[Point],
+    layer: usize,
+    net: u32,
+    w: Nm,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+    detour_max: Nm,
+    sides: &mut dyn Iterator<Item = bool>,
+    turns: Turns,
+) -> Result<Vec<Point>, Refusal<K>> {
     let mut out = vec![pts[0]];
     let mut todo: Vec<Point> = pts[1..].iter().rev().copied().collect();
     let mut splices = 0;
@@ -675,6 +736,56 @@ mod tests {
 
     /// Review of 8.A: a hull meeting the first's box near a corner off its
     /// diagonal is gathered too (the probe is the whole box).
+    /// A pad of key 2 asks 1 mm, and 0.1 mm where a path is looked for
+    /// again; any other 0.1 mm.
+    struct Wide {
+        again: bool,
+    }
+
+    impl Clearances<u32> for Wide {
+        fn need(&self, _: u32, it: &Item<u32>, _: usize) -> i64 {
+            if it.key == 2 { 1_000_000 } else { 100_000 }
+        }
+        fn lesser(&self, _: u32, _: Placing, _: &Item<u32>, _: usize) -> i64 {
+            100_000
+        }
+        fn has_lesser(&self) -> bool {
+            self.again
+        }
+        fn reach(&self) -> i64 {
+            1_000_000
+        }
+    }
+
+    /// ryueda 29: a pad with a wide need beside the one in the way makes
+    /// one wide ring of both, too long a way round. The path round the one
+    /// alone is taken where it keeps the other's need in full, and only
+    /// there.
+    #[test]
+    fn a_blocked_walk_is_looked_for_again_and_held_to_the_full_need() {
+        let go = |y: i64, again: bool| {
+            let w = Pads(vec![pad(1, 5_000_000, 50_000), pad(2, 5_000_000, y)]);
+            walk(
+                &[Point::new(0, 0), Point::new(10_000_000, 0)],
+                0,
+                1,
+                150_000,
+                &w,
+                &Wide { again },
+                11_200_000,
+                &mut std::iter::empty(),
+                Turns::Eighths,
+            )
+        };
+        // Round the first pad below, 1.75 mm from the second.
+        assert!(go(1_700_000, false).is_err());
+        let path = go(1_700_000, true).unwrap();
+        assert!(path.len() > 2 && path.iter().all(|p| p.y <= 0), "{path:?}");
+        // The same path, 0.98 mm from the second.
+        assert!(go(925_000, false).is_err());
+        assert!(go(925_000, true).is_err());
+    }
+
     #[test]
     fn hulls_meeting_off_the_diagonal_are_gathered() {
         let w = Pads(vec![
