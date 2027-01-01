@@ -172,7 +172,7 @@ fn drc_counts(dir: &Path, board: &str) -> (i64, i64) {
         }
     }
     walk(&v, &mut by, &mut of);
-    let of_import: Vec<_> = (fs::read_dir(dir.join("imports")).into_iter().flatten())
+    let of_import: Vec<_> = (std::fs::read_dir(dir.join("imports")).into_iter().flatten())
         .filter_map(|e| Some(e.ok()?.file_name()))
         .collect();
     println!("FAULTSCAN {of_import:?} {board} codes {by:?}");
