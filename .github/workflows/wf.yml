@@ -1,0 +1,29 @@
+name: scratch-wf-cut-list
+on:
+  push:
+    branches: [scratch-wf-cut-list]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix: {side: [old, new]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - if: matrix.side == 'old'
+        run: git checkout 892329604 -- crates/ryueda/src
+      - run: |
+          cargo test -p ryueda --test cli --no-fail-fast -- past_the_cap waive describe && a=0 || a=1
+          cargo test -p ryueda --test merge --no-fail-fast -- past_drcs_cap && b=0 || b=1
+          exit $((a+b))
+      - if: always() && matrix.side == 'new'
+        run: cargo test -p ryueda --lib --test merge --no-fail-fast
+      - if: always() && matrix.side == 'new'
+        run: cargo clippy -p ryueda --all-targets -- -D warnings
