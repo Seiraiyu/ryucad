@@ -183,10 +183,9 @@ fn alt_left_in_a_field_moves_the_caret() {
         .ws
         .open_part(Some("head".into()), None);
     is_open(&mut h, "head");
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .next()
-        .expect("a field")
-        .focus();
+    // The tree's search box.
+    let ctx = h.ctx.clone();
+    ryucad_app::ui::commands::run(h.state_mut().opened_mut(), &ctx, "tree.find", None);
     h.run_steps(3);
     assert!(h.ctx.text_edit_focused());
     alt_left(&mut h);

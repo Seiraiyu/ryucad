@@ -81,9 +81,13 @@ pub fn show(
     match id {
         "viewport" => {
             // What is open, and the way back (#2403).
+            // Nothing between it and what is under it; that keeps its own
+            // spacing.
+            let spacing = ui.spacing().item_spacing;
             ryu_app::panel::stack(ui, |ui| {
                 crate::ui::path::strip(ui, &mut o.ws, &o.view.commands, &mut o.kept.path);
             });
+            ui.spacing_mut().item_spacing = spacing;
             // The compare bar stays above the viewport, inside its tile.
             // Not over a draft: the mode bar says what is drawn.
             if o.compare_with.is_some()

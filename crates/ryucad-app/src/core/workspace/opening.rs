@@ -72,7 +72,7 @@ pub struct Strip {
 
 /// What nothing in the strip but its words is worked out again for while
 /// it stays the same.
-pub type StripKey = (u64, u64, Option<String>, bool);
+pub type StripKey = (u64, u64, [Option<String>; 2], bool);
 
 fn named(part: Option<&str>) -> String {
     part.unwrap_or(crate::core::model::WHOLE_PROJECT).to_owned()
@@ -252,7 +252,7 @@ impl Workspace {
         (
             m.generation,
             self.opening.generation,
-            m.opening.clone(),
+            [m.focus.clone(), m.opening.clone()],
             self.lost,
         )
     }
