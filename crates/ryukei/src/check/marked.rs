@@ -33,6 +33,13 @@ use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::Meter;
 use std::collections::BTreeSet;
 
+/// The operands' faces an edge bounded with the curve, ends and tolerances
+/// it has now, each by its operand's index: none for an edge the boolean
+/// made or changed in any way. Two edges with such a face in common met
+/// each other before the boolean as they do after it, so how they meet is
+/// none of its making (#2803).
+pub(crate) type Had<'a> = dyn Fn(EdgeId) -> Vec<(usize, FaceId)> + Sync + 'a;
+
 /// The first two faces found at fault beside `edges` (see the module), or
 /// that can't be checked. For a body that passes
 /// [`super::check_topology`]. A halted meter answers a fault: its caller
@@ -40,6 +47,7 @@ use std::collections::BTreeSet;
 pub(crate) fn first_fault_beside(
     body: &Body,
     edges: &[EdgeId],
+    had: &Had,
     m: &Meter,
 ) -> Option<(FaceId, FaceId)> {
     let beside: Vec<(EdgeId, Vec<FaceId>)> =
@@ -60,7 +68,7 @@ pub(crate) fn first_fault_beside(
         .map(|&(_, j)| faces[j])
         .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
         .collect();
-    if let Some(at) = first_crossed(body, &flat, true, m) {
+    if let Some(at) = first_crossed(body, &flat, true, had, m) {
         return Some(at);
     }
     let index = |f: FaceId| faces.binary_search(&f).ok();
@@ -105,6 +113,7 @@ pub(crate) fn first_fault_beside(
 pub(crate) fn first_outline_fault(
     body: &Body,
     edges: &[EdgeId],
+    had: &Had,
     m: &Meter,
 ) -> Option<(FaceId, FaceId)> {
     let flat = edges
@@ -112,7 +121,7 @@ pub(crate) fn first_outline_fault(
         .flat_map(|&e| faces_of(body, e))
         .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
         .collect();
-    first_crossed(body, &flat, false, m)
+    first_crossed(body, &flat, false, had, m)
 }
 
 /// The first of the flat faces `flat` whose outline crosses itself.
@@ -120,12 +129,13 @@ fn first_crossed(
     body: &Body,
     flat: &BTreeSet<FaceId>,
     pinches: bool,
+    had: &Had,
     m: &Meter,
 ) -> Option<(FaceId, FaceId)> {
     let flat: Vec<FaceId> = flat.iter().copied().collect();
     let (f, e) = m
         .par_map(&flat, |m, &f| {
-            outline_crosses(body, f, pinches, m).map(|e| (f, e))
+            outline_crosses(body, f, pinches, had, m).map(|e| (f, e))
         })
         .into_iter()
         .flatten()
@@ -206,13 +216,31 @@ impl Side {
 /// is pinched off, and no mesh finer or coarser than it can be sure of it.
 /// `pinches` asks for that too: without it, edges within their tolerances
 /// of each other all the way from the vertex are sound however they turn.
-pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) -> Option<EdgeId> {
+///
+/// Two edges an operand's face had as they are ([`Had`]) are held only to
+/// passing through each other ([`outline_passes_through`]): a cut made
+/// elsewhere in a large face isn't refused for a pair of its edges that
+/// can't be told, or that only come within tolerance of each other (#2803).
+pub(crate) fn outline_crosses(
+    body: &Body,
+    f: FaceId,
+    pinches: bool,
+    had: &Had,
+    m: &Meter,
+) -> Option<EdgeId> {
     let sides = match sides(body, f) {
         Ok(sides) => sides,
         Err(e) => return Some(e),
     };
     near(&sides)
-        .find(|&pair| sides_meet(body, f, pair, pinches, m).is_some())
+        .find(|&(a, b)| {
+            let was = had(a.edge);
+            if had(b.edge).iter().any(|f| was.contains(f)) {
+                pass_through(body, f, (a, b), m)
+            } else {
+                sides_meet(body, f, (a, b), pinches, m).is_some()
+            }
+        })
         .map(|(_, b)| b.edge)
 }
 
@@ -618,8 +646,9 @@ const FIRST_STEP: f64 = 1e-9;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::{Ellipse2, Frame2, KnotVector, Line2, NurbsCurve2};
+    use crate::geom::{Ellipse2, Frame2, KnotVector, Line2, NurbsCurve2, Point3};
     use crate::math;
+    use crate::topo::Id;
     use ryukei_testkit::Lcg;
 
     /// An arc taken to leave a line for good meets it nowhere else by the
@@ -736,5 +765,88 @@ mod tests {
             found > 60 && told > 60,
             "{found} taken, {told} by the search"
         );
+    }
+
+    /// A post on a polygon, its corners in turn, and its floor's edges, the
+    /// one from corner `i` at `i`.
+    fn post_on(q: &[[f64; 2]]) -> (Body, FaceId, Vec<EdgeId>) {
+        let n = q.len();
+        let at = |z: f64| q.iter().map(move |&[x, y]| Point3::new(x, y, z));
+        let pts: Vec<Point3> = at(0.0).chain(at(1.0)).collect();
+        let mut faces = vec![(0..n).rev().collect::<Vec<_>>(), (n..2 * n).collect()];
+        faces.extend((0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]));
+        let faces: Vec<&[usize]> = faces.iter().map(Vec::as_slice).collect();
+        let body = crate::topo::fixture::polyhedron(&pts, &faces);
+        let on = |e: &EdgeId, i: usize| {
+            let e = &body.edges[*e];
+            let ends = [e.start, e.end].map(|v| body.vertices[v].point);
+            let (p, q) = (pts[i], pts[(i + 1) % n]);
+            ends == [p, q] || ends == [q, p]
+        };
+        let edges = (0..n)
+            .map(|i| body.edges().find(|e| on(e, i)).unwrap())
+            .collect();
+        let floor = body
+            .faces()
+            .find(|&f| {
+                body.face_loops(f)
+                    .flat_map(|l| body.loop_fins(l))
+                    .all(|fin| body.vertices[body.edges[body.fins[fin].edge].start].point.z == 0.0)
+            })
+            .unwrap();
+        (body, floor, edges)
+    }
+
+    /// #2803: two edges that one operand's face had as they are may come
+    /// within tolerance of each other, but not cross. Everything the cut
+    /// touched is held to more: an edge it changed against the one it came
+    /// near before, and a crossing it made right beside two that are let be.
+    #[test]
+    fn edges_a_face_had_are_held_only_to_crossing() {
+        // Two corners on side 0: of sides 2 and 3, and of sides 4 and 5.
+        let corners = |one: f64, two: f64| {
+            post_on(&[
+                [0.0, 0.0],
+                [4.0, 0.0],
+                [4.0, 2.0],
+                [3.0, -one],
+                [2.0, 1.0],
+                [1.0, -two],
+                [0.0, 2.0],
+            ])
+        };
+        type Made = (Body, FaceId, Vec<EdgeId>);
+        // What `of` says each side had, by its place round the floor.
+        let crosses = |(body, f, e): &Made, of: &(dyn Fn(usize) -> Vec<(usize, FaceId)> + Sync)| {
+            let had = |x: EdgeId| of(e.iter().position(|&y| y == x).unwrap());
+            // unmetered: a test.
+            outline_crosses(body, *f, false, &had, &Meter::free()).is_some()
+        };
+        let (one, other) = (
+            (0, FaceId::from_index(0)),
+            [(1, FaceId::from_index(0)), (0, FaceId::from_index(1))],
+        );
+        let near = corners(5e-9, 5e-9);
+        assert!(crosses(&near, &|_| vec![]), "all new");
+        assert!(!crosses(&near, &|_| vec![one]), "all as they were");
+        for touched in 0..7 {
+            // Sides 1 and 6 come near no side but at their own corners.
+            let held = ![1, 6].contains(&touched);
+            let had = |i| if i == touched { vec![] } else { vec![one] };
+            assert_eq!(crosses(&near, &had), held, "side {touched} changed");
+            // Of another operand, or another face of the same one.
+            for from in other {
+                let had = |i| vec![if i == touched { from } else { one }];
+                assert_eq!(crosses(&near, &had), held, "side {touched} from {from:?}");
+            }
+        }
+        // A corner through the side stays a fault, as they were or not.
+        for crossed in [corners(5e-9, 1e-6), corners(1e-6, 5e-9)] {
+            assert!(crosses(&crossed, &|_| vec![one]), "as they were");
+        }
+        // The cut's own crossing, right beside a pair that is let be.
+        let made = corners(5e-9, 1e-6);
+        let had = |i| if i == 4 || i == 5 { vec![] } else { vec![one] };
+        assert!(crosses(&made, &had), "the cut's own");
     }
 }
