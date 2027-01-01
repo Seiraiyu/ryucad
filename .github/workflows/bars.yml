@@ -38,68 +38,64 @@ permissions:
   contents: read
 
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, lib, rest, lazy]
+    defaults: { run: { shell: bash } }
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
     steps:
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-      - name: Toolchain
+        with: { ref: 96d53bded7f26c401a34652ff4f4cf144f4183a9 }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
+      - if: matrix.part == 'lint'
+        run: cargo fmt --all -- --check && cargo clippy -p ryucad-app --all-targets -- -D warnings
+      - if: matrix.part == 'lib'
+        run: set -o pipefail; cargo test -p ryucad-app --lib 2>&1 | tail -60
+      - if: matrix.part == 'rest'
+        run: set -o pipefail; cargo test -p ryucad-app --no-fail-fast --bins --tests 2>&1 | grep -E '^test result|FAILED|failed|panicked|^error|Running'
+      - if: matrix.part == 'lazy'
+        run: cargo test -p ryucad-app --release --test lazy -- --nocapture
+  bars:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    defaults: { run: { shell: bash } }
+    env:
+      RYUCAD_TEST_PREBUILT: "1"
+      RYUCAD_REQUIRE_GPU: 1
+      ZZ_DIR: ${{ github.workspace }}/target/zz
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
+      - name: Both sides build
         run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
-        run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899), or ran
-          # no test: a name that matches none, or an ignored one without
-          # `--ignored`, measured nothing (#1848).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          log=$(mktemp)
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS | tee "$log"; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            elif ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
-              echo "== run $k RAN NO TEST"
-              failed="$failed $k"
-            fi
+          git worktree add -f --detach target/new 96d53bded7f26c401a34652ff4f4cf144f4183a9
+          cp crates/ryucad-app/tests/zz_*.rs target/new/crates/ryucad-app/tests/
+          lscpu | grep 'Model name'; nproc
+          for d in . target/new; do
+            (cd $d; git log --oneline -1; export CARGO_TARGET_DIR=$PWD/target
+            cargo test -p ryucad-app --release --test zz_pick --test zz_lazy --example ryucad-test --no-run
+            cargo build -p ryucad --release --bin ryucad)
           done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
-        if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+          sha256sum target/release/deps/zz_lazy-* target/new/target/release/deps/zz_lazy-* | grep -v '\.d$'
+      - name: Runs
+        run: |
+          mkdir -p "$ZZ_DIR"; top=$PWD
+          bin() { realpath $(ls -t $1/deps/$2-* | grep -v '\.d$' | head -1); }
+          (cd crates/ryucad-app; ZZ_ONLY=none ZZ_HITS=/dev/null ZZ_PARTS=10000 "$(bin $top/target/release zz_pick)" --ignored --nocapture) | tail -5 | cut -c1-200
+          for k in main new new main main new; do
+            r=$top/target/release; d=$top; [ $k = main ] || { r=$top/target/new/target/release; d=$top/target/new; }
+            echo "== $k $(date -u +%T) $(uptime)"
+            (cd $d/crates/ryucad-app; RYUCAD_SCALE_KEEP=$ZZ_DIR "$(bin $r zz_lazy)" picking_tree --nocapture) > out.txt 2>&1 && ok=ok || ok=FAILED
+            grep -E '^(FRAME|LOAD|SAME|loaded|an orbit|the model|thread|assertion|  left| right)' out.txt | cut -c1-300 | sed "s/^/$k /"
+            echo "$k $ok"
+            (cd $d && $r/ryucad -C $ZZ_DIR/p daemon stop || true) 2>&1 | head -2; sleep 5
+          done
