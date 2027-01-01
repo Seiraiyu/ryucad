@@ -1,0 +1,29 @@
+name: scratch ryumfg 1b final
+on:
+  push:
+    branches: [scratch/ryumfg-1b-final2]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  suites:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - {name: ryucad-release, run: "cargo test -p ryucad --release --no-fail-fast"}
+          - {name: lint, run: "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p ryu-doc && cargo test -p ryu-doc --release"}
+          - {name: ryucad-debug, run: "cargo test -p ryucad --no-fail-fast"}
+          - {name: ryukei-release, run: "cargo test -p ryukei --release --no-fail-fast"}
+          - {name: ryukei-debug, run: "cargo test -p ryukei --no-fail-fast"}
+          - {name: small, run: "cargo test -p ryumfg -p ryucad-doc --no-fail-fast && cargo test --release -p ryumfg -p ryucad-doc --no-fail-fast"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true, shared-key: "ryumfg-final-${{ matrix.name }}"}
+      - run: |
+          (${{ matrix.run }}) 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500
