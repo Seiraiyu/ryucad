@@ -236,6 +236,17 @@ fn ours(root: &Path, repo: &Repo, path: &str) -> Option<String> {
     same.then_some(folder)
 }
 
+/// What a comparison was of.
+#[derive(Clone)]
+struct Of {
+    head: Option<String>,
+    /// The session's files: not kept alive, nor their next write made to
+    /// copy them.
+    files: std::sync::Weak<Files>,
+    /// Each library's folder, as [`ours`] has it.
+    folders: Vec<Option<String>>,
+}
+
 /// A comparison of a session's files with a commit, and what the next one
 /// needn't look at again.
 #[derive(Clone, Default)]
@@ -245,11 +256,9 @@ struct Compared {
     /// Files of libraries the session can't use that were as committed, by
     /// path: their length and time on the disk, and the object.
     disk: BTreeMap<String, (u64, std::time::SystemTime, ryu_git::ObjectId)>,
-    /// What it was of: the commit, the session's files (not kept alive, nor
-    /// their next write made to copy them), and the libraries' folders.
-    /// `None` where it read the disk, which tells nobody when it changes,
-    /// or found more than is worth keeping.
-    of: Option<(Option<String>, std::sync::Weak<Files>, Vec<Option<String>>)>,
+    /// What it was of. `None` where it read the disk, which tells nobody
+    /// when it changes, or found more than is worth keeping.
+    of: Option<Of>,
     changes: Vec<Value>,
 }
 
@@ -282,10 +291,10 @@ fn changes(
     let folders: Vec<Option<String>> = (libraries.iter())
         .map(|p| head.and_then(|_| ours(root, repo, p)))
         .collect();
-    if let Some((h, f, at)) = &last.of
-        && h.as_deref() == head
-        && std::ptr::eq(f.as_ptr(), Arc::as_ptr(files))
-        && *at == folders
+    if let Some(of) = &last.of
+        && of.head.as_deref() == head
+        && std::ptr::eq(of.files.as_ptr(), Arc::as_ptr(files))
+        && of.folders == folders
     {
         return Ok(last);
     }
@@ -338,7 +347,11 @@ fn changes(
     Ok(Compared {
         same,
         disk,
-        of: keep.then(|| (head.map(str::to_owned), Arc::downgrade(files), folders)),
+        of: keep.then(|| Of {
+            head: head.map(str::to_owned),
+            files: Arc::downgrade(files),
+            folders,
+        }),
         changes,
     })
 }
