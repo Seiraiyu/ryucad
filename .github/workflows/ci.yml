@@ -193,8 +193,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash scripts/ci-skip.sh hide
       - name: room on the disk
-        # The build and its archive, side by side.
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+        # The build and its archive, side by side, take about 26 GB. Clearing
+        # takes a minute and a half, so only a small disk is cleared.
+        run: |
+          free=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
+          echo "$free GB free"
+          if [ "$free" -lt 60 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+            df -h /
+          fi
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -246,6 +253,9 @@ jobs:
       - name: a software graphics adapter (lavapipe) for the apps' tests
         run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - uses: actions/download-artifact@v4
+        # It once stood still until the job's limit, 24 minutes. A slow one
+        # has taken 12, and most take 1 to 5.
+        timeout-minutes: 15
         with:
           name: nextest-linux-x64
       # Extracted into this checkout's target/, at the path it was built
@@ -330,6 +340,8 @@ jobs:
       - name: a software graphics adapter (lavapipe) for the apps' tests
         run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - uses: actions/download-artifact@v4
+        # As the slices.
+        timeout-minutes: 15
         with:
           name: nextest-linux-x64
       - run: >-
@@ -425,6 +437,8 @@ jobs:
         with:
           tool: nextest@0.9.154
       - uses: actions/download-artifact@v4
+        # Seconds, and a minute at the slowest.
+        timeout-minutes: 5
         with:
           name: nextest-windows
       - run: >-
@@ -639,7 +653,7 @@ jobs:
     # main's own run is the one that runs every test on what merged, so a
     # red one is said at once: an issue, or a comment on the open one. The
     # fix closes it.
-    name: main is red
+    name: report a red main
     needs: [changes, fmt, clippy, build-linux-x64, test-linux-x64, window-linux-x64, build-windows, test-windows, test, doc, ryupdm-core, ryuplm-core, fuzz-check, python]
     # A job past its time limit counts as cancelled, so that is asked too.
     if: ${{ !cancelled() && github.event_name == 'push' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
