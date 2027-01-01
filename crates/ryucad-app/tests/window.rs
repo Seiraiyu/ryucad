@@ -7184,6 +7184,52 @@ fn a_section_plane_is_dragged_by_its_arrow_and_written_once() {
     }
 }
 
+/// A number typed in Preferences is saved once its field is left, the
+/// dialog closed under it included, and no number on the way to it is.
+#[test]
+fn a_number_typed_in_preferences_is_saved_when_it_is_left() {
+    use egui::accesskit::Role;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let key = "display.mesh_cache_mib";
+    let saved = || p.ok(&["config", "get", key])["value"].clone();
+    let before = saved();
+    let mut h = viewing(&p);
+    frames(&mut h, loaded);
+    for (text, close) in [("777", false), ("888", true)] {
+        let was = saved();
+        h.state_mut().opened_mut().dialogs.preferences = true;
+        frames(&mut h, |a| {
+            a.opened().ws.idle() && !a.opened().ws.session.settings.all.is_empty()
+        });
+        h.run_steps(20);
+        h.get_by_role_and_label(Role::SpinButton, "Mesh cache (MiB)")
+            .click();
+        h.run_steps(3);
+        for c in text.chars() {
+            h.event(egui::Event::Text(c.to_string()));
+            h.run_steps(2);
+            frames(&mut h, |a| a.opened().ws.idle());
+        }
+        assert_eq!(saved(), was, "saved while typed");
+        if close {
+            h.state_mut().opened_mut().dialogs.preferences = false;
+        } else {
+            h.key_press(egui::Key::Enter);
+        }
+        let want: i64 = text.parse().unwrap();
+        frames(&mut h, |a| {
+            let now = a.opened().ws.session.settings.get(key).cloned();
+            a.opened().ws.idle() && now == Some(serde_json::json!(want))
+        });
+        assert_eq!(saved(), want);
+    }
+    p.ok(&["config", "set", key, &before.to_string()]);
+}
+
 /// ryucad 59.C: planes are chosen, flipped and removed by their rows, and
 /// the chosen one's offset is typed below; all of it in View too, since a
 /// section changes only what this window shows.
@@ -7223,6 +7269,47 @@ fn section_planes_are_worked_from_their_rows_in_view_too() {
         ws.idle() && (ws.view.sections.planes[0].offset() - 0.0025).abs() < 1e-9
     });
     assert_eq!(planes(&h)[1], second);
+    // Typed, and the tile closed before the field was left: written too, as
+    // the session's other clients see it.
+    h.get_by_label("plane 1 offset").click();
+    h.run_steps(3);
+    for c in ["3", ".", "5"] {
+        h.event(egui::Event::Text(c.into()));
+        h.run_steps(2);
+    }
+    assert!((planes(&h)[0].offset() - 0.0035).abs() < 1e-9, "not moved");
+    let written = |p: &Project| {
+        let at = &human(p)["sections"][0]["origin_m"][2];
+        at.as_f64().expect("a plane")
+    };
+    assert!((written(&p) - 0.0025).abs() < 1e-9, "written while typed");
+    ryucad_app::ui::shell::close(&mut h.state_mut().opened_mut().tiles, "section");
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.run_steps(4);
+    frames(&mut h, |a| a.opened().ws.idle());
+    assert!((written(&p) - 0.0035).abs() < 1e-9, "{}", written(&p));
+    menu(&mut h, "View", "Section view");
+    shown(&mut h, "Flip plane 1");
+    // An angle is what was typed, though the plane gives it back a little
+    // off (`30.5` was 305); Esc puts the plane back.
+    h.get_by_label("Plane 2").click();
+    shown(&mut h, "plane 2 azimuth");
+    for (key, turned) in [(egui::Key::Escape, 0.0), (egui::Key::Enter, 30.5)] {
+        h.get_by_label("plane 2 azimuth").click();
+        h.run_steps(3);
+        for c in ["3", "0", ".", "5"] {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(2);
+        }
+        h.key_press(key);
+        h.run_steps(4);
+        frames(&mut h, |a| a.opened().ws.idle());
+        let az = planes(&h)[1].angles().0;
+        assert!((az - turned).abs() < 1e-9, "{key:?}: {az}");
+    }
+    let second = planes(&h)[1];
+    h.get_by_label("Plane 1").click();
+    shown(&mut h, "plane 1 offset");
     // Flipped from its row: the same plane, cutting the other side away.
     let up = planes(&h)[0].normal[2];
     h.get_by_label("Flip plane 1").click();
