@@ -162,6 +162,9 @@ pub fn show(ui: &mut Ui, path: &Path) -> Option<Chosen> {
     }
     s.steps(ui, path.steps, &fit);
     s.here(ui, &path.here, end);
+    // Each button left the cursor at its own foot: what comes next is under
+    // the strip.
+    ui.advance_cursor_after_rect(rect);
     s.chosen
 }
 

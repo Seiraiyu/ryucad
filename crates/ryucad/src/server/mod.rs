@@ -1206,7 +1206,6 @@ pub fn publish(live: &mut Live, session: &mut Session) {
     // release branch and not with any file (issue #105).
     revisions.extend(session.assembly_keys());
     let mut parts = Vec::new();
-    let mut uses = None;
     for (id, rev) in &revisions {
         match live.seen.parts.get(id) {
             Some(was) if was == rev => continue,
@@ -1225,9 +1224,6 @@ pub fn publish(live: &mut Live, session: &mut Session) {
         if let Ok(Err(e)) = session.project().part(id).map(|p| &p.file) {
             report["error"] = json!(e);
         }
-        // Said even where it places nothing now: it may have before.
-        let uses = uses.get_or_insert_with(|| crate::uses::all(session));
-        report["uses"] = uses.get(id).map_or_else(|| json!({}), |u| json!(**u));
         parts.push(report);
     }
     let removed: Vec<&Id> = live
@@ -1237,7 +1233,14 @@ pub fn publish(live: &mut Live, session: &mut Session) {
         .filter(|id| !revisions.contains_key(*id))
         .collect();
     if !parts.is_empty() || !removed.is_empty() {
-        let params = json!({"parts": parts, "removed": removed});
+        let mut params = json!({"parts": parts, "removed": removed});
+        // What places what moved: whoever shows it asks `part.uses` again.
+        // Said the first time too, when nothing tells.
+        let uses = crate::uses::all(session);
+        if live.seen.uses.as_ref() != Some(&uses) {
+            params["uses_changed"] = json!(true);
+            live.seen.uses = Some(uses);
+        }
         live.hub.send(Topic::Model, "model.changed", &params);
     }
     live.seen.parts = revisions;

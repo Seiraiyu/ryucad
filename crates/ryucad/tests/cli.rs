@@ -1929,6 +1929,7 @@ fn every_protocol_method_has_a_command() {
         ("part.delete", &["part", "delete"]),
         ("part.ensure", &["part", "ensure"]),
         ("part.list", &["part", "list"]),
+        ("part.uses", &["part", "uses"]),
         ("feature.add", &["feature", "add"]),
         ("feature.edit", &["feature", "edit"]),
         ("feature.delete", &["feature", "delete"]),

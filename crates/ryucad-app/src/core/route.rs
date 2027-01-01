@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Who uses what, from the part list; made again only when it changes.
+/// Who uses what, from `part.uses`; made again only when it changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Uses {
     /// Whether each part is an assembly.
@@ -15,7 +15,7 @@ pub struct Uses {
     tops: Vec<String>,
     /// The tops above each part, as far as it matters.
     over: BTreeMap<String, Over>,
-    /// The part list says who uses what.
+    /// Every assembly's uses were given.
     known: bool,
 }
 
@@ -43,14 +43,14 @@ pub enum Above {
     },
     /// Nothing uses it, though the project has assemblies.
     Unused,
-    /// The part list doesn't say (an older daemon, or not yet).
+    /// Nothing says (an older daemon, or not yet).
     Unknown,
 }
 
 impl Uses {
     /// From each part's ID, whether it is an assembly, and what it uses.
-    /// An assembly whose uses aren't given is an older daemon's: nothing
-    /// is known then.
+    /// Without an assembly's uses (they haven't come, or the daemon is an
+    /// older one) nothing is known.
     pub fn new<'a, U>(parts: impl IntoIterator<Item = (&'a str, bool, Option<U>)>) -> Uses
     where
         U: IntoIterator<Item = &'a str>,

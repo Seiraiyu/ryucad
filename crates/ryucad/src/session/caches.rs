@@ -72,7 +72,7 @@ pub struct Caches {
     release_results: BTreeMap<String, ryupdm::check::Rebuilt>,
     /// Parts read at commits for BOMs and where-used, by commit and part.
     structure: ryupdm::structure::Cache,
-    /// What each part places, for `part.list` and `model.changed`.
+    /// What each part places, for `part.uses` and `model.changed`.
     uses: crate::uses::Kept,
     /// How many project files each worktree's working files change from
     /// its head, by the head and a digest of the files.

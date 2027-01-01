@@ -995,7 +995,10 @@ mod path {
     fn drawn(width: f32, path: &Path) -> (Panel, Vec<(String, bool)>) {
         let mut w = Panel::new(width, Contrast::Normal);
         w.frame(vec![], |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let top = ui.cursor().top();
             show(ui, path);
+            assert_eq!(ui.cursor().top(), top + HEIGHT, "what follows is under it");
         });
         let texts = w.texts();
         for (t, _, r) in &texts {
