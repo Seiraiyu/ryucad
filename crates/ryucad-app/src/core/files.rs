@@ -200,18 +200,24 @@ mod tests {
         ])
     }
 
-    fn made(m: &Model, f: impl FnOnce(&mut Source<'_>)) -> Vec<Row> {
-        let (states, pdm) = (States::default(), BTreeMap::new());
-        let mut src = Source {
+    fn made(m: &Model) -> Vec<Row> {
+        with(m, None, None, None)
+    }
+
+    fn with(
+        m: &Model,
+        open: Option<&str>,
+        merge: Option<&Value>,
+        doctor: Option<&Value>,
+    ) -> Vec<Row> {
+        rows(&Source {
             model: m,
-            states: &states,
-            doctor: None,
-            merge: None,
-            pdm: &pdm,
-            open: None,
-        };
-        f(&mut src);
-        rows(&src)
+            states: &States::default(),
+            doctor,
+            merge,
+            pdm: &BTreeMap::new(),
+            open,
+        })
     }
 
     /// Each row as `heading` or `  words | side`.
@@ -231,7 +237,7 @@ mod tests {
 
     #[test]
     fn headings_follow_what_uses_what() {
-        let rows = made(&lamp(), |s| s.open = Some("lamp"));
+        let rows = with(&lamp(), Some("lamp"), None, None);
         assert_eq!(
             said(&rows),
             [
@@ -259,7 +265,7 @@ mod tests {
         let mut m = lamp();
         m.apply_part(&json!({"part": "screw", "revision": "r", "features": []}));
         m.apply_part(&json!({"part": "fresh", "revision": "r", "features": []}));
-        let rows = made(&m, |_| {});
+        let rows = made(&m);
         let count = |p: &str| rows.iter().filter(|r| r.id == format!("file:{p}")).count();
         assert_eq!((count("screw"), count("fresh"), count("arm")), (1, 1, 1));
         let fresh = at(&rows, "fresh").parent.unwrap();
@@ -269,15 +275,15 @@ mod tests {
     #[test]
     fn no_assemblies_is_one_heading() {
         let loose = project(&[("jig", &[]), ("pin", &[])]);
-        assert_eq!(said(&made(&loose, |_| {})), ["Parts", "  jig", "  pin"]);
-        assert!(made(&Model::default(), |_| {}).is_empty());
+        assert_eq!(said(&made(&loose)), ["Parts", "  jig", "  pin"]);
+        assert!(made(&Model::default()).is_empty());
     }
 
     #[test]
     fn without_uses_nothing_is_called_unused() {
         let mut m = lamp();
         m.uses = Uses::default();
-        let rows = made(&m, |_| {});
+        let rows = made(&m);
         let heads = rows.iter().filter(|r| r.depth == 0);
         let heads: Vec<&str> = heads.map(|r| r.text.as_str()).collect();
         assert_eq!(heads, ["Assemblies", "Parts"]);
@@ -290,7 +296,7 @@ mod tests {
         m.listed.get_mut("screw").unwrap().failed = Some(2);
         let why = json!({"code": "invalid_feature", "message": "x.json doesn't read"});
         m.listed.get_mut("tube").unwrap().error = Some(why);
-        let rows = made(&m, |_| {});
+        let rows = made(&m);
         let (screw, tube) = (at(&rows, "screw"), at(&rows, "tube"));
         assert_eq!(screw.text, "screw (2 failed)");
         assert_eq!(screw.badges[0].tip, "2 features failed");
@@ -301,7 +307,7 @@ mod tests {
         // Once loaded, its own report says: it built since.
         m.apply_part(&json!({"part": "screw", "revision": "s", "features": [
             {"id": "b", "type": "box", "ok": true, "hash": "1", "solids": ["b"]}]}));
-        assert!(!at(&made(&m, |_| {}), "screw").failed);
+        assert!(!at(&made(&m), "screw").failed);
     }
 
     #[test]
@@ -312,7 +318,7 @@ mod tests {
             {"message": "a stray file", "files": ["parts/tube/x", "parts/tube/y"]},
             {"message": "no name", "files": ["ryucad.json"]}]});
         let m = lamp();
-        let rows = made(&m, |s| (s.merge, s.doctor) = (Some(&merge), Some(&doctor)));
+        let rows = with(&m, None, Some(&merge), Some(&doctor));
         let badges = |p: &str| -> Vec<(&str, String)> {
             let b = at(&rows, p).badges.iter();
             b.map(|b| (b.icon, b.tip.clone())).collect()
@@ -353,7 +359,7 @@ mod tests {
         for icon in ["git-merge", "stethoscope", "x-circle"] {
             assert!(sheet.contains(&icon), "{icon}");
         }
-        for r in made(&m, |_| {}) {
+        for r in made(&m) {
             assert!(sheet.contains(&r.icon), "{}", r.icon);
         }
     }
