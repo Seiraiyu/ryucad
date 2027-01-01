@@ -8,19 +8,24 @@
 use crate::core::library::{Kind, Row, datasheets};
 use crate::core::window::Window;
 use crate::ui::board::{Frame, Gpu};
+use crate::ui::rows::Heights;
 use eframe::egui::{self, Color32, Pos2};
 use eframe::egui_wgpu::{RenderState, wgpu};
 use ryu_app::canvas::Camera;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The previews' height, in points.
 const PREVIEW: f32 = 180.0;
 
-/// What the tile keeps between frames: the footprint preview's pass,
-/// texture and cut, and the symbol preview's cut and logos.
+/// The rows' heights, by library and kind.
+type Lists = BTreeMap<(String, Kind), Heights>;
+
+/// What the tile keeps between frames: its lists' heights, the footprint
+/// preview's pass, texture and cut, and the symbol preview's cut and logos.
 #[derive(Default)]
 pub struct Kept {
+    lists: Lists,
     gpu: Option<Gpu>,
     texture: Option<egui::TextureId>,
     /// The footprint's cut, by the reference it was cut for.
@@ -46,6 +51,8 @@ pub fn show(
     let before = w.library.filter.clone();
     filter(ui, w);
     if w.library.filter != before {
+        // Other rows, and other ones with a category over them.
+        kept.lists.clear();
         w.library_search();
     }
     ui.separator();
@@ -60,7 +67,7 @@ pub fn show(
     ui.columns(2, |c| {
         egui::ScrollArea::vertical()
             .id_salt("library list")
-            .show(&mut c[0], |ui| list(ui, w, &used));
+            .show(&mut c[0], |ui| list(ui, w, &used, &mut kept.lists));
         egui::ScrollArea::vertical()
             .id_salt("library page")
             .show(&mut c[1], |ui| page(ui, w, gpu, kept, copy));
@@ -102,8 +109,9 @@ fn filter(ui: &mut egui::Ui, w: &mut Window) {
     });
 }
 
-/// Each library, and under it each kind's rows the filter keeps.
-fn list(ui: &mut egui::Ui, w: &mut Window, used: &BTreeSet<String>) {
+/// Each library, and under it each kind's rows the filter keeps, those in
+/// view laid out (#2610).
+fn list(ui: &mut egui::Ui, w: &mut Window, used: &BTreeSet<String>, kept: &mut Lists) {
     let mut chosen: Option<(Kind, String)> = None;
     let searching = w.library.filter.search().is_some() && w.library.found.is_none();
     if searching {
@@ -137,17 +145,20 @@ fn list(ui: &mut egui::Ui, w: &mut Window, used: &BTreeSet<String>) {
                         .id_salt(("library", &lib.alias, kind))
                         .default_open(kind == Kind::Libcomp)
                         .show(ui, |ui| {
-                            let mut last: Option<&str> = None;
-                            for r in rows {
-                                // Components by category.
-                                if kind == Kind::Libcomp && last != Some(r.category.as_str()) {
+                            let heights = kept.entry((lib.alias.clone(), kind)).or_default();
+                            heights.show(ui, rows.len(), |ui, k| {
+                                let r = rows[k];
+                                // Components by category: its heading is
+                                // part of its first row.
+                                let over = k.checked_sub(1).map(|k| &rows[k].category);
+                                if kind == Kind::Libcomp && over != Some(&r.category) {
                                     ui.weak(&r.category);
-                                    last = Some(&r.category);
                                 }
-                                if row(ui, w.library.page.reference == r.reference, r) {
+                                let on = w.library.page.reference == r.reference;
+                                if ui.push_id(k, |ui| row(ui, on, r)).inner {
                                     chosen = Some((kind, r.reference.clone()));
                                 }
-                            }
+                            });
                         });
                 }
             });
@@ -436,4 +447,87 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
     };
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     ui.painter_at(rect).image(id, rect, uv, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    type State = (Window, Lists);
+
+    /// The list of a library of `n` components in two categories.
+    fn tile(n: usize) -> Harness<'static, State> {
+        let mut w = Window::for_test_as("me");
+        w.library.listed(&json!({"libraries": [
+            {"alias": "self", "revision": "s1", "libcomps": n, "symbols": 0, "footprints": 0}]}));
+        let comps: Vec<Value> = (0..n)
+            .map(|k| {
+                json!({"id": format!("c{k}"), "reference": format!("lib/self/libcomp/c{k}"),
+                       "value": format!("part {k}"),
+                       "category": if k < n / 2 { "capacitor" } else { "resistor" }})
+            })
+            .collect();
+        (w.library).rows_of("self", Kind::Libcomp, &json!({"libcomps": comps}));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(320.0, 400.0))
+            .with_context_setup(ryu_app::fonts::install)
+            .build_ui_state(
+                |ui, (w, kept): &mut State| {
+                    egui::ScrollArea::vertical().show(ui, |ui| list(ui, w, &BTreeSet::new(), kept));
+                },
+                (w, Lists::new()),
+            );
+        h.run_steps(4);
+        h
+    }
+
+    /// #2610: a library of thousands lays out the rows in view, the rest
+    /// reached by scrolling, and a row clicked is its component.
+    #[test]
+    fn thousands_of_components_draw_only_those_in_view() {
+        let mut h = tile(5_000);
+        let drawn = h.query_all_by_label_contains("part ").count();
+        assert!((4..40).contains(&drawn), "{drawn} rows laid out");
+        h.hover_at(egui::pos2(100.0, 200.0));
+        // Past the second category's heading.
+        for _ in 0..600 {
+            if h.query_by_label("part 2510").is_some() {
+                break;
+            }
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            });
+            h.run_steps(2);
+        }
+        h.run_steps(20);
+        let drawn = h.query_all_by_label_contains("part ").count();
+        assert!((4..40).contains(&drawn), "{drawn} rows laid out");
+        let (k, at) = (2_490..2_600)
+            .filter_map(|k| Some((k, h.query_by_label(&format!("part {k}"))?.rect())))
+            .find(|(_, at)| (100.0..300.0).contains(&at.center().y))
+            .expect("a row in view");
+        h.hover_at(at.center());
+        h.get_by_label(&format!("part {k}")).click();
+        h.run_steps(3);
+        let chosen = &h.state().0.library.page.reference;
+        assert_eq!(*chosen, format!("lib/self/libcomp/c{k}"));
+    }
+
+    /// Each category is headed once, over its first component.
+    #[test]
+    fn each_category_is_headed_once() {
+        let h = tile(6);
+        for (category, first) in [("capacitor", "part 0"), ("resistor", "part 3")] {
+            let head = h.get_by_label(category).rect();
+            let row = h.get_by_label(first).rect();
+            assert!(head.bottom() <= row.top() && row.top() - head.bottom() < 10.0);
+        }
+    }
 }
