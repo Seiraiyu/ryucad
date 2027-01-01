@@ -132,6 +132,9 @@ pub(crate) struct Table {
     /// it the tool's cut failed or came out wrong, so with it the whole cut
     /// is new, and where it goes wrong may be on an edge of any of them.
     pub(crate) suspect: BTreeSet<GeId>,
+    /// The ones of them where the curve found again was taken for a touch
+    /// along an edge (`Stretch::regained`, #2592).
+    pub(crate) regained: BTreeSet<GeId>,
     /// The faces of different operands where a curve they cross along was
     /// taken for a touch ([`FaceMeet::Meet`]'s `skipped`): the pieces there
     /// are held to their own edges ([`super::classify::contradicted`]).
@@ -966,7 +969,8 @@ pub(crate) fn build_capped(
     let (piece_ge, gaps) = identify(&pieces, &carriers, &related, &wide, &table.vertices);
     let ge_count = piece_ge.iter().copied().max().map_or(0, |m| m + 1);
     let mut ges: Vec<Option<Ge>> = vec![None; ge_count];
-    let suspects = suspects(&pairs);
+    let suspects = operands_with(&pairs, |s| s.unsampled);
+    let regained = operands_with(&pairs, |s| s.regained);
     table.skipped = pairs
         .iter()
         .filter(|p| p.a.op != p.b.op && matches!(p.meet, FaceMeet::Meet { skipped: true, .. }))
@@ -987,12 +991,14 @@ pub(crate) fn build_capped(
         });
         ge.tolerance = ge.tolerance.max(c.tolerance);
         ge.members.push(c.member);
-        if let Member::Stretch { pair, .. } = c.member
-            && [pairs[pair].a.op, pairs[pair].b.op]
-                .iter()
-                .any(|op| suspects.contains(op))
-        {
-            table.suspect.insert(piece_ge[pi]);
+        if let Member::Stretch { pair, .. } = c.member {
+            let of = [pairs[pair].a.op, pairs[pair].b.op];
+            if of.iter().any(|op| suspects.contains(op)) {
+                table.suspect.insert(piece_ge[pi]);
+            }
+            if of.iter().any(|op| regained.contains(op)) {
+                table.regained.insert(piece_ge[pi]);
+            }
         }
     }
     for (g, gap) in gaps {
@@ -1820,10 +1826,12 @@ fn new_point(c: &Carrier, p: Point3, g: GvId, gvs: &[Gv]) -> Option<f64> {
 /// Whether a cut placed on an edge of a face is a curve of its own there: no
 /// operand's edge runs with it, and it joins two vertices of the face's
 /// boundary that no one piece of the boundary does. (One that ends elsewhere
-/// runs past the face, off its corner.) Where a box's lid stands 20 to 80 nm out of a cylinder,
-/// the cut across its end wall leaves the lid's corner, microns long and with
-/// its middle within tolerance of the lid's edge; taken for that edge, it cut
-/// the wall nowhere (#2592).
+/// runs past the face, off its corner.) Another cut goes on from each end:
+/// where the sliver's other two are touches, this one alone closes nothing.
+/// Where a box's lid stands 40 to 80 nm out of a cylinder, the cut across its
+/// end wall leaves the lid's corner, microns long and with its middle within
+/// tolerance of the lid's edge; taken for that edge, it cut the wall nowhere
+/// (#2592).
 fn runs_apart(table: &Table, f: FaceRef, g: GeId) -> bool {
     let e = &table.edges[g];
     let own = |h: &Ge| h.members.iter().any(|m| matches!(m, Member::Edge(_)));
@@ -1833,18 +1841,24 @@ fn runs_apart(table: &Table, f: FaceRef, g: GeId) -> bool {
         Boundary::Lone(_) => &[],
     });
     let on: Vec<_> = boundary.map(|a| ends(&table.edges[a.0])).collect();
-    let met = |v: GvId| on.iter().any(|h| h.contains(&v));
+    let goes_on = |v: GvId| {
+        let mut cuts = table.edges.iter().enumerate();
+        cuts.any(|(h, x)| h != g && !own(x) && [x.start, x.end].contains(&v))
+    };
+    let met = |v: GvId| on.iter().any(|h| h.contains(&v)) && goes_on(v);
     !own(e) && e.start != e.end && met(e.start) && met(e.end) && !on.contains(&ends(e))
 }
 
-/// The operands any of whose meetings with another holds a stretch the
-/// samples along its section missed: the tools, or the one body whose own
-/// faces are met.
-fn suspects(pairs: &[Pair]) -> BTreeSet<usize> {
+/// The operands any of whose meetings with another holds a stretch `any`
+/// takes: the tools, or the one body whose own faces are met.
+fn operands_with(
+    pairs: &[Pair],
+    any: impl Fn(&crate::intersect::Stretch) -> bool,
+) -> BTreeSet<usize> {
     pairs
         .iter()
         .filter(|p| match &p.meet {
-            FaceMeet::Meet { stretches, .. } => stretches.iter().any(|s| s.unsampled),
+            FaceMeet::Meet { stretches, .. } => stretches.iter().any(&any),
             FaceMeet::Coincident { .. } => false,
         })
         .flat_map(|p| [p.a.op, p.b.op].map(|op| (op, p.a.op == p.b.op)))

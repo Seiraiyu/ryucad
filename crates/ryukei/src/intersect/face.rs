@@ -60,6 +60,8 @@ pub struct Stretch {
     /// once taken for a touch there ([`Beside::Cut`], #2592): a cut that was
     /// lost before, and is looked at again.
     pub(crate) unsampled: bool,
+    /// It was once taken for a touch along an edge ([`Beside::Cut`], #2592).
+    pub(crate) regained: bool,
 }
 
 /// A point where the faces touch.
@@ -676,6 +678,7 @@ pub(super) fn placed(
                 pcurves,
                 places,
                 unsampled: br.unsampled || regained,
+                regained,
             });
         }
     }
@@ -949,6 +952,7 @@ fn along_rims(
             places,
             ends: [0.0; 2],
             unsampled: false,
+            regained: false,
         });
     }
     Ok(Some(FaceMeet::Meet {
@@ -1138,34 +1142,46 @@ fn beside_edge(
     found
 }
 
-/// What a curve beside the edge `e` of a face is: a cut where the edge
-/// stands clear of the surface `other`, by more than the resolution, and its
-/// next face is still on the same side `reach` in from it: `other` then cuts that face farther in than a
+/// What a curve beside the edge `e` of a face is, asked at the middle of the
+/// edge by distances against explicit tolerances.
+///
+/// A touch where the edge is within tolerance of the surface `other`.
+///
+/// A cut where the edge stands clear of `other` by more than four times its
+/// tolerance, and its next face is still as clear of it on the same side
+/// `reach` in from the edge: `other` then cuts that face farther in than a
 /// touch reaches, and its cut beside the edge on the first face closes the
 /// same sliver (#2592). A box's edge 0.9 micrometres out of a cylinder, one
 /// wall cut 0.9 micrometres from it and the other 5.8, lost the nearer cut,
-/// and with a loop left open nothing divided the box. Asked at the middle of
-/// the edge, by distances against explicit tolerances.
+/// and with a loop left open nothing divided the box. Nearer than four
+/// tolerances the rest of the sliver's section is within tolerance of edges
+/// or of the faces themselves, and can't be closed: a lid's corners 38 nm out
+/// of a cylinder have its middle on it.
+///
+/// Near otherwise.
 fn runs_on((body, face): (&Body, FaceId), e: EdgeId, other: &Surface, reach: f64) -> Beside {
-    // Which side of `other`, and how far.
-    let side = |p: Point3| {
+    let tolerance = LINEAR_RESOLUTION.max(body.edges[e].tolerance.get());
+    // How far off `other`, signed by its side.
+    let off = |p: Point3| {
         let at = other.project(p);
         let (u, v) = at.param;
-        let n = other.normal(u, v)?.get();
-        let d = (p - at.point).dot(n);
-        (d.abs() > LINEAR_RESOLUTION.max(body.edges[e].tolerance.get())).then_some(d > 0.0)
+        Some((p - at.point).dot(other.normal(u, v)?.get()))
     };
     let [t0, t1] = body.edges[e].interval;
     let mid = body.curves[body.edges[e].curve].point(0.5 * (t0 + t1));
-    let Some(out) = side(mid) else {
+    let Some(out) = off(mid).filter(|d| d.abs() > tolerance) else {
         return Beside::Touch;
     };
-    let on = body
-        .edge_fins(e)
-        .filter(|&f| body.loops[body.fins[f].loop_].face != face)
-        .any(|f| {
-            into_face(body, f).is_some_and(|d| side(mid + d * reach).is_some_and(|s| s == out))
-        });
+    let clear = 4.0 * tolerance;
+    let on = out.abs() > clear
+        && body
+            .edge_fins(e)
+            .filter(|&f| body.loops[body.fins[f].loop_].face != face)
+            .any(|f| {
+                into_face(body, f)
+                    .and_then(|d| off(mid + d * reach))
+                    .is_some_and(|d| d.abs() > clear && (d > 0.0) == (out > 0.0))
+            });
     if on { Beside::Cut } else { Beside::Near }
 }
 
@@ -3187,6 +3203,7 @@ mod swap_tests {
                 places: [Place::Inside, Place::Outside],
                 ends: [0.0, 2e-9],
                 unsampled: false,
+                regained: false,
             }],
             contacts: vec![Contact {
                 point: Point3::ORIGIN,
