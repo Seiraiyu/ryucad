@@ -38,32 +38,12 @@ permissions:
   contents: read
 
 jobs:
-  tests:
+  bars:
     runs-on: ubuntu-latest
-    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
-        part: [lint, lib, rest, lazy]
-    defaults: { run: { shell: bash } }
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
-      RYUCAD_REQUIRE_GPU: 1
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: 96d53bded7f26c401a34652ff4f4cf144f4183a9 }
-      - run: rustup toolchain install
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
-      - if: matrix.part == 'lint'
-        run: cargo fmt --all -- --check && cargo clippy -p ryucad-app --all-targets -- -D warnings
-      - if: matrix.part == 'lib'
-        run: set -o pipefail; cargo test -p ryucad-app --lib 2>&1 | tail -60
-      - if: matrix.part == 'rest'
-        run: set -o pipefail; cargo test -p ryucad-app --no-fail-fast --bins --tests 2>&1 | grep -E '^test result|FAILED|failed|panicked|^error|Running'
-      - if: matrix.part == 'lazy'
-        run: cargo test -p ryucad-app --release --test lazy -- --nocapture
-  bars:
-    runs-on: ubuntu-latest
+        order: ["new main main new new main", "main new new main main new"]
     timeout-minutes: 110
     defaults: { run: { shell: bash } }
     env:
@@ -77,7 +57,7 @@ jobs:
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
       - name: Both sides build
         run: |
-          git worktree add -f --detach target/new 96d53bded7f26c401a34652ff4f4cf144f4183a9
+          git worktree add -f --detach target/new e61df95fc2b0f5335cbaea5d94ce0390a251c760
           cp crates/ryucad-app/tests/zz_*.rs target/new/crates/ryucad-app/tests/
           lscpu | grep 'Model name'; nproc
           for d in . target/new; do
@@ -91,11 +71,11 @@ jobs:
           mkdir -p "$ZZ_DIR"; top=$PWD
           bin() { realpath $(ls -t $1/deps/$2-* | grep -v '\.d$' | head -1); }
           (cd crates/ryucad-app; ZZ_ONLY=none ZZ_HITS=/dev/null ZZ_PARTS=10000 "$(bin $top/target/release zz_pick)" --ignored --nocapture) | tail -5 | cut -c1-200
-          for k in main new new main main new; do
+          for k in ${{ matrix.order }}; do
             r=$top/target/release; d=$top; [ $k = main ] || { r=$top/target/new/target/release; d=$top/target/new; }
             echo "== $k $(date -u +%T) $(uptime)"
             (cd $d/crates/ryucad-app; RYUCAD_SCALE_KEEP=$ZZ_DIR "$(bin $r zz_lazy)" picking_tree --nocapture) > out.txt 2>&1 && ok=ok || ok=FAILED
-            grep -E '^(FRAME|LOAD|SAME|loaded|an orbit|the model|thread|assertion|  left| right)' out.txt | cut -c1-300 | sed "s/^/$k /"
+            grep -E '^(FRAME|LOAD|SAME|SEEN|loaded|an orbit|the model|thread|assertion|  left| right)' out.txt | cut -c1-300 | sed "s/^/$k /"
             echo "$k $ok"
             (cd $d && $r/ryucad -C $ZZ_DIR/p daemon stop || true) 2>&1 | head -2; sleep 5
           done
