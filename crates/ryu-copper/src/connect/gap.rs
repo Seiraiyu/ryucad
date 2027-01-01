@@ -66,9 +66,17 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     }
 
     /// The closest pieces of each pair of items, seen flat, where they are
-    /// closer than the pair's distance, and whether that is certain. The
-    /// two may be on different layers (ryueda 16.K).
-    pub fn flat_gaps(&self, pairs: &[(K, K, Nm)]) -> Vec<Option<(Distance, Verdict)>> {
+    /// closer than the pair's distance, and whether that is certain: among
+    /// those `counts` takes, given the pair's place, so a gap the caller
+    /// judges finer than a nanometre can't hide another beside it. The
+    /// two may be on different layers (ryueda 16.K). Settled as
+    /// [`Copper::clearance`]'s are, each item's cuts on its own layer
+    /// (#2812).
+    pub fn flat_gaps(
+        &self,
+        pairs: &[(K, K, Nm)],
+        counts: impl Fn(usize, &Distance) -> bool + Sync,
+    ) -> Vec<Option<(Distance, Verdict)>> {
         let resolved: BTreeSet<&K> = (pairs.iter())
             .flat_map(|(a, b, _)| [a, b])
             .filter(|k| self.is_resolved(k))
@@ -83,17 +91,22 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 None => self.own(k),
             }
         };
-        (pairs.par_iter())
-            .map(|(a, b, below)| {
+        (pairs.par_iter().enumerate())
+            .map(|(i, (a, b, below))| {
                 let (pa, pb) = (pieces(a), pieces(b));
+                let uncut = (made.contains_key(a) || made.contains_key(b))
+                    .then(|| {
+                        let on = [self.item(a)?.layer, self.item(b)?.layer];
+                        self.uncut(on, self.bodies.body(a)?, self.bodies.body(b)?, None)
+                    })
+                    .flatten();
                 (pa.iter())
                     .flat_map(|(_, x)| pb.iter().map(move |(_, y)| (x, y)))
                     .filter_map(|(x, y)| {
-                        let v = measure::closer(x, y, *below);
-                        (v != Verdict::No).then_some(())?;
-                        Some((measure::distance(x, y)?, v))
+                        let (d, _, v) = self.settled(x, y, uncut.as_ref(), *below)?;
+                        counts(i, &d).then_some((d, v))
                     })
-                    .min_by_key(|(d, v)| (*v != Verdict::Yes, d.nm))
+                    .min_by_key(|(d, v)| (*v != Verdict::Yes, d.pm))
             })
             .collect()
     }
@@ -121,7 +134,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 let uncut = (made.contains_key(&p.a) || made.contains_key(&p.b))
                     .then(|| {
                         self.uncut(
-                            layer,
+                            [layer; 2],
                             self.bodies.body(&p.a)?,
                             self.bodies.body(&p.b)?,
                             None,
@@ -172,7 +185,14 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         b: (&K, &Body),
     ) -> Option<(Distance, Nm)> {
         let uncut = (self.is_resolved(a.0) || self.is_resolved(b.0))
-            .then(|| self.uncut(layer, self.bodies.body(a.0)?, self.bodies.body(b.0)?, None))
+            .then(|| {
+                self.uncut(
+                    [layer; 2],
+                    self.bodies.body(a.0)?,
+                    self.bodies.body(b.0)?,
+                    None,
+                )
+            })
             .flatten();
         self.settled(a.1, b.1, uncut.as_ref(), measure::MAX_REACH)
             .map(|(d, least, _)| (d, least))
@@ -188,22 +208,22 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     }
 
     /// Two items' distance before any cut, the whole nanometres it holds,
-    /// and whether its nearest points
-    /// lie clear of everything that cuts: then it is their pieces' own.
+    /// and whether its nearest points lie clear of everything that cuts,
+    /// each on its item's layer: then it is their pieces' own.
     /// `wall` is the hole `b` is, which cuts nothing it doesn't touch.
     pub(super) fn uncut(
         &self,
-        layer: usize,
+        [la, lb]: [usize; 2],
         a: &Body,
         b: &Body,
         wall: Option<&K>,
     ) -> Option<(Distance, Nm, bool)> {
         let d = measure::distance(a, b)?;
-        let clear = |p: Point| self.is_uncut_at(layer, p, wall);
+        let clear = |layer: usize, p: Point| self.is_uncut_at(layer, p, wall);
         Some((
             d,
             measure::floor(a, b, &d),
-            d.nm > 0 && clear(d.a) && clear(d.b),
+            d.nm > 0 && clear(la, d.a) && clear(lb, d.b),
         ))
     }
 
@@ -301,12 +321,15 @@ mod tests {
         assert_eq!(c.beside(&"a", 1, 100_000), ["b", "c"]);
         assert_eq!(c.beside(&"a", 1, 99_999), ["c"]);
         assert!(c.beside(&"a", 0, 100_000).iter().all(|k| *k == "a"));
-        let g = c.flat_gaps(&[
-            ("a", "b", 100_001),
-            ("a", "b", 100_000),
-            ("a", "c", 1),
-            ("b", "c", 1_000_000),
-        ]);
+        let g = c.flat_gaps(
+            &[
+                ("a", "b", 100_001),
+                ("a", "b", 100_000),
+                ("a", "c", 1),
+                ("b", "c", 1_000_000),
+            ],
+            |_, _| true,
+        );
         let nm: Vec<Option<i64>> = g.iter().map(|g| g.as_ref().map(|(d, _)| d.nm)).collect();
         assert_eq!(nm, [Some(100_000), None, Some(0), Some(350_000)]);
     }
@@ -338,6 +361,55 @@ mod tests {
             assert_eq!(one, Some((d, 150_000)), "{x}");
             assert!(c.clearance(0, 150_000).is_empty(), "{x}");
         }
+    }
+
+    /// #2812: the same seen flat across two layers, where a cut counts on
+    /// the layer of the copper it takes and no other.
+    #[test]
+    fn a_drilled_trace_keeps_its_own_flat_gap() {
+        for x in 0..20 {
+            let end = 1_500_000 + 12_345 * x;
+            let (a, b) = (
+                trace(0, p(0, 0), p(1_403_397, 0), 150_000, Some("A")),
+                trace(1, p(0, 300_000), p(end, 300_000), 150_000, Some("B")),
+            );
+            let mut l = board(2);
+            l.items.insert("a", a.clone());
+            l.items.insert("b", b);
+            l.holes.insert("h", via(p(end, 300_000), 200_000, (0, 1)));
+            let asked = |l: &_, d| {
+                let c = Copper::new(l, BodyOptions::default());
+                assert!(c.is_resolved(&"b"));
+                let g = c.flat_gaps(&[("a", "b", d), ("b", "a", d)], |_, _| true);
+                assert_eq!(g[0].map(|g| g.1), g[1].map(|g| g.1), "{x}");
+                g[0]
+            };
+            assert!(asked(&l, 150_000).is_none(), "{x}");
+            let (d, v) = asked(&l, 150_001).expect("closer");
+            assert_eq!((d.nm, d.exact, d.bound), (150_000, true, 0), "{x}");
+            assert_eq!(v, Verdict::Yes, "{x}");
+        }
+        // Copper taken off b's own layer, where it lies nearest: the gap
+        // left is wider, and says its bound. Taken off a's layer there,
+        // it cuts nothing of b.
+        let gap = |cut: usize| {
+            let mut l = board(2);
+            l.items
+                .insert("a", trace(0, p(0, 0), p(0, 1_000), 150_000, Some("A")));
+            l.items.insert(
+                "b",
+                trace(1, p(0, 300_000), p(0, 900_000), 150_000, Some("B")),
+            );
+            l.items.insert("n", blot(cut, p(0, 200_000), 50_000));
+            l.holes.insert("h", via(p(0, 900_000), 200_000, (0, 1)));
+            let c = Copper::new(&l, BodyOptions::default());
+            assert!(c.is_resolved(&"b"));
+            c.flat_gaps(&[("a", "b", 200_000)], |_, _| true)[0]
+                .expect("closer")
+                .0
+        };
+        assert_eq!((gap(0).nm, gap(0).bound), (149_000, 0));
+        assert!(gap(1).nm > 149_000 && gap(1).bound > 0);
     }
 
     /// Where the drill takes the nearest copper itself, the gap says how

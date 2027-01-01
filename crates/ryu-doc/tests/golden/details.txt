@@ -598,6 +598,11 @@ sch_label_crowded exit 1 "Sch label crowded"
   distance_nm num How far apart the two labels stand.
   threshold_nm num The reach under which two labels of one wire crowd it.
 
+part_unidentified exit 1 "Part unidentified"
+  libcomp str The library component with no maker part number, by its reference.
+  category str Its category, or the one its designator prefix implies.
+  fix str What to do: give it a part number, or leave its parts off the board (#2786).
+
 parts_footprint_ambiguous exit 1 "Parts footprint ambiguous"
   package str The record's package, as it gives it.
   candidates arr The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted.
@@ -1462,6 +1467,14 @@ drc_paste_off_pad exit 1 "DRC paste off pad"
   rule str Where the change came from, as `drc_mask_on_pad`'s.
   rule_kind str `paste.margin`.
 
+drc_hole_spacing exit 1 "DRC hole spacing"
+  distance_nm num The gap between the holes' walls, in nanometres: 0 when they overlap.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791).
+  rule_nm num The hole spacing asked for, in nanometres.
+  uncertain bool Whether a bound kept the verdict from being exact.
+  overlapping num How many holes overlap, when it is three or more.
+  at arr The gap's two ends, in nanometres, in the references' order; for overlapping holes, where two of them do.
+
 drc_component_spacing exit 1 "DRC component spacing"
   parts arr The two parts, as `<board>:<designator>`.
   facing str `side`, `end` or `side_end`: how the two bodies face.
@@ -1578,6 +1591,11 @@ rule_scope_unreliable exit 1 "Rule scope unreliable"
   rule str The scoped rule's ID.
   settings arr Its settings that may not be applied where it says, as `board rules add` names them.
   scopes arr The scope keys they don't honour yet: region, touching, in_pour.
+
+rule_scope_empty exit 1 "Rule scope empty"
+  applies bool Whether the rule still applies to something.
+  rule str The scoped rule's ID.
+  terms arr Its scope's terms that match nothing on the board, each `{key, value}`, with `nets` where the value is a net's name: the IDs to write instead.
 
 kept_check_differed exit 1 "Kept check differed"
   board str The board, by its ID.
@@ -1798,6 +1816,7 @@ drc_layer_clearance exit 1 "Layers' copper too near"
   nets arr The two nets.
   layers arr The two layers, the first net's first.
   distance_nm num The least distance between their copper through the board, nanometres.
+  distance_pm num The distance in picometres, only where `distance_nm` rounds to `min_nm` or more (#2791).
   height_nm num How much of it is between the layers: everything between the two copper faces in the stackup.
   gap_nm num How much of it is across the board.
   min_nm num The least its rule allows.
@@ -1878,6 +1897,7 @@ route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
   board str The board a write is refused on, when the request guard refused it (ryueda 15.A).
   findings arr DRC's findings against the would-be route, when DRC refused it.
+  entries arr The entries of a refused `--ops` list the findings name, `[{index, reference}]`, `index` from 0 and `reference` as the findings have it (#2679).
   chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
   at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.

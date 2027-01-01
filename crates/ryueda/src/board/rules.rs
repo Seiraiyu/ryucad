@@ -2687,7 +2687,7 @@ impl ApartSides {
 }
 
 /// The names of `n` copper layers by position.
-fn positions(n: usize) -> Vec<String> {
+pub(crate) fn positions(n: usize) -> Vec<String> {
     (0..n)
         .map(|l| super::file::CopperLayer::at(l, n).short())
         .collect()
