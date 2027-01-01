@@ -1,0 +1,68 @@
+name: scratch check
+on:
+  push:
+    branches: ['cox/scratch-r60k-*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryu-app -p ryucad-app --all-targets -- -D warnings
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --no-fail-fast -p ryu-app -p ryucad-app --lib
+      - name: the test fails without the fix
+        run: |
+          python3 - <<'P'
+          p='crates/ryucad-app/src/core/workspace/mod.rs'; s=open(p).read()
+          a=s.index("            // Lost in this wait or before it"); b=s.index("            let mut left = timeout",a)
+          open(p,'w').write(s[:a]+s[b:])
+          P
+          git diff --stat
+          if cargo test -p ryucad-app --lib a_wait_begun > out.txt 2>&1; then cat out.txt; echo "it passed without the fix"; exit 1; fi
+          cat out.txt; grep -q "a_wait_begun_after_the_daemon_is_lost_gives_up ... FAILED" out.txt
+  left:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build -p ryucad
+      - run: |
+          cargo test -p ryucad-app --test scratch_left -- --nocapture | tee one
+          a=$(grep -o 'LEFT pid [0-9]*' one | grep -o '[0-9]*$')
+          kill -0 $a && echo "the first run left daemon $a"
+          cargo test -p ryucad-app --test scratch_left -- --nocapture
+          if kill -0 $a 2>/dev/null; then echo "daemon $a is still there"; exit 1; fi; echo "RESULT: the second run stopped it"
+  window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo build -p ryucad
+      - run: cargo test --no-fail-fast -p ryucad-app --test window
+        env:
+          RYUCAD_REQUIRE_GPU: 1
+  daemon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build -p ryucad
+      - run: cargo test --no-fail-fast -p ryucad-app --test assemblies --test reconnect --test annotations --test deps --test compare --test people --test workspace --test bom --test smoke
