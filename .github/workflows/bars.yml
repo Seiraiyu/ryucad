@@ -1,7 +1,7 @@
 name: Bars
 
-# SCRATCH, never to merge: ryuplm's and ryupdm's suites on v0.2.4's picks
-# merged with its gate's fixes.
+# SCRATCH, never to merge: ryuplm's bars on Windows one test at a time, as the
+# gate runs them; run 53078029512 ran them all at once and five missed.
 
 on:
   workflow_dispatch:
@@ -10,37 +10,12 @@ permissions:
   contents: read
 
 jobs:
-  suites:
-    name: ${{ matrix.os }} ${{ matrix.mode }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        mode: [debug, release]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
-    defaults:
-      run:
-        shell: bash
+  bars:
+    runs-on: windows-latest
+    timeout-minutes: 120
     env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
-      PROPTEST_RNG_SEED: "7275"
-      FLAG: ${{ matrix.mode == 'release' && '--release' || '' }}
     steps:
       - uses: actions/checkout@v4
       - run: git log -1 --format=%H && rustup toolchain install
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - run: cargo build $FLAG -p ryuplm -p ryuplm-app
-      - run: cargo test $FLAG -p ryuplm --no-fail-fast -- --nocapture
-      - if: ${{ !cancelled() }}
-        run: cargo test $FLAG -p ryupdm --no-fail-fast
-      - if: ${{ !cancelled() && matrix.mode == 'debug' }}
-        run: cargo test -p ryu-doc -p ryu-session -p ryu-git -p ryu-app -p ryuplm-app --no-fail-fast
-      - if: ${{ !cancelled() && matrix.mode == 'debug' && runner.os == 'Linux' }}
-        run: |
-          cargo test -p ryupdm --no-default-features --lib
-          cargo test -p ryuplm --no-default-features
-          cargo clippy -p ryuplm -p ryupdm -p ryuplm-app -p ryu-doc -p ryu-session -p ryu-app --all-targets -- -D warnings
-          cargo fmt --all --check
+      - run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
