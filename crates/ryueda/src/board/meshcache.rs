@@ -333,8 +333,12 @@ impl Models {
     /// asked for `pending` (queue it with [`Models::queue`]).
     pub fn state(&self, w: &Wanted) -> MeshState {
         let mut i = lock(&self.inner);
-        if let Some(s) = i.states.get(&w.key) {
-            return s.clone();
+        match (i.states.get(&w.key), &i.too_old) {
+            // Still being meshed by a ryucad another model found too old:
+            // its run will fail the same way and tell nothing.
+            (Some(MeshState::Pending), Some(e)) => return MeshState::MesherTooOld(e.clone()),
+            (Some(s), _) => return s.clone(),
+            (None, _) => {}
         }
         if i.cache.has(&w.key) {
             i.states.insert(w.key.clone(), MeshState::Cached);
@@ -750,6 +754,57 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"
         // Each model's state on a failure, its error with it (#2589).
         let states: Vec<MeshState> = all.iter().map(|w| m.state(w)).collect();
         assert_eq!(states, vec![MeshState::Cached; all.len()]);
+    }
+
+    /// One model finds ryucad too old while another is still being meshed:
+    /// the window is told once and asks again at once, and the other model
+    /// is too old by then, not pending. Its own run tells nothing when it
+    /// ends, so a window told `pending` would wait for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_still_being_meshed_is_too_old_once_another_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, go) = (dir.path().join("ryucad"), dir.path().join("go"));
+        ryu_doc::testing::write_program(
+            &exe,
+            &format!(
+                r#"#!/bin/sh
+if [ "$1" = --version ]; then echo '{{"ok":true,"result":{{"ryucad":"0.13.2"}}}}'; exit; fi
+case "$*" in *slow*) while [ ! -e '{}' ]; do sleep 0.02; done;; esac
+echo '{{"ok":false,"error":{{"code":"usage","message":"unexpected argument --step"}}}}'; exit 2
+"#,
+                go.display()
+            ),
+        );
+        let cache = Cache::at(dir.path().join("cache"), MAX_BYTES);
+        let m = Models::new(cache, Some(exe));
+        let slow = Wanted {
+            key: "slow".into(),
+            source: Source::Step {
+                path: "/slow.step".into(),
+                blake3: "slow".into(),
+            },
+        };
+        let all = [slow, wanted("fast")];
+        m.queue(&all);
+        let end = Instant::now() + Duration::from_secs(20);
+        let told = loop {
+            let told = m.take_told();
+            if !told.is_empty() {
+                break told;
+            }
+            assert!(Instant::now() < end, "nothing told");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!((told.len(), &told[0]["key"]), (1, &json!("fast")));
+        for w in &all {
+            let s = m.state(w);
+            assert!(matches!(s, MeshState::MesherTooOld(_)), "{}: {s:?}", w.key);
+        }
+        std::fs::write(&go, "").unwrap();
+        assert!(m.wait(Duration::from_secs(20)));
+        assert!(m.take_told().is_empty(), "once, not per model");
+        assert!(matches!(m.state(&all[0]), MeshState::MesherTooOld(_)));
     }
 
     /// A stand-in ryucad whose every run adds a line to `count`, then does
