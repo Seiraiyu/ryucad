@@ -231,7 +231,7 @@ pub fn route<K: Clone + Ord>(
                     segs: vec![(at, at)],
                     half: (ask.via_diameter + 1) / 2,
                     body: Body::stroke(at, at, ask.via_diameter),
-                    what: Placing::Via,
+                    what: Placing::NEW_VIA,
                 });
             }
         }

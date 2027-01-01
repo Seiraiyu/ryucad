@@ -210,7 +210,7 @@ pub fn via_blocker_except<K: Clone>(
             .near(layer, &disc, clearances.reach())
             .into_iter()
             .filter(|i| !skip(&i.key))
-            .filter(|i| i.blocks.stops(crate::world::Placing::Via))
+            .filter(|i| i.blocks.stops(crate::world::Placing::NEW_VIA))
             .find(|i| {
                 // Its own net's copper blocks it only by a floor (#1475).
                 let floor = clearances.via_floor(net, i, layer);
@@ -221,7 +221,7 @@ pub fn via_blocker_except<K: Clone>(
                     }
                 } else {
                     clearances
-                        .need_placing(net, crate::world::Placing::Via, i, layer)
+                        .need_placing(net, crate::world::Placing::NEW_VIA, i, layer)
                         .max(floor.unwrap_or(0))
                 };
                 measure::closer(&disc, &i.body, need) != Verdict::No
@@ -274,7 +274,7 @@ mod tests {
                 150_000
             }
             fn need_placing(&self, _: u32, placing: Placing, _: &Item<u32>, _: usize) -> i64 {
-                if placing == Placing::Via {
+                if placing == Placing::NEW_VIA {
                     400_000
                 } else {
                     150_000

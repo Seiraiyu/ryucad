@@ -265,7 +265,7 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
                 continue;
             }
             let floor = match what {
-                Placing::Via => clearances.via_floor(s.net, i, layer),
+                Placing::Via { .. } => clearances.via_floor(s.net, i, layer),
                 Placing::Track => None,
             };
             let own = i.net == Some(s.net);
@@ -349,7 +349,7 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
             return v;
         }
         let d = self.s.via_diameter;
-        let ok = (lo..=hi).all(|l| self.judge((x, y), d, l, Placing::Via) == State::Free);
+        let ok = (lo..=hi).all(|l| self.judge((x, y), d, l, Placing::NEW_VIA) == State::Free);
         self.vias.insert((x, y, lo, hi), ok);
         ok
     }

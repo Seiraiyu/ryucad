@@ -119,7 +119,17 @@ impl<K> Movable<K> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placing {
     Track,
-    Via,
+    /// A via: the copper outside its drill on the layer, where it is known
+    /// (one already on the board, that a shove moves). `None` for a new one,
+    /// whose ring the caller's [`Clearances`] knows.
+    Via {
+        ring: Option<Nm>,
+    },
+}
+
+impl Placing {
+    /// The via the caller places.
+    pub const NEW_VIA: Placing = Placing::Via { ring: None };
 }
 
 /// What an item keeps out (#1231): copper of every kind, or only tracks
@@ -138,7 +148,7 @@ impl Blocks {
         match self {
             Blocks::All => true,
             Blocks::Tracks => what == Placing::Track,
-            Blocks::Vias => what == Placing::Via,
+            Blocks::Vias => matches!(what, Placing::Via { .. }),
         }
     }
 }
@@ -172,6 +182,17 @@ pub trait Clearances<K> {
         let _ = placing;
         self.need(net, other, layer)
     }
+    /// A need no larger than [`Clearances::need_placing`]'s, to look for a
+    /// path by where none was found by that: what is found must keep the
+    /// full need all the same. By default the same, so nothing is looked
+    /// for again.
+    fn lesser(&self, net: u32, placing: Placing, other: &Item<K>, layer: usize) -> Nm {
+        self.need_placing(net, placing, other, layer)
+    }
+    /// Whether any [`Clearances::lesser`] is less.
+    fn has_lesser(&self) -> bool {
+        false
+    }
     /// The largest `need` any item can ask: how far a query must reach.
     fn reach(&self) -> Nm;
 
@@ -188,6 +209,28 @@ pub trait Clearances<K> {
     /// not a wall (ryueda 24.A). By default, none.
     fn soft(&self, _other: &Item<K>) -> bool {
         false
+    }
+}
+
+/// A caller's clearances at the least it would try a path by
+/// ([`Clearances::lesser`]): what is found by them is held to the full ones.
+pub struct Lesser<'a, C>(pub &'a C);
+
+impl<K, C: Clearances<K>> Clearances<K> for Lesser<'_, C> {
+    fn need(&self, net: u32, other: &Item<K>, layer: usize) -> Nm {
+        self.0.need(net, other, layer)
+    }
+    fn need_placing(&self, net: u32, placing: Placing, other: &Item<K>, layer: usize) -> Nm {
+        self.0.lesser(net, placing, other, layer)
+    }
+    fn reach(&self) -> Nm {
+        self.0.reach()
+    }
+    fn via_floor(&self, net: u32, other: &Item<K>, layer: usize) -> Option<Nm> {
+        self.0.via_floor(net, other, layer)
+    }
+    fn soft(&self, other: &Item<K>) -> bool {
+        self.0.soft(other)
     }
 }
 
@@ -271,6 +314,12 @@ impl<K: Clone + Ord, O: Obstacles<K>> Obstacles<K> for Overlay<'_, K, O> {
 
     fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<K>> {
         self.base.attached(net, at, span)
+    }
+
+    // The base's own keys: by the default a pushed via would leave its old
+    // copper behind, and be one item, its copper under its drill's key.
+    fn items_of(&self, m: &Movable<K>) -> Vec<Item<K>> {
+        self.base.items_of(m)
     }
 }
 

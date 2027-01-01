@@ -15,7 +15,7 @@ use crate::hull;
 use crate::leg::{Corners, Posture, leg, nearest_on};
 use crate::trial::Trial;
 use crate::walk::{MAX_SPLICES, Refusal, detour};
-use crate::world::{Clearances, Movable, Obstacles, Placing};
+use crate::world::{Clearances, Item, Movable, Obstacles, Placing};
 
 /// What pushes: copper on one layer as segments of a half width (a via's
 /// disc is one segment of no length), and its exact body.
@@ -256,7 +256,13 @@ pub fn pushers_of<K>(m: &Movable<K>) -> Vec<Pusher> {
             body: m.body(*layer).expect("a track is on its layer"),
             what: Placing::Track,
         }],
-        Movable::Via { net, at, span, .. } => (span.0..=span.1)
+        Movable::Via {
+            net,
+            at,
+            drill,
+            span,
+            ..
+        } => (span.0..=span.1)
             .filter_map(|l| {
                 // Its copper there, none where it was left out, and its
                 // size there (ryueda 22.B).
@@ -268,7 +274,10 @@ pub fn pushers_of<K>(m: &Movable<K>) -> Vec<Pusher> {
                     segs: vec![(*at, *at)],
                     half: (d + 1) / 2,
                     body,
-                    what: Placing::Via,
+                    // Rounded down, so its drill never comes too near.
+                    what: Placing::Via {
+                        ring: Some((d - drill) / 2),
+                    },
                 })
             })
             .collect(),
@@ -312,7 +321,19 @@ pub fn move_with<K: Clone + Ord, O: Obstacles<K>>(
 }
 
 /// A queued push: its step, the object, the pusher, the need between them.
-type Job<K> = (usize, K, usize, Nm);
+/// Last, the disc of a via that is too near, its drill's or its copper's
+/// ([`disc_of`]): what the need is measured to. 0 for a track.
+type Job<K> = (usize, K, usize, Nm, Nm);
+
+/// The diameter of a via's item: its copper or its drill, both discs.
+fn disc_of<K>(m: &Movable<K>, it: &Item<K>) -> Nm {
+    match m {
+        Movable::Track { .. } => 0,
+        Movable::Via { diameter, .. } => {
+            (it.body.bounds()).map_or(*diameter, |b| b.max.x - b.min.x)
+        }
+    }
+}
 
 fn with_chain<K>(r: Refusal<K>, chain: Vec<K>) -> Refusal<K> {
     match r {
@@ -321,11 +342,28 @@ fn with_chain<K>(r: Refusal<K>, chain: Vec<K>) -> Refusal<K> {
     }
 }
 
+/// Whether a via track `m` ends on is queued to be pushed.
+fn end_waits<K: Clone + Ord, O: Obstacles<K>>(
+    m: &Movable<K>,
+    trial: &Trial<'_, K, O>,
+    queue: &BTreeSet<Job<K>>,
+) -> bool {
+    let ends = m.ends();
+    queue.iter().any(|(_, k, _, _, disc)| {
+        *disc > 0
+            && (trial.movable(k))
+                .is_some_and(|v| v.net() == m.net() && v.ends().iter().any(|e| ends.contains(e)))
+    })
+}
+
 /// Queues every movable item pusher `i` comes too near; a fixed one
-/// refuses.
+/// refuses. One of `group` is passed over: it stays where it was put, and
+/// `shove` pushes the item on from what was placed.
+#[allow(clippy::too_many_arguments)]
 fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
     i: usize,
     step: usize,
+    group: &BTreeSet<K>,
     pushers: &[Pusher],
     chains: &[Vec<K>],
     trial: &Trial<'_, K, O>,
@@ -337,7 +375,7 @@ fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
         if it.net == Some(p.net) || !it.blocks.stops(p.what) {
             continue;
         }
-        let need = clearances.need(p.net, &it, p.layer);
+        let need = clearances.need_placing(p.net, p.what, &it, p.layer);
         if measure::closer(&p.body, &it.body, need) == Verdict::No {
             continue;
         }
@@ -357,7 +395,11 @@ fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
         let Some(m) = trial.movable(&it.key) else {
             return Err(blocked());
         };
-        queue.insert((step, m.key().clone(), i, need));
+        // By the object: a via's copper and its drill are two items of it.
+        if group.contains(m.key()) {
+            continue;
+        }
+        queue.insert((step, m.key().clone(), i, need, disc_of(&m, &it)));
     }
     Ok(())
 }
@@ -366,21 +408,28 @@ fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
 /// whatever those then come too near, in order of step and key, within
 /// `caps`. The moves are left in `trial`; a refusal leaves the caller's
 /// world as it was (drop the trial).
+///
+/// What the trial moved before (a via move's or a drag's own copper, which
+/// `placed` pushes from) stays where it was put: what it pushed goes on
+/// until it is clear of all of it, or refuses.
 pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
     placed: Vec<Pusher>,
     trial: &mut Trial<'_, K, O>,
     clearances: &impl Clearances<K>,
     caps: Caps,
 ) -> Result<(), Refusal<K>> {
+    let group = trial.moved_keys();
     let n_placed = placed.len();
     let mut pushers = placed;
     let mut chains: Vec<Vec<K>> = vec![Vec::new(); n_placed];
     let mut queue: BTreeSet<Job<K>> = BTreeSet::new();
     for i in 0..n_placed {
-        queue_hits(i, 0, &pushers, &chains, trial, clearances, &mut queue)?;
+        queue_hits(
+            i, 0, &group, &pushers, &chains, trial, clearances, &mut queue,
+        )?;
     }
     let mut steps = 0;
-    while let Some((step, key, i, need)) = queue.pop_first() {
+    while let Some((step, key, i, need, disc)) = queue.pop_first() {
         steps += 1;
         let base = chains[i].clone();
         let chain = |k: &K| {
@@ -405,8 +454,16 @@ pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
                 if *layer != p.layer {
                     continue;
                 }
-                let moved =
-                    track(&key, pts, *width, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
+                let moved = match track(&key, pts, *width, &p, need) {
+                    Ok(moved) => moved,
+                    // An end of it is on a via still to be pushed: that one
+                    // first, and the track follows it (ryueda 29).
+                    Err(_) if end_waits(&m, trial, &queue) => {
+                        queue.insert((step + 1, key, i, need, disc));
+                        continue;
+                    }
+                    Err(e) => return Err(with_chain(e, chain(&key))),
+                };
                 if moved == *pts {
                     continue;
                 }
@@ -416,9 +473,8 @@ pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
                 }
                 n
             }
-            Movable::Via { at, diameter, .. } => {
-                let c =
-                    via(&key, *at, *diameter, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
+            Movable::Via { at, .. } => {
+                let c = via(&key, *at, disc, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
                 if c == *at {
                     continue;
                 }
@@ -440,30 +496,27 @@ pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
             for np in pushers_of(&now) {
                 pushers.push(np);
                 chains.push(chain(&k));
-                let j = pushers.len() - 1;
                 queue_hits(
-                    j,
+                    pushers.len() - 1,
                     step + 1,
+                    &group,
                     &pushers,
                     &chains,
                     trial,
                     clearances,
                     &mut queue,
                 )?;
-                // Still too near what was placed: pushed by it again.
+            }
+            // Still too near what was placed: pushed by it again. Each of
+            // its items, as a via's drill is on layers it has no copper on.
+            for it in trial.items_of(&now) {
                 for (pi, pl) in pushers[..n_placed].iter().enumerate() {
-                    if pl.layer != pushers[j].layer || pl.net == pushers[j].net {
+                    if pl.layer != it.layer || it.net == Some(pl.net) || !it.blocks.stops(pl.what) {
                         continue;
                     }
-                    for it in trial
-                        .items_of(&now)
-                        .into_iter()
-                        .filter(|it| it.layer == pl.layer)
-                    {
-                        let need = clearances.need(pl.net, &it, pl.layer);
-                        if measure::closer(&pl.body, &it.body, need) != Verdict::No {
-                            queue.insert((step + 1, k.clone(), pi, need));
-                        }
+                    let need = clearances.need_placing(pl.net, pl.what, &it, pl.layer);
+                    if measure::closer(&pl.body, &it.body, need) != Verdict::No {
+                        queue.insert((step + 1, k.clone(), pi, need, disc_of(&now, &it)));
                     }
                 }
             }
@@ -485,8 +538,11 @@ pub fn clear<K: Clone + Ord, O: Obstacles<K>>(
             .into_iter()
             .filter(|it| it.net != Some(p.net) && it.blocks.stops(p.what))
             .find(|it| {
-                measure::closer(&p.body, &it.body, clearances.need(p.net, it, p.layer))
-                    != Verdict::No
+                measure::closer(
+                    &p.body,
+                    &it.body,
+                    clearances.need_placing(p.net, p.what, it, p.layer),
+                ) != Verdict::No
             })
         {
             return Err(Refusal::blocked(it.key));
@@ -633,6 +689,136 @@ mod tests {
         assert_eq!(
             via(&3u32, P::new(5_000_000, 0), 600_000, &p, 150_000),
             Err(Refusal::Crosses { by: 3 })
+        );
+    }
+
+    /// A track whose end is too near, on a via that is too near as well:
+    /// the via is pushed and the track follows, whichever key comes first.
+    #[test]
+    fn a_track_held_by_a_via_to_be_pushed_follows_it() {
+        for (track, held_by) in [(2, 3), (3, 2)] {
+            let end = P::new(0, 500_000);
+            let w = crate::testing::Joined(vec![
+                Movable::Track {
+                    key: track,
+                    net: 2,
+                    layer: 0,
+                    pts: vec![end, P::new(5_000_000, 500_000)],
+                    width: 200_000,
+                    radius: 0,
+                },
+                Movable::Via {
+                    key: held_by,
+                    net: 2,
+                    at: end,
+                    diameter: 600_000,
+                    drill: 300_000,
+                    span: (0, 1),
+                    diameters: vec![],
+                },
+            ]);
+            let new = pusher(P::new(0, 0), P::new(0, 0), 600_000);
+            let mut t = Trial::new(&w);
+            shove(vec![new.clone()], &mut t, &Flat(150_000), Caps::DEFAULT).unwrap();
+            assert_eq!(t.moved_count(), 2, "track {track}");
+            let via = t.movable(&held_by).unwrap().ends()[0];
+            assert!((750_000..=750_004).contains(&via.y), "{via:?}");
+            assert!(t.movable(&track).unwrap().ends().contains(&via));
+            let (probe, need) = (Body::stroke(P::new(0, 0), P::new(0, 0), 600_000), 150_000);
+            for it in t.near(0, &probe, need) {
+                assert_eq!(measure::closer(&new.body, &it.body, need), Verdict::No);
+            }
+        }
+    }
+
+    /// `Tracks` whose items have keys of their own, as a board's do: a via's
+    /// copper on each layer isn't the key of the via.
+    struct Keyed(Tracks);
+
+    impl Obstacles<u32> for Keyed {
+        fn near(&self, layer: usize, b: &Body, d: Nm) -> Vec<Item<u32>> {
+            let mut out: Vec<Item<u32>> = self.0.0.iter().flat_map(|m| self.items_of(m)).collect();
+            out.extend(self.0.1.iter().cloned());
+            out.retain(|i| i.layer == layer && measure::within(b, &i.body, d) != Verdict::No);
+            out
+        }
+        fn movable(&self, key: &u32) -> Option<Movable<u32>> {
+            self.0.movable(&(key % 100))
+        }
+        fn items_of(&self, m: &Movable<u32>) -> Vec<Item<u32>> {
+            let mut items = self.0.items_of(m);
+            for it in &mut items {
+                it.key += 100 * (it.layer as u32 + 1);
+            }
+            items
+        }
+    }
+
+    /// A via put at (0, 0) with its 1 mm track, and another net's via near
+    /// both. Pushed from either, it is still too near the other: the
+    /// track's ends can't move, and the placed via could be pushed away
+    /// from where it was asked for.
+    #[test]
+    fn what_was_placed_is_never_pushed_by_what_it_pushed() {
+        let at = |x0: i64| {
+            let via = Movable::Via {
+                key: 2,
+                net: 2,
+                at: P::new(x0, 0),
+                diameter: 600_000,
+                drill: 300_000,
+                span: (0, 1),
+                diameters: vec![],
+            };
+            let track = Movable::Track {
+                key: 1,
+                net: 2,
+                layer: 0,
+                pts: vec![P::new(x0, 0), P::new(x0 + 1_000_000, 0)],
+                width: 200_000,
+                radius: 0,
+            };
+            [via, track]
+        };
+        let (was, now) = (at(-20_000_000), at(0));
+        let go = |x: i64, y: i64, track_first: bool, locked: Vec<Item<u32>>| {
+            let other = Movable::Via {
+                key: 3,
+                net: 3,
+                at: P::new(x, y),
+                diameter: 600_000,
+                drill: 300_000,
+                span: (0, 1),
+                diameters: vec![],
+            };
+            let w = Keyed(Tracks([&was[..], &[other]].concat(), locked));
+            let mut t = Trial::new(&w);
+            for (was, now) in was.iter().zip(&now) {
+                t.moveto(was, now.clone());
+            }
+            let mut placed: Vec<Pusher> = now.iter().flat_map(pushers_of).collect();
+            if track_first {
+                placed.reverse();
+            }
+            shove(placed.clone(), &mut t, &Flat(150_000), Caps::DEFAULT)?;
+            for m in &now {
+                assert_eq!(t.movable(m.key()).as_ref(), Some(m));
+            }
+            super::clear(&placed, &t, &Flat(150_000))?;
+            Ok::<_, Refusal<u32>>(t.movable(&3).unwrap().ends()[0])
+        };
+        // From the via, then the track.
+        let c = go(500_000, 300_000, false, vec![]).unwrap();
+        assert!((550_000..=550_004).contains(&c.y), "{c:?}");
+        // From the track, then the via.
+        let c = go(100_000, 300_000, true, vec![]).unwrap();
+        assert!(c.y > 730_000, "{c:?}");
+        // A locked pad where it goes still refuses.
+        let pad = crate::testing::pad(9, 700_000, 1_100_000);
+        let r = go(500_000, 300_000, false, vec![pad]);
+        assert!(
+            matches!(&r, Err(Refusal::Pushed { by: 9, chain }) if *chain == [3]),
+            "{r:?}"
         );
     }
 
