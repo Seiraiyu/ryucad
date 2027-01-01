@@ -1,0 +1,49 @@
+name: scratch check
+on:
+  push:
+    branches: ['cox/scratch-r60j-*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  sockets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        p: [ryucad, ryueda, ryudfm, ryuplm]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build -p ${{ matrix.p }}
+      - run: bash two.sh ${{ matrix.p }} $PWD/target/debug/${{ matrix.p }} | tee out && grep -q "second alive yes, sockets left 1" out && grep -q '"running":true' out
+  daemon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --no-fail-fast -p ryu-session
+      - run: cargo test --no-fail-fast -p ryucad --test daemon
+      - name: the test fails without the fix
+        run: |
+          python3 - <<'P'
+          p='crates/ryu-session/src/daemon.rs'; s=open(p).read()
+          a="    remove_socket(&state.endpoint.address, state.socket.as_deref());\n"
+          assert s.count(a)==1
+          open(p,'w').write(s.replace(a,"    let _ = (&state.socket, std::fs::remove_file(&state.endpoint.address));\n"))
+          P
+          if cargo test -p ryucad --test daemon a_daemon_going_idle > out.txt 2>&1; then cat out.txt; echo "it passed without the fix"; exit 1; fi
+          tail -30 out.txt; grep -q "a_daemon_going_idle_leaves_anothers_socket ... FAILED" out.txt
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryu-session -p ryucad --all-targets -- -D warnings
