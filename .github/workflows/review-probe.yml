@@ -1,41 +1,14 @@
 name: review-probe
-on: {push: {branches: [scratch/review-2783-probe]}}
+on: {push: {branches: [scratch/review-walls]}}
 permissions: {contents: read}
 jobs:
-  proof:
+  mesh:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - run: |
-          cp rv/corner.rs /tmp/; git fetch -q origin a35ad65e8a7f241de153a66d514f5c21e5d7693e; git checkout -q -f a35ad65e8a7f241de153a66d514f5c21e5d7693e
-          cat /tmp/corner.rs >> crates/ryukei/src/boolean/corner.rs
-          cargo test -p ryukei --release --lib --no-run --message-format=json 2>/tmp/err | tee /tmp/json | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 > /tmp/exe || true
-          if [ ! -s /tmp/exe ]; then tail -5 /tmp/err; grep '"level":"error"' /tmp/json | grep -o '"rendered":"[^}]*' | head -30; exit 1; fi
-          for t in 0 1 2 3; do FROM=$((t*400000)) timeout 1500 $(cat /tmp/exe) rv_two --nocapture > /tmp/p$t 2>&1 & done; wait; grep -h "RV\|panicked\|test result" /tmp/p?
-  cuts:
-    runs-on: ubuntu-latest
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
-      - name: build each kernel
-        run: |
-          mkdir bins; cp crates/ryukei/tests/rev2715.rs /tmp/; BASE=$(git merge-base origin/main a35ad65e8a7f241de153a66d514f5c21e5d7693e)
-          for v in M:$BASE E:a35ad65e8a7f241de153a66d514f5c21e5d7693e; do
-            n=${v%%:*}; git checkout -q -f ${v#*:}; cp /tmp/rev2715.rs crates/ryukei/tests/; touch crates/*/src/lib.rs
-            cargo test -p ryukei --release --test rev2715 --no-run --message-format=json 2>/tmp/err | tee /tmp/json | grep -o '"executable":"[^"]*rev2715[^"]*"' | cut -d'"' -f4 > /tmp/exe || true
-            if [ ! -s /tmp/exe ]; then tail -5 /tmp/err; grep '"level":"error"' /tmp/json | grep -o '"rendered":"[^}]*' | head -20; exit 1; fi
-            cp $(cat /tmp/exe) bins/$n; rm crates/ryukei/tests/rev2715.rs
-          done; sha256sum bins/*
-      - name: run
-        run: |
-          set +e; mkdir out; export WALK=1 RAYON_NUM_THREADS=1
-          for v in M E; do for q in 691 1142 2510 4442; do FROM=$q STEP=1 TO=$((q+1)) timeout 200 bins/$v --nocapture --test-threads=1 > out/$v-d$q.txt 2>&1; done; done
-          # families 1 and 4: two tools at once
-          for t in 0 1 2 3; do ( for v in M E; do for fam in 1 4; do FROM=$((20000+6*t+fam-20000%6)) STEP=24 TO=$((20000+6000)) timeout 1100 bins/$v --nocapture --test-threads=1 > out/$v-$fam-$t.txt 2>&1 || echo "EXIT $? $v $fam $t"; done; done ) & done; wait
-          grep -c '^R' out/*
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: out, path: out}
+          cp crates/ryukei/tests/rev2715.rs /tmp/; git checkout -q -f f0ef39320691b290d2f55d5e3fc2a1bd489294f0; cp /tmp/rev2715.rs crates/ryukei/tests/
+          cargo test -p ryukei --release --test rev2715 --no-run
+          export WALK=1 SAY=1; for q in 2510 4442 1142 20641 21619 22057 22390 23332 25084; do FROM=$q STEP=1 TO=$((q+1)) timeout 500 cargo test -q -p ryukei --release --test rev2715 -- --nocapture 2>&1 | grep -E "^L|[LXREV] $q " | cut -c1-1500; done
