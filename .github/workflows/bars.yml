@@ -1,8 +1,10 @@
 name: Bars
 
-# Scratch, never merged: one slow boolean of ryukei's fuzz_regressions, main (B) and #2803 (F) in turn on one machine.
+# Scratch, never merged: ryukei's whole release suite, and ryustep's, on a commit.
 on:
   workflow_dispatch:
+    inputs:
+      ref: { description: the commit to test, required: true }
 
 permissions:
   contents: read
@@ -11,24 +13,14 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  time:
-    name: time one boolean
+  suite:
+    name: suite of ${{ inputs.ref }}
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-        with: { path: s }
-      - uses: actions/checkout@v4
-        with: { path: B, ref: 30e45054c8f7d2f9f82444ca63bbc67770f3ba44 }
-      - uses: actions/checkout@v4
-        with: { path: F, ref: ffe492d24889f1b906446c553b86588dd83af9c2 }
-      - run: |
-          mkdir -p bins
-          for k in B F; do
-            cp s/sets/zz_runaway.rs $k/crates/ryukei/tests/
-            (cd $k; rustup toolchain install; cargo test -p ryukei --release --test zz_runaway --no-run)
-            cp $(ls -t $k/target/release/deps/zz_runaway-* | grep -v '\.d$' | head -1) bins/$k
-          done
-          sha256sum bins/*; lscpu | grep "Model name"
-      - timeout-minutes: 100
-        run: for k in B F B F; do echo "$k $(bins/$k --nocapture | grep ONE)"; done
+        with: { ref: "${{ inputs.ref }}" }
+      - run: rustup toolchain install; git log --oneline -1
+      - run: cargo test -p ryukei --release --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryustep --release --no-fail-fast
