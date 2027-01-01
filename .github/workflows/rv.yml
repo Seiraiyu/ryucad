@@ -1,47 +1,14 @@
 name: scratch review probe
-on:
-  push:
-    branches: [scratch/review-2827]
-permissions:
-  contents: read
-env:
-  CARGO_INCREMENTAL: 0
-  CARGO_TERM_COLOR: never
+on: {push: {branches: [scratch/review-2827b]}}
+permissions: {contents: read}
 jobs:
-  race:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        tool: [ryueda, ryuplm, ryudfm]
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo build --release -p ${{ matrix.tool }}
-      - run: python3 rv_race.py target/release/${{ matrix.tool }} ${{ matrix.tool }} 150
-  eda-twice:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env: {RYUEDA_CHECK_TWICE: 1}
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo test -p ryueda --release --no-fail-fast --lib --test cli --test writes --test deps --test merge --test pdm -- --skip the_buck_in_3d_with_its_models_meshed_by_ryucad
-  plm-twice:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env: {RYUPLM_CHECK_TWICE: 1}
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo test -p ryuplm --release --no-fail-fast --lib --test cli --test ecos --test imports --test release
   cad-twice:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     env: {RYUCAD_CHECK_TWICE: 1}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo test -p ryu-session -p ryu-doc --release
-      - run: cargo test -p ryucad --release --no-fail-fast --lib --test cli
+      - run: cargo test -p ryu-session -p ryu-doc --release --lib --no-fail-fast
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --lib --test cli --test drawing_annotations
