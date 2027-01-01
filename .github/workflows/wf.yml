@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       matrix:
-        branch: [scratch-wf-libtime-before, scratch-wf-libtime-after]
+        branch: [scratch-wf-libtime-before, scratch-wf-libtime-after, scratch-wf-slowed]
     steps:
       - uses: actions/checkout@v4
         with: { ref: "${{ matrix.branch }}" }
