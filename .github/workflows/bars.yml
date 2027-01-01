@@ -22,19 +22,12 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - n: corpus
-            cmd: |
-              sh scripts/fetch-corpus.sh; sh scripts/fetch-kicad.sh; export RAYON_NUM_THREADS=4; T=$PWD/target; R=$PWD/crates/ryustep/tests
-              DIRS="$R/corpus:$R/data/occt" timeout 20m ./PIN --nocapture > out/committed.txt 2>&1 || echo "committed stopped"
-              mkdir -p /tmp/small; DIRS="$T/corpus" MOST=60000000 timeout 90m ./PIN --nocapture > out/pinned.txt 2>&1 || echo "pinned stopped"
-              DIRS="$T/kicad" PARTS=12 MOST=20000000 timeout 90m ./PIN --nocapture > out/kicad.txt 2>&1 || echo "kicad stopped"
-              DIRS="$T/corpus/voron" timeout 90m ./PIN --nocapture > out/voron.txt 2>&1 || echo "voron stopped"
-              grep -ah "TOTAL\|SKIP\|BODY\|panicked" out/*.txt | head -300; grep -ac FILE out/*.txt
           - n: second
             cmd: |
               for i in 0 1 2 3; do (FROM=$i TO=4800 STEP=4 timeout 200m ./SEC second --nocapture --test-threads=1 > out/second.$i 2>&1 || echo "second $i stopped") & done; wait
               for i in 0 1; do (FROM=$((i*2000)) TO=$((i*2000+2000)) timeout 60m ./SEC fillets --nocapture --test-threads=1 > out/fillets.$i 2>&1 || echo "fillets $i stopped") & done
               for i in 0 1; do (FROM=$i TO=1200 STEP=2 TRIP=1 timeout 60m ./SEC second --nocapture --test-threads=1 > out/trip.$i 2>&1 || echo "trip $i stopped") & done; wait
+              for i in 0 1 2 3; do (FROM=$i TO=60000 STEP=4 timeout 45m ./SEC tiny --nocapture --test-threads=1 > out/tiny.$i 2>&1 || echo "tiny $i stopped") & done; wait
               grep -ah "TALLY\|panicked" out/*; grep -ahE "^D |D [a-z0-9]+ .*->|LEFT|SAMEWRONG" out/* | head -400
           - n: first
             cmd: |
