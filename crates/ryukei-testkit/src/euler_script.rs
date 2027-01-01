@@ -20,7 +20,7 @@
 //! leave its topology valid.
 
 use ryukei::Error;
-use ryukei::check::{Fault, check};
+use ryukei::check::{Fault, unsound};
 use ryukei::euler::{self, Corner};
 use ryukei::geom::{Circle, Curve, Frame, Line, Point3, Rigid, Surface, Vector3};
 use ryukei::name::{Journal, OpKey};
@@ -269,15 +269,13 @@ pub struct Step {
     pub undo: Option<Undo>,
 }
 
-/// What [`check`] finds wrong, but for [`Fault::NoArea`]: the generator
+/// What [`unsound`] finds: [`ryukei::check::check`] but for `NoArea`, since the generator
 /// judges a face with straight edges whole, by [`MIN_AREA`], and never a
 /// slit alone or a face beside a circle, so it may close a loop along its
 /// own line. It can't be taught to without moving the determinism golden,
 /// which holds its choices.
 pub fn faults(b: &Body) -> Vec<Fault> {
-    let mut out = check(b);
-    out.retain(|f| !matches!(f, Fault::NoArea { .. }));
-    out
+    unsound(b)
 }
 
 /// Picks one operator and applies it where it keeps the body valid.
