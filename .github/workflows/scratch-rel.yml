@@ -1,0 +1,26 @@
+name: Scratch ryueda 29 pinned counts
+on:
+  push:
+    branches: [scratch/ryueda-29-2761m]
+permissions:
+  contents: read
+jobs:
+  pins:
+    name: pins ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - {name: "2761"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - run: |
+          sh scripts/fetch-import-corpus.sh --no-kicad
+          export RYUEDA_REQUIRE_ALTIUM=1 UPDATE_MANIFEST=1
+          cargo test -p ryueda --release --no-fail-fast --test import_corpus -- --ignored --test-threads=1 pinned_projects_import pinned_altium || echo SUITE-TESTS-FAILED
+          echo MANIFEST-DIFF; git diff -- crates/ryueda/tests/import
