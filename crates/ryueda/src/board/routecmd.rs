@@ -3082,15 +3082,16 @@ mod added_tests {
             )
         };
         assert_eq!(
-            added_errors::<super::super::drc::Finding>(&[], &[under(Severity::Error)], &ours).len(),
+            added_errors::<super::super::drc::Finding, _>(&[], &[under(Severity::Error)], &ours)
+                .len(),
             1
         );
         assert!(
-            added_errors::<super::super::drc::Finding>(&[], &[under(Severity::Warning)], &ours)
+            added_errors::<super::super::drc::Finding, _>(&[], &[under(Severity::Warning)], &ours)
                 .is_empty()
         );
         assert_eq!(
-            new_errors::<crate::board::drc::Finding>(&[], &[under(Severity::Error)]).len(),
+            new_errors::<crate::board::drc::Finding, _>(&[], &[under(Severity::Error)]).len(),
             1
         );
     }

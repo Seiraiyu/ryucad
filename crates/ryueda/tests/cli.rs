@@ -31407,11 +31407,16 @@ fn past_the_cap(p: &Pair) -> String {
 fn a_write_is_refused_an_error_past_the_cap() {
     let p = Pair::breakout();
     past_the_cap(&p);
-    let at = ["--at", "5,5", "--drill", "0.3"];
-    let add = |id: &str| [&["board", "hole", "add", "main"][..], &at, &["--id", id]].concat();
     // `a0000` is listed, before the others.
-    p.fails(&add("a0000"), "route_blocked", 1);
-    p.fails(&add("z0000"), "route_blocked", 1);
+    for id in ["a0000", "z0000"] {
+        p.fails(
+            &[
+                "board", "hole", "add", "main", "--at", "5,5", "--drill", "0.3", "--id", id,
+            ],
+            "route_blocked",
+            1,
+        );
+    }
 }
 
 /// So is one the router's own check judges: a via moved to the board's edge,
