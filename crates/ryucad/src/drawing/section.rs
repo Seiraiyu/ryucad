@@ -480,10 +480,11 @@ enum Refused {
 
 /// `made`, unless its body fails the kernel's check, which a release
 /// build's boolean runs on its topology alone. As `rebuild::finish` does
-/// for a feature.
+/// for a feature, a face of no area the solid came with is passed over
+/// (#2425).
 fn sound(made: std::result::Result<(Body, Vec<FaceId>), ryukei::Error>) -> Made {
     let (body, caps) = made.map_err(Refused::Kernel)?;
-    let faults = ryukei::check::check(&body);
+    let faults = ryukei::check::unsound(&body);
     if faults.is_empty() {
         Ok((body, caps))
     } else {
@@ -917,5 +918,64 @@ mod tests {
         assert_eq!(e.code, Code::DrawingViewFailed);
         assert_eq!(e.details["reason"], "invalid_body");
         assert!(!e.details["faults"].as_array().unwrap().is_empty(), "{e:?}");
+    }
+
+    /// `body` with a 1 µm slit beside `edge`, a face of no area between two
+    /// edges on one line, as a solid of Voron's V0.2 has (#2425).
+    fn slit(body: &Body, edge: ryukei::topo::EdgeId) -> Body {
+        use ryukei::euler::{Corner, mef, semv};
+        let key = |k: u128| OpKey(0x2425 + k);
+        let mut b = body.clone();
+        let whole = b.edge(edge).unwrap().clone();
+        let curve = b.curve(whole.curve).unwrap().clone();
+        let from = whole.interval[0] + 2e-3;
+        let t = [from, from + 1e-6];
+        let (s, _) = semv(&mut b, key(0), edge, t[0], curve.point(t[0])).unwrap();
+        semv(&mut b, key(1), s.edge, t[1], curve.point(t[1])).unwrap();
+        let short = b
+            .edges()
+            .find(|&e| {
+                let e = b.edge(e).unwrap();
+                e.curve == whole.curve && e.interval == t
+            })
+            .expect("the short edge");
+        let fin = b.edge_fins(short).next().unwrap();
+        let (next, sense) = (b.fin(fin).unwrap().next, b.fin(fin).unwrap().sense);
+        let (start, end) = match sense {
+            ryukei::topo::Sense::Forward => (fin, next),
+            ryukei::topo::Sense::Reversed => (next, fin),
+        };
+        let (start, end) = (Corner::Before(start), Corner::Before(end));
+        mef(&mut b, key(2), start, end, whole.curve, t).unwrap();
+        ryukei::pcurve::fill(&mut b).unwrap();
+        b
+    }
+
+    /// #2425: a solid given with a face of no area has its section drawn,
+    /// wherever the slit is, the face kept or cut away.
+    #[test]
+    fn a_solid_given_with_a_slit_is_still_cut() {
+        let (_dir, mut s, mut plans, at) = boxed();
+        let (b, pose, _) = plans[at].1[0].clone();
+        let super::super::Extra::Section(c) = &plans[at].0.extra else {
+            unreachable!()
+        };
+        let work = ryukei::work::Work::unlimited();
+        let mut kept = None;
+        for e in b.body.edges() {
+            let mut built = (*b).clone();
+            built.body = slit(&b.body, e);
+            built.hash = format!("slit {e:?}");
+            assert!(ryukei::check::unsound(&built.body).is_empty());
+            let (cut, _) = cut_one(&built, &pose, &c.how, c.normal, 1.0, &work).unwrap();
+            let flat = !check(&cut).is_empty();
+            assert!(sound(Ok((cut, Vec::new()))).is_ok(), "{e:?}");
+            if flat {
+                kept = Some(Arc::new(built));
+            }
+        }
+        plans[at].1[0].0 = kept.expect("a slit on the side the section keeps");
+        cut_all(&mut s, &mut plans).unwrap();
+        assert!(plans[at].0.failed.is_none(), "{:?}", plans[at].0.failed);
     }
 }

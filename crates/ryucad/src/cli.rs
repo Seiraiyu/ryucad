@@ -9490,7 +9490,14 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
     for root in projects {
         let at = root.display();
         match server::handle_safely(&mut None, None, None, &root, Request::MergeStatus {}) {
-            Ok(a) if a.result["clean"] == true => {}
+            Ok(a) if a.result["clean"] == true => {
+                // Said, and no reason to stop the commit: after it there is
+                // no merge left to ask about.
+                for w in a.result["warnings"].as_array().into_iter().flatten() {
+                    let said = w["message"].as_str().unwrap_or_default();
+                    eprintln!("ryucad: warning: in {at}: {}", redact(said));
+                }
+            }
             Ok(a) => {
                 failed = true;
                 let list = a.result["conflicts"]
@@ -10969,7 +10976,9 @@ mod tests {
         if !cfg!(debug_assertions) || std::env::var_os(ryucad::error::details::RECORD).is_some() {
             return;
         }
-        let bad = Error::new(Code::LabelNotFound, "x").with("colour", "red");
+        // Set whole, past `with`, which would refuse it first (#2848).
+        let mut bad = Error::new(Code::LabelNotFound, "x");
+        bad.details = serde_json::json!({"colour": "red"});
         let panic = std::panic::catch_unwind(|| finish(Err(bad), Vec::new(), false)).unwrap_err();
         assert!(panic.downcast_ref::<String>().unwrap().contains("`colour`"));
     }

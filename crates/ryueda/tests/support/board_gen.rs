@@ -629,7 +629,9 @@ fn rules_of(
             let scope = if k % 2 == 0 {
                 json!({"kind": "plane"})
             } else {
-                json!({"all": [{"kind": "pour"}, {"net": format!("c{k}/n*")}]})
+                // A channel the board has, or the rule would be dead (#2837).
+                let own = k as usize % s.channels;
+                json!({"all": [{"kind": "pour"}, {"net": format!("c{own}/n*")}]})
             };
             r["scoped"][format!("plane{k}")] = json!({"priority": 32 + k, "scope": scope,
                 "set": {"plane_clearance_nm": c, "connect": {"spokes": 4, "angle": 45}}});

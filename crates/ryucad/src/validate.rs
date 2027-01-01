@@ -275,6 +275,142 @@ fn unmerged(
     (conflicts, unstaged)
 }
 
+/// The path to `to` from the folder `from`, both relative to the work
+/// tree (`from` is `""`, or ends in `/`): `../cad/ryucad.json`.
+fn path_from(from: &str, to: &str) -> String {
+    let (mut from, mut to) = (from, to);
+    while let (Some((a, f)), Some((b, t))) = (from.split_once('/'), to.split_once('/'))
+        && a == b
+    {
+        (from, to) = (f, t);
+    }
+    "../".repeat(from.matches('/').count()) + to
+}
+
+/// A side's version of a file left where the project was, as
+/// [`left_behind`] shows it: [`shown`], but an imported file, which may be
+/// many megabytes, by its hash.
+fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
+    if crate::doc::import::is_import_path(path) {
+        return bytes.map(|b| json!({"blake3": blake3::hash(b).to_hex().to_string()}));
+    }
+    shown(bytes)
+}
+
+/// The folders a side of the merge moved the project in `working` from
+/// ([`crate::git::moved_from`]), and whether its ID says so.
+fn moved_from(
+    repo: &Repo,
+    state: &MergeState,
+    working: &crate::activity::Files,
+) -> Result<(Vec<String>, bool)> {
+    let manifest = working
+        .get(crate::doc::project::MANIFEST)
+        .and_then(|b| json_of(b));
+    let project = manifest.as_ref().and_then(|m| m["project"].as_str());
+    crate::git::moved_from(repo, state, project)
+}
+
+/// A warning for each folder a side moved the project from where the merge
+/// left files the other side added or changed (#2894): Git merges those
+/// with no conflict, or someone staged them there, and the project doesn't
+/// have them. Files the project now has as they are there don't count. It
+/// isn't a conflict, so it stops no merge.
+fn left_warnings(
+    repo: &Repo,
+    state: &MergeState,
+    working: &crate::activity::Files,
+    folders: &[String],
+    known: bool,
+) -> Result<Vec<Value>> {
+    let was = if known { "was" } else { "may have been" };
+    let mut out = Vec::new();
+    for folder in folders {
+        let mut files = Vec::new();
+        for (rel, bytes) in repo.staged_in(folder)? {
+            let path = format!("{folder}{rel}");
+            let same = |b: &[u8]| crate::git::same_text(b, &bytes);
+            if working.get(&rel).is_some_and(|b| same(b)) {
+                continue;
+            }
+            let at = |commit: &str| repo.file_at(commit, &path);
+            let before = state.base.as_deref().map(at).transpose()?.flatten();
+            let brought = at(&state.ours)?.is_some() || at(&state.theirs)?.is_some();
+            if brought && !before.is_some_and(|b| same(&b)) {
+                files.push(path_from(repo.prefix(), &path));
+            }
+        }
+        if files.is_empty() {
+            continue;
+        }
+        let mut named = files.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        if files.len() > 5 {
+            named += &format!(" and {} more", files.len() - 5);
+        }
+        let e = Error::new(
+            Code::MergeFilesLeft,
+            format!(
+                "the merge leaves {} file(s) in the folder this project {was} in before it, which the project doesn't have: {named} (move what it needs into the project with `git mv`, or `git rm` them)",
+                files.len()
+            ),
+        );
+        out.push(json!(e.with("files", files)));
+    }
+    Ok(out)
+}
+
+/// The project's files Git left unmerged in a folder it was in before one
+/// side of the merge moved it ([`crate::git::moved_from`], #2886), each by
+/// its path from the project now (`../cad/parts/p/part.json`): the change
+/// it holds isn't in the project. ryucad writes nothing outside the
+/// project, so these have no choices: the change is made again in the
+/// project, and the file `git rm`ed. Listed until Git has it settled,
+/// whether or not the file is still there.
+fn left_behind(repo: &Repo, folders: &[String], known: bool) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    let was = if known { "was" } else { "may have been" };
+    for folder in folders {
+        for (rel, u) in repo.unmerged_in(folder)? {
+            // Gone from both sides, as when each moved the project somewhere
+            // else: nobody's change is left here.
+            let gone = u.ours.is_none() && u.theirs.is_none();
+            if gone || !crate::doc::project::project_file(&rel) {
+                continue;
+            }
+            let path = path_from(repo.prefix(), &format!("{folder}{rel}"));
+            let (kind, by) = match (&u.ours, &u.theirs) {
+                (None, _) => ("modify_delete", Some(("ours", "theirs"))),
+                (_, None) => ("modify_delete", Some(("theirs", "ours"))),
+                _ => ("merge_unparsed", None),
+            };
+            let what = by.map_or_else(
+                || "changed on both sides".to_owned(),
+                |(by, other)| format!("moved or deleted by {by} and changed by {other}"),
+            );
+            let mut x = conflict(
+                format!("{path}#"),
+                kind,
+                vec![path.clone()],
+                concerns(&rel, ""),
+                "both",
+                format!(
+                    "{path} is in the folder this project {was} in before the merge, {what}, so the merge didn't bring that change here: make it in {rel}, then `git rm` {path}"
+                ),
+            );
+            if let Some((by, _)) = by {
+                x["deleted_by"] = json!(by);
+            }
+            for (k, side) in [("base", &u.base), ("ours", &u.ours), ("theirs", &u.theirs)] {
+                if let Some(s) = side_shown(&rel, side.as_deref()) {
+                    x[k] = s;
+                }
+            }
+            out.push(x);
+        }
+    }
+    Ok(out)
+}
+
 /// The features a part's `part.json` lists in `files`, if it reads.
 fn listed(files: &crate::activity::Files, part: &str) -> Option<Vec<String>> {
     let v = json_of(files.get(&format!("parts/{part}/part.json"))?)?;
@@ -1421,10 +1557,16 @@ fn compute(session: &mut Session) -> Result<Value> {
     let sides = Sides { ours, theirs, base };
     session.learn_from_revisions();
     stage.step(|| "merged".into())?;
-    let found = findings(session, None, &working, &paths, staged, &sides, true)?;
+    let mut found = findings(session, None, &working, &paths, staged, &sides, true)?;
     drop(stage);
+    let (folders, known) = moved_from(&repo, &state, &working)?;
+    let warnings = left_warnings(&repo, &state, &working, &folders, known)?;
+    found.conflicts.extend(left_behind(&repo, &folders, known)?);
+    found
+        .conflicts
+        .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     let commit = |c: Option<&String>| json!({ "commit": c });
-    Ok(json!({
+    let mut v = json!({
         "step": state.step.as_str(),
         "ours": commit(Some(&state.ours)),
         "theirs": commit(Some(&state.theirs)),
@@ -1434,7 +1576,11 @@ fn compute(session: &mut Session) -> Result<Value> {
         "already_failing": found.already,
         "unstaged": found.unstaged,
         "untracked": untracked,
-    }))
+    });
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
+    Ok(v)
 }
 
 /// A merge's three sides, rebuilt.
@@ -1873,7 +2019,13 @@ pub fn resolve(
                 let name = found["concerns"]["property"].as_str().unwrap_or_default();
                 set_property(&mut files, &path, name, x)?;
             }
-            ("modify_delete" | "merge_unparsed", side @ ("ours" | "theirs")) => {
+            // One left where the project was before (`left_behind`) offers no
+            // side: it is outside the project, where nothing is written.
+            ("modify_delete" | "merge_unparsed", side @ ("ours" | "theirs"))
+                if found["choices"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|x| x == side)) =>
+            {
                 let commit = if side == "ours" {
                     &state.ours
                 } else {
@@ -2067,6 +2219,20 @@ pub(crate) mod tests {
         )
         .unwrap();
         m.commit("ours");
+    }
+
+    #[test]
+    fn a_path_from_a_project_to_where_it_was() {
+        for (from, to, want) in [
+            ("mech/", "cad/ryucad.json", "../cad/ryucad.json"),
+            ("mech/", "ryucad.json", "../ryucad.json"),
+            ("", "cad/ryucad.json", "cad/ryucad.json"),
+            ("a/mech/", "a/cad/ryucad.json", "../cad/ryucad.json"),
+            ("a/b/", "b/ryucad.json", "../../b/ryucad.json"),
+            ("a/b/", "a/ryucad.json", "../ryucad.json"),
+        ] {
+            assert_eq!(path_from(from, to), want, "{from} {to}");
+        }
     }
 
     #[test]

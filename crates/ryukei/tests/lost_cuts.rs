@@ -324,8 +324,10 @@ fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
 /// first has a corner 35 nm outside a sphere of 36 mm, the second an edge
 /// along it 0.7 micrometres outside, the third a corner 19 nm outside; the
 /// fourth is a post square to the sphere, its lid's corners half a
-/// micrometre out. The last stands 0.6 mm out of its sphere: a union
-/// dropped it and an intersection gave it back whole.
+/// micrometre out. The fifth stands 0.6 mm out of its sphere: a union
+/// dropped it and an intersection gave it back whole. The last is a post
+/// again, its lid's corners 37 nm out, whose cuts lie on the box's own edges
+/// and so on no face of it (#2580).
 #[test]
 fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
     // Radius, size, corner, and the box's x and z.
@@ -416,6 +418,26 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
                 -0.09257518542243716,
             ],
             [0.7007442435306661, -0.5961755810620653, 0.3918318283446911],
+            3,
+        ),
+        (
+            0.04258448981281034,
+            [
+                0.00023598959516925295,
+                0.00011835187491951144,
+                0.0001637155063194805,
+            ],
+            [
+                0.004260519247395004,
+                -0.009049987213527042,
+                0.041150265516940294,
+            ],
+            [0.09825433245594428, -0.2134392980098014, 0.9720029589557431],
+            [
+                -0.877631977641449,
+                -0.47905173525775174,
+                -0.016478676151201174,
+            ],
             3,
         ),
     ];

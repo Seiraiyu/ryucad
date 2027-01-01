@@ -14539,6 +14539,33 @@ fn rules_explain_answers_a_holes_clearance() {
         it["inner_hole_clearance"]["value_nm"].as_i64().unwrap() > 0,
         "{v}"
     );
+    assert_eq!(it["plated"], h["plated"], "{v} {h}");
+    // A plated hole of no part says so, with its net (#2890).
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        id,
+        "--at",
+        "-20,-20",
+        "--drill",
+        "0.8",
+        "--plated",
+        "--pad",
+        "1.4",
+        "--net",
+        "rail:gnd",
+        "--id",
+        "zz",
+        "--allow-errors",
+    ]);
+    let v = p.ok(&["board", "rules", "explain", id, "hole/zz"]);
+    let it = &v["items"][0];
+    assert_eq!(
+        (&it["plated"], &it["net"]),
+        (&json!(true), &json!("rail:gnd")),
+        "{v}"
+    );
 }
 
 fn searched_round_start() -> Pair {

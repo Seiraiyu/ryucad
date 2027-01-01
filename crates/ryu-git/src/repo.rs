@@ -594,6 +594,13 @@ impl<L: Layout> Repo<L> {
     /// The project's files Git left unmerged in the index, by path relative
     /// to the project, with each side's version.
     pub fn unmerged(&self) -> Result<BTreeMap<String, Unmerged>> {
+        self.unmerged_in(&self.prefix)
+    }
+
+    /// [`Repo::unmerged`] for the folder `prefix` of the work tree (`""`,
+    /// or ending in `/`), by path relative to it: where a project was
+    /// before a merge moved it.
+    pub fn unmerged_in(&self, prefix: &str) -> Result<BTreeMap<String, Unmerged>> {
         use gix::index::entry::Stage;
         let mut out: BTreeMap<String, Unmerged> = BTreeMap::new();
         // A repository with no index yet has nothing unmerged.
@@ -606,7 +613,7 @@ impl<L: Layout> Repo<L> {
                 continue;
             }
             let path = e.path(&index).to_string();
-            let Some(rel) = path.strip_prefix(&self.prefix) else {
+            let Some(rel) = path.strip_prefix(prefix) else {
                 continue;
             };
             let bytes = Some(self.read(e.id)?);
@@ -618,6 +625,35 @@ impl<L: Layout> Repo<L> {
                 Stage::Unconflicted => {}
             }
         }
+        Ok(out)
+    }
+
+    /// The product's files the index holds settled in the folder `prefix`
+    /// of the work tree (`""`, or ending in `/`), by path relative to it.
+    pub fn staged_in(&self, prefix: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+        use gix::index::entry::Stage;
+        let mut out = BTreeMap::new();
+        let Ok(index) = self.repo.open_index() else {
+            return Ok(out);
+        };
+        for e in index.entries() {
+            let path = e.path(&index).to_string();
+            if let Some(rel) = path.strip_prefix(prefix)
+                && e.stage() == Stage::Unconflicted
+                && L::project_file(rel)
+            {
+                out.insert(rel.to_owned(), self.read(e.id)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every folder with the product's manifest in the commit `id` (hex),
+    /// relative to the work tree: `""`, or ending in `/`.
+    pub fn projects_at(&self, id: &str) -> Result<Vec<String>> {
+        let tree = self.commit(id)?.tree_id().map_err(git_error)?.detach();
+        let mut out = Vec::new();
+        manifests::<L>(&self.repo, tree, "", &mut out)?;
         Ok(out)
     }
 
