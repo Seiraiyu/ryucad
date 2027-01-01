@@ -2966,58 +2966,66 @@ pub(crate) mod tests {
         )
     }
 
-    /// #2930: a track a hole cuts in two, whose far half joins two tracks
-    /// of other nets lying too close. Joined they are a short and no gap;
+    /// #2930: a track a hole cuts in two, one half of which joins two
+    /// tracks lying too close. Joined they are a short and no gap;
     /// apart, a gap again. The kept check says so at each step, as the
     /// edit's track has both its halves' islands read.
     #[test]
-    fn a_track_cut_in_two_joins_what_its_far_half_touches() {
+    fn a_track_cut_in_two_joins_what_either_half_touches() {
         use crate::board::shapes::tests::placed_on;
         use crate::error::Code;
         const MM: i64 = 1_000_000;
-        let (_d0, p0, id) = placed_on(2, &[]);
-        let [a, b] = two_nets(&drc::check(&p0, &p0.boards[&id]).unwrap());
-        let y = 30 * MM;
-        let mut files: std::collections::BTreeMap<String, String> = [
-            ("holes/h", hole_file([15 * MM, y], MM)),
-            // 50 um apart, both crossed by the far half.
-            (
-                "tracks/m1",
-                track_file(&a, [18 * MM, y - MM], [18 * MM, y + MM]),
-            ),
-            (
-                "tracks/m2",
-                track_file(&b, [18 * MM + 250_000, y - MM], [18 * MM + 250_000, y + MM]),
-            ),
-        ]
-        .into_iter()
-        .map(|(k, v)| (format!("boards/b/{k}.json"), v))
-        .collect();
-        let cut = track_file(&a, [10 * MM, y], [20 * MM, y]);
-        let list = |f: &std::collections::BTreeMap<String, String>| -> Vec<(String, String)> {
-            f.clone().into_iter().collect()
-        };
-        let (_d1, p1, _) = placed_on(2, &list(&files));
-        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
-        let near = |c: &BoardCheck| {
-            c.findings
-                .iter()
-                .any(|f| f.code == Code::DrcClearance && f.refs == ["b:track/m1", "b:track/m2"])
-        };
-        assert!(near(live.check()));
-        let path = "boards/b/tracks/a1.json";
-        for on in [true, false, true, false] {
-            if on {
-                files.insert(path.to_owned(), cut.clone());
-            } else {
-                files.remove(path);
+        // Either half may be the track's first piece.
+        for at in [12 * MM, 18 * MM] {
+            let (_d0, p0, id) = placed_on(2, &[]);
+            let [a, b] = two_nets(&drc::check(&p0, &p0.boards[&id]).unwrap());
+            let y = 30 * MM;
+            let mut files: std::collections::BTreeMap<String, String> = [
+                ("holes/h", hole_file([15 * MM, y], MM)),
+                // 50 um apart, both crossed by one half.
+                ("tracks/m1", track_file(&a, [at, y - MM], [at, y + MM])),
+                (
+                    "tracks/m2",
+                    track_file(&b, [at + 250_000, y - MM], [at + 250_000, y + MM]),
+                ),
+            ]
+            .into_iter()
+            .map(|(k, v)| (format!("boards/b/{k}.json"), v))
+            .collect();
+            let cut = track_file(&a, [10 * MM, y], [20 * MM, y]);
+            let list = |f: &std::collections::BTreeMap<String, String>| -> Vec<(String, String)> {
+                f.clone().into_iter().collect()
+            };
+            let (_d1, p1, _) = placed_on(2, &list(&files));
+            let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+            let near = |c: &BoardCheck| {
+                c.findings
+                    .iter()
+                    .any(|f| f.code == Code::DrcClearance && f.refs == ["b:track/m1", "b:track/m2"])
+            };
+            assert!(near(live.check()));
+            let path = "boards/b/tracks/a1.json";
+            for on in [true, false, true, false] {
+                if on {
+                    files.insert(path.to_owned(), cut.clone());
+                } else {
+                    files.remove(path);
+                }
+                let (_d, p, _) = placed_on(2, &list(&files));
+                let bf = &p.boards[&id];
+                assert_eq!(live.update(&p, bf).unwrap(), Update::Edited);
+                let fresh = drc::check(&p, bf).unwrap();
+                assert_eq!(
+                    near(&fresh),
+                    !on,
+                    "a fresh check, at {at}, the track there: {on}"
+                );
+                assert_eq!(
+                    said(live.check()),
+                    said(&fresh),
+                    "at {at}, the track there: {on}"
+                );
             }
-            let (_d, p, _) = placed_on(2, &list(&files));
-            let bf = &p.boards[&id];
-            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited);
-            let fresh = drc::check(&p, bf).unwrap();
-            assert_eq!(near(&fresh), !on, "a fresh check, the track there: {on}");
-            assert_eq!(said(live.check()), said(&fresh), "the track there: {on}");
         }
     }
 
