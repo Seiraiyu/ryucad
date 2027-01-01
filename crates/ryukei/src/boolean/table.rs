@@ -1377,7 +1377,7 @@ fn triple_points(
                             point,
                             face: f,
                             slide,
-                            steep: slide * STEEP <= tol,
+                            steep: tol <= crate::tol::TOUCH_TOLERANCE && slide * STEEP <= tol,
                         });
                     }
                 }
@@ -1411,10 +1411,11 @@ fn slide(curve: &Curve, surface: &Surface, p: Point3, uv: Point2, tol: f64) -> f
 /// crossing to be taken for another stretch's. A curve that leaves a
 /// surface at sine `s` comes back to it no nearer than `2 s r`, `r` the
 /// radius of its curvature against the surface's. Two points of the same
-/// three faces are on each of their curves, so at this sine they are
-/// `r / 10` apart, and two crossings known to `tol / s` each, 0.4 µm
-/// between them at the resolution, can't be of two points unless `r` is
-/// under 4 µm.
+/// three faces are on each of their curves, so two crossings at this sine,
+/// each known to `tol / s`, can't be of two points unless `r` is under
+/// `tol / s²`, 400 `tol`: 4 µm at the resolution. Past
+/// [`crate::tol::TOUCH_TOLERANCE`] (a tolerant body's tubes, where it
+/// would reach millimetres) no crossing is.
 const STEEP: f64 = 0.05;
 
 /// A stretch's hits on a third face's surface, where the search over its
