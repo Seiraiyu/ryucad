@@ -3,10 +3,10 @@
 
 use proptest::collection::vec;
 use proptest::prelude::*;
-use ryukei::check::{check, check_topology};
+use ryukei::check::check_topology;
 use ryukei::name::OpKey;
 use ryukei::topo::Body;
-use ryukei_testkit::euler_script::{Bytes, Pool, start, valid_step, wild_step};
+use ryukei_testkit::euler_script::{Bytes, Pool, faults, start, valid_step, wild_step};
 
 /// The body after `compact`, without names.
 fn shape(b: &Body) -> String {
@@ -35,7 +35,7 @@ proptest! {
             if let Some(step) = valid_step(&mut b, OpKey(1000 + n), &mut bytes) {
                 // New fins have no pcurves until someone gives them theirs.
                 ryukei::pcurve::fill(&mut b).unwrap();
-                let faults = check(&b);
+                let faults = faults(&b);
                 prop_assert!(faults.is_empty(), "after {} (step {n}): {faults:?}", step.op);
             }
         }
@@ -98,5 +98,5 @@ fn every_operator_runs() {
         assert!(seen.contains(op), "{op} never ran: {seen:?}");
     }
     ryukei::pcurve::fill(&mut b).unwrap();
-    assert_eq!(check(&b), []);
+    assert_eq!(faults(&b), []);
 }

@@ -71,6 +71,7 @@ pub mod routeworld;
 pub mod rulecmd;
 pub mod rules;
 pub mod scene;
+pub mod scopes;
 pub mod select;
 pub mod shapes;
 pub(crate) mod silkguard;

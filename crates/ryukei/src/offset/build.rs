@@ -4,7 +4,7 @@
 use super::classify::Plan;
 use super::edges::{EdgeGeo, NewCurve};
 use super::vertices::{FillEnd, Part, VUse, VertexGeo};
-use crate::check::{Fault, check, check_faces_in, newly_folded};
+use crate::check::{Fault, check_faces_in, newly_folded, unsound};
 use crate::geom::{Curve, Curve2, Surface};
 use crate::layout::{self, Boundary, BuildError, Layout, Use};
 use crate::name::Derive;
@@ -865,7 +865,7 @@ pub(crate) fn pcurves(body: &mut Body, meter: &crate::work::Meter) -> Result<(),
 /// meeting only where they share edges, and then no edge meeting itself
 /// that didn't in `input` (asked last, so an input's fold changes nothing).
 pub(crate) fn judge(body: &Body, input: &Body, meter: &crate::work::Meter) -> Result<(), Error> {
-    let faults = check(body);
+    let faults = unsound(body);
     if let Some(f) = faults.first() {
         let at = body
             .faces()

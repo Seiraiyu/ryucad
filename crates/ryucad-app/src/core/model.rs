@@ -14,6 +14,7 @@ use ryucad::mesh::{Quality, WireBody};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// A feature as the last rebuild left it.
@@ -1101,6 +1102,9 @@ pub struct Model {
     /// ([`Model::take_mesh`]), oldest first: each generation, and the keys
     /// that show the body ([`Model::arrived`]).
     arrivals: Vec<(u64, Vec<BodyKey>)>,
+    /// The latest generation [`Model::arrived`] was asked from: what came
+    /// by then has been taken, and goes when the next mesh comes.
+    taken: AtomicU64,
     /// Bumped whenever only where occurrences sit changed (an explode, a
     /// playing motion): the picker follows it, the tree doesn't (#1515).
     pub poses: u64,
@@ -1651,6 +1655,9 @@ impl Model {
         if self.arrivals.last().is_some_and(|a| a.0 != self.generation) {
             self.arrivals.clear();
         }
+        let taken = *self.taken.get_mut();
+        let gone = self.arrivals.partition_point(|a| a.0 <= taken);
+        self.arrivals.drain(..gone);
         self.generation += 1;
         self.quiet += u64::from(quiet);
         self.arrivals.push((self.generation, showing));
@@ -1660,8 +1667,11 @@ impl Model {
     /// The bodies whose meshes came since `generation`, when nothing else
     /// moved it: what a picker made then takes
     /// ([`crate::core::pick::Picker::take_arrived`]). `None` when
-    /// something else did, or nothing came.
+    /// something else did, or nothing came, or what came first was let go:
+    /// what comes by a generation goes once it is asked from that one or a
+    /// later one, so that not every key that ever came is kept.
     pub fn arrived(&self, generation: u64) -> Option<impl Iterator<Item = &BodyKey>> {
+        self.taken.fetch_max(generation, Ordering::Relaxed);
         let n = usize::try_from(self.generation.checked_sub(generation)?).ok()?;
         let since = self.arrivals.get(self.arrivals.len().checked_sub(n)?..)?;
         // Generations only rise, so these two being in place the rest are.
@@ -3451,6 +3461,36 @@ mod tests {
         assert_eq!(m.missing_faces(), [(&key("frame", "b1/s"), 2)]);
         m.remove_part("frame");
         assert!(m.missing_faces().is_empty());
+    }
+
+    #[test]
+    fn what_came_and_was_taken_is_let_go() {
+        // #2474: the keys of the meshes a picker took aren't kept for the
+        // rest of the session.
+        let mut m = Model::default();
+        m.apply_part(&report(&[("s", Some("1"))]));
+        let body = || WireBody {
+            feature: "s".into(),
+            hash: "1".into(),
+            mesh: Err("none".into()),
+        };
+        let mut seen = m.generation;
+        for batch in 1..=4 {
+            for _ in 0..batch {
+                assert!(m.take_mesh("p", body()));
+            }
+            // All that came since, and no more than one batch before it.
+            assert_eq!(m.arrived(seen).unwrap().count(), batch);
+            assert!(m.arrivals.len() < 2 * batch, "{}", m.arrivals.len());
+            // Asked again from before, it is still there.
+            assert_eq!(m.arrived(seen).unwrap().count(), batch);
+            seen = m.generation;
+            assert!(m.arrived(seen).is_none(), "nothing since");
+        }
+        // What was let go isn't said to have come: a new picker is made.
+        assert!(m.take_mesh("p", body()));
+        assert_eq!(m.arrivals.len(), 1);
+        assert!(m.arrived(seen - 1).is_none());
     }
 
     #[test]

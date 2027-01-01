@@ -267,7 +267,7 @@ pub fn brief(
         covered["board"] = json!({
             "drc": {"pads": s.pads.len(), "tracks": s.tracks.len(), "vias": s.vias.len(),
                     "holes": s.holes.len(), "pours": s.pours.len(),
-                    "findings": check.findings.len()},
+                    "findings": check.findings.len() + check.cut().values().sum::<usize>()},
             "si": {"channels": p.boards[bid].channels.len(), "findings": si.len()},
             "pi": {"rails": rails.len(),
                    "solved": rails.iter().filter(|r| r["solved"] == true).count(),
@@ -297,6 +297,10 @@ pub fn brief(
             },
             "waivers": waivers,
         });
+        // #2853: what DRC's cap left out of `drc`.
+        if !check.truncated.is_empty() {
+            out["board"]["truncated"] = json!(check.cut());
+        }
     }
     out["coverage"] = covered;
     if files {

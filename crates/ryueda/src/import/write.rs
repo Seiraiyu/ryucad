@@ -55,6 +55,15 @@ pub fn id_of(name: &Id, key: &Key) -> Id {
     derived(name.as_str(), key.kind, &key.key)
 }
 
+/// An occurrence as a board names it, from its instances' and component's
+/// keys.
+pub(super) fn occ_ref(name: &Id, path: &[Key]) -> String {
+    path.iter()
+        .map(|k| id_of(name, k).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The design's ID: the one asked for (`--design`), else derived.
 pub fn design_id(name: &Id, design: &str, opts: &Options) -> Result<Id> {
     match &opts.design {
@@ -277,12 +286,7 @@ fn plan_boards(
     let (_, occs) = crate::board::occ::occurrences(&after, &design)?;
     let by_ref: BTreeMap<&str, &crate::board::occ::Occ> =
         occs.iter().map(|o| (o.reference.as_str(), o)).collect();
-    let occ_ref = |path: &[Key]| -> String {
-        path.iter()
-            .map(|k| id_of(name, k).to_string())
-            .collect::<Vec<_>>()
-            .join("/")
-    };
+    let occ_ref = |path: &[Key]| occ_ref(name, path);
     let rail_ids: BTreeMap<String, Id> = after
         .conn
         .rails
@@ -1884,6 +1888,7 @@ pub(crate) mod tests {
             findings: None,
             footprints: None,
             texts: Default::default(),
+            rounded: Vec::new(),
             source: crate::import::record::SourceKind::Kicad,
             files: Default::default(),
             options: Options::default(),
@@ -1989,6 +1994,7 @@ pub(crate) mod tests {
             drawings: BTreeMap::new(),
             in_pours: BTreeMap::new(),
             approximate: BTreeMap::new(),
+            in_file: Default::default(),
             via_in_pad_from: None,
         };
         b.class_rules.insert(

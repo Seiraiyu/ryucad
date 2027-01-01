@@ -9,6 +9,7 @@ use crate::board::routecmd::new_errors;
 use crate::checks::BoardDelta;
 use crate::error::{Code, Error};
 use crate::id::Id;
+use serde_json::{Value, json};
 
 /// Findings that say what is still to do, never what a write broke.
 const COMPLETENESS: [Code; 2] = [Code::BoardUnplaced, Code::BoardPlacementOrphan];
@@ -87,6 +88,43 @@ pub fn violations(boards: &[BoardDelta]) -> Vec<(&Id, &Finding)> {
                 .map(move |f| (&b.board, f))
         })
         .collect()
+}
+
+/// The lists an adding write answers, each in the order of its ops.
+const MADE: [&str; 6] = ["tracks", "vias", "holes", "pours", "keepouts", "drawings"];
+
+/// What a refused `--ops` list would have made, by reference, and its
+/// entry in the list (from 0): the caller never saw the IDs ryueda made up
+/// for them (#2679). `answer` is the write's own, `refs` what the findings name.
+pub fn entries(answer: &Value, refs: &[String]) -> Vec<(usize, String)> {
+    let lists = MADE.iter().filter_map(|k| answer[*k].as_array());
+    let mut out: Vec<(usize, String)> = lists
+        .flat_map(|l| l.iter().enumerate())
+        .filter_map(|(i, made)| Some((i, made.get("reference")?.as_str()?)))
+        .filter(|(_, r)| refs.iter().any(|x| x == r))
+        .map(|(i, r)| (i, r.to_owned()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// `e` (a [`refusal`]) saying which entries of its `--ops` its findings
+/// name.
+pub fn with_entries(mut e: Error, entries: &[(usize, String)]) -> Error {
+    if entries.is_empty() {
+        return e;
+    }
+    let first = (entries.iter())
+        .filter(|(_, r)| e.message.contains(r.as_str()))
+        .map(|(i, r)| format!("{r} is --ops entry {i}"))
+        .collect::<Vec<_>>();
+    if !first.is_empty() {
+        e.message = format!("{} ({}, from 0)", e.message, first.join(", "));
+    }
+    let list: Vec<Value> = (entries.iter())
+        .map(|(i, r)| json!({"index": i, "reference": r}))
+        .collect();
+    e.with("entries", list)
 }
 
 /// The refusal: 3p2.A's code and shape, with the board and the fix.

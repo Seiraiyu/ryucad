@@ -49,7 +49,9 @@ pub(crate) fn cap(
     // recipe, as booleans and blends do (#2085).
     out.set_recipes(true);
     crate::sheet::name_copied(&mut out, body, &copied, &built);
-    if !crate::check::check(&out).is_empty() {
+    // A flat face `body` came with is no fault of the cap's (#2425), and a
+    // face that loses a hole only gains area.
+    if !crate::check::unsound(&out).is_empty() {
         return Err(Error::Topology(TopologyError::Inconsistent));
     }
     // Only a capped face can newly cross another, and only over its gap.

@@ -561,6 +561,297 @@ fn altium_imports_say_how_vias_in_pads_are_judged() {
     assert!(n["waived"].is_u64(), "{n}");
 }
 
+/// #2501: a gap that keeps its rule in Altium's own units and comes in
+/// short only by our rounding is no error, while its items and its rule
+/// are as imported; one a single Altium step under the rule stays one.
+#[test]
+fn a_gap_only_the_imports_rounding_made_short_is_no_error() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    // 7.9921 mil comes in as 203,000 nm, a track 6 mil wide as 152,400.
+    const RULE: i32 = 79_921;
+    const W: i32 = 60_000;
+    let pair = |y: i32, gap: i32| {
+        let at = |pin, y| (3u8, pin, [1_000_000, y], [1_900_000, y], W);
+        [at("R1_S1.2", y), at("R2_S1.2", y + W + gap)]
+    };
+    let mut drawn = Vec::new();
+    // Exactly at the rule in the file: 1 nm short here.
+    drawn.extend(pair(3_000_000, RULE));
+    // One step under it in the file: 3 nm short here.
+    drawn.extend(pair(5_000_000, RULE - 1));
+    // Half the rule, far from rounding: 101,399 nm.
+    drawn.extend(pair(4_000_000, 39_921));
+    // A track exactly at the rule over R1_S1's pad 2 (its top edge at
+    // 212 mil), an odd width of its own.
+    let y = 2_120_000 + RULE + 30_001;
+    drawn.push((1, "R2_S1.2", [2_150_000, y], [2_250_000, y], 60_002));
+    let p = altium_project::ruled_drawn(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=Clearance|NAME=Tight|PRIORITY=2|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=7.9921mil",
+        ],
+        &drawn,
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap().to_owned();
+    let dir = root.join("boards").join(&board);
+    let json = |p: &std::path::Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    };
+    // Each clearance finding a few nm short: its gap, its rule.
+    let short = || -> Vec<(i64, i64)> {
+        let v = ryueda(&root, &["board", "drc", &board]);
+        let mut out: Vec<(i64, i64)> = v["result"]["findings"]
+            .as_array()
+            .or_else(|| v["error"]["details"]["report"]["findings"].as_array())
+            .unwrap_or_else(|| panic!("{v}"))
+            .iter()
+            .filter(|f| f["code"] == "drc_clearance")
+            .map(|f| {
+                let n = |k: &str| f["details"][k].as_i64().unwrap();
+                (n("distance_nm"), n("rule_nm"))
+            })
+            .filter(|(d, r)| r - d <= 10)
+            .collect();
+        out.sort_unstable();
+        out
+    };
+    let rec = json(&root.join("imports/gen.json"));
+    let rounded = rec["rounded"].as_array().unwrap_or_else(|| panic!("{rec}"));
+    let mut gaps: Vec<i64> = (rounded.iter())
+        .map(|g| g["distance_nm"].as_i64().unwrap())
+        .collect();
+    gaps.sort_unstable();
+    assert_eq!((rec["format"].as_u64(), gaps.len()), (Some(5), 2), "{rec}");
+    assert_eq!(gaps[1], 202_999, "{rec}");
+    // The source's own is the only one said, and it is the source's.
+    let own = vec![(202_997, 203_000)];
+    assert_eq!(short(), own);
+    // And ours are said wherever DRC's verdict is, never left out without
+    // a word: `board drc` in full and brief, `check`, `board status`, an
+    // export.
+    let whole = |args: &[&str]| -> serde_json::Value {
+        let v = ryueda(&root, args);
+        let d = &v["error"]["details"]["report"];
+        if d.is_null() {
+            v["result"].clone()
+        } else {
+            d.clone()
+        }
+    };
+    let full = whole(&["board", "drc", &board])["import_rounding"].clone();
+    assert_eq!(full["count"], 2, "{full}");
+    assert!(full["truncated"].is_null(), "{full}");
+    let words = full["message"].as_str().unwrap();
+    assert!(words.starts_with("2 gaps are under the rule here only because the import rounded"));
+    let mut said: Vec<(i64, i64)> = (full["gaps"].as_array().unwrap().iter())
+        .map(|g| {
+            assert_eq!(g["refs"].as_array().unwrap().len(), 2, "{g}");
+            (
+                g["distance_nm"].as_i64().unwrap(),
+                g["rule_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    said.sort_unstable();
+    assert_eq!(said, gaps.iter().map(|g| (*g, 203_000)).collect::<Vec<_>>());
+    assert_eq!(
+        whole(&["board", "drc", &board, "--brief"])["import_rounding"],
+        full
+    );
+    let of =
+        |code: &str| whole(&["board", "drc", &board, "--code", code])["import_rounding"].clone();
+    assert_eq!(of("drc_clearance"), full);
+    assert_eq!(of("drc_hole_clearance"), serde_json::Value::Null);
+    let check = whole(&["check"]);
+    let on = check["boards"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{check}"));
+    assert_eq!(on[0]["import_rounding"], full, "{check}");
+    let counted = |v: &serde_json::Value| {
+        assert_eq!(v["count"], 2, "{v}");
+        assert_eq!(v["message"], full["message"]);
+        assert!(v["gaps"].is_null(), "{v}");
+    };
+    counted(&whole(&["board", "status", &board])["import_rounding"]);
+    let out = tempfile::tempdir().unwrap();
+    let to = out.path().join("fab");
+    let export = whole(&["board", "export", &board, "--out", to.to_str().unwrap()]);
+    counted(&export["drc"]["import_rounding"]);
+
+    // Our two are back once an item, the part or the rule isn't as it came
+    // in, and gone again when it is.
+    let changed = |path: &std::path::Path, edit: &dyn Fn(&mut serde_json::Value), want: usize| {
+        let was = std::fs::read(path).unwrap();
+        let mut v = json(path);
+        edit(&mut v);
+        std::fs::write(path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        assert_eq!(short().len(), want, "{}", path.display());
+        // Said no more once it is an error again.
+        let left = whole(&["board", "drc", &board])["import_rounding"]["count"].as_u64();
+        assert_eq!(left.unwrap_or(0) as usize, 3 - want);
+        std::fs::write(path, was).unwrap();
+        assert_eq!(short(), own);
+    };
+    let file = |kind: &str| -> std::path::PathBuf {
+        let of = (rounded.iter())
+            .flat_map(|g| g["files"].as_array().unwrap())
+            .filter_map(|f| f.as_str())
+            .find(|f| f.contains(kind))
+            .unwrap_or_else(|| panic!("{rec}"));
+        root.join(of)
+    };
+    // The lower track of the pair 1 nm wider: 0.5 nm nearer, still a few
+    // nm short, and no longer as the file has it.
+    let lower = (rounded.iter())
+        .find(|g| g["distance_nm"] == 202_999)
+        .and_then(|g| g["files"][0].as_str())
+        .unwrap();
+    changed(
+        &root.join(lower),
+        &|t| t["width_nm"] = serde_json::json!(t["width_nm"].as_i64().unwrap() + 2),
+        2,
+    );
+    changed(
+        &file("/placements/"),
+        &|p| p["at"][1] = serde_json::json!(p["at"][1].as_i64().unwrap() + 1),
+        2,
+    );
+    changed(
+        &file("library/footprints/"),
+        &|f| {
+            let h = f["pads"]["p2"]["size"][1]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{f}"));
+            f["pads"]["p2"]["size"][1] = serde_json::json!(h + 2);
+        },
+        2,
+    );
+    // Every gap is judged by the rule as it is now.
+    changed(
+        &dir.join("rules.json"),
+        &|r| {
+            assert_eq!(r["defaults"]["clearance_nm"], 203_000, "{r}");
+            r["defaults"]["clearance_nm"] = serde_json::json!(203_001);
+        },
+        3,
+    );
+    // Nor is it the file's rule any more where another asks the same.
+    changed(
+        &dir.join("rules.json"),
+        &|r| {
+            r["scoped"]["ours"] = serde_json::json!({"priority": 99,
+                "scope": {"everything": true}, "set": {"clearance_nm": 203_000}});
+        },
+        3,
+    );
+
+    // A record edited by hand hides no more than rounding can do, and
+    // nothing at all where it names no file it holds by.
+    let all = whole(&["board", "drc", &board]);
+    let found = |v: &serde_json::Value, gap: i64| -> Option<String> {
+        let of = v["findings"].as_array().unwrap();
+        of.iter()
+            .find(|f| f["code"] == "drc_clearance" && f["details"]["distance_nm"] == gap)
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+    };
+    let files = &rounded[0]["files"];
+    for (gap, files) in [(101_399, files.clone()), (202_997, serde_json::json!([]))] {
+        let id = found(&all, gap).unwrap_or_else(|| panic!("{gap}: {all}"));
+        let mut forged = rec.clone();
+        let entry = serde_json::json!({"id": id, "rule_nm": 203_000, "distance_nm": gap,
+            "rule": "board", "files": files});
+        forged["rounded"].as_array_mut().unwrap().push(entry);
+        let path = root.join("imports/gen.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&forged).unwrap()).unwrap();
+        let v = whole(&["board", "drc", &board]);
+        assert_eq!(found(&v, gap), Some(id), "{gap}");
+        assert_eq!(v["import_rounding"]["count"], 2, "the record is still read");
+        std::fs::write(&path, serde_json::to_vec_pretty(&rec).unwrap()).unwrap();
+    }
+}
+
+/// #2501: a rule of the preset's is no rule of the file's, even where one
+/// of the file's comes to the same nanometres. 7.874 mil is 199,999.6 nm
+/// and comes in as 200,000, the preset's least from a via's drill: a track
+/// 199,999.6 nm from the drill breaks the preset's.
+#[test]
+fn a_gap_under_the_presets_own_rule_stays_an_error() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    const OFF: i32 = 60_000 + 30_009 + 78_740;
+    let y = 2_000_000 - OFF;
+    let p = altium_project::ruled_drawn(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=Clearance|NAME=Other|PRIORITY=4|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND') AND IsPad|SCOPE2EXPRESSION=All|GAP=7.874mil",
+        ],
+        &[(1, "R2_S1.2", [2_950_000, y], [3_050_000, y], 60_018)],
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap();
+    let v = ryueda(&root, &["board", "drc", board]);
+    let report = &v["error"]["details"]["report"];
+    let gaps: Vec<(i64, i64)> = (report["findings"].as_array())
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .filter(|f| f["code"] == "drc_hole_clearance")
+        .map(|f| {
+            let n = |k: &str| f["details"][k].as_i64().unwrap();
+            (n("distance_nm"), n("rule_nm"))
+        })
+        .collect();
+    assert_eq!(gaps, [(199_999, 200_000)], "{v}");
+    assert!(report["import_rounding"].is_null(), "{v}");
+}
+
+/// #2501: the same for copper beside a hole: a track exactly at the file's
+/// rule from the fixture's via's drill, and one a single step under it.
+#[test]
+fn a_hole_gap_only_the_imports_rounding_made_short_is_no_error() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    // 15.0053 mil comes in as 381,135 nm. The via is at 300, 200 mil, its
+    // drill 12 mil.
+    const RULE: i32 = 150_053;
+    const OFF: i32 = 60_000 + 30_009 + RULE;
+    let across = |y| (1u8, "R2_S1.2", [2_950_000, y], [3_050_000, y], 60_018);
+    let p = altium_project::ruled_drawn(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=Clearance|NAME=Tight|PRIORITY=2|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=5mil|OBJECTCLEARANCES=ClearanceObj_Track-ClearanceObj_Hole:150053",
+        ],
+        // At the rule below the via, 1 nm short here; a step under it
+        // above, 3 nm short here.
+        &[across(2_000_000 - OFF), across(2_000_000 + OFF - 1)],
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap();
+    let rec: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("imports/gen.json")).unwrap()).unwrap();
+    let rounded = rec["rounded"].as_array().unwrap_or_else(|| panic!("{rec}"));
+    assert_eq!(rounded.len(), 1, "{rounded:?}");
+    assert_eq!(rounded[0]["distance_nm"], 381_134);
+    assert_eq!(rounded[0]["rule_nm"], 381_135);
+    let v = ryueda(&root, &["board", "drc", board]);
+    let gaps: Vec<i64> = v["result"]["findings"]
+        .as_array()
+        .or_else(|| v["error"]["details"]["report"]["findings"].as_array())
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .filter(|f| f["code"] == "drc_hole_clearance")
+        .map(|f| f["details"]["distance_nm"].as_i64().unwrap())
+        .collect();
+    assert_eq!(gaps, [381_132], "{v}");
+}
+
 /// gbpp's polygon rules (#1549): `InPolygon`, `OnTop` and `OnBottom` are
 /// queries, and a connect rule's second scope is the polygon's.
 #[test]

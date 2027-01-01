@@ -150,7 +150,7 @@ pub(crate) fn divide_in(
             if m.poll().is_err() {
                 return Err(Error::Cancelled);
             }
-            let faults = crate::check::check(b);
+            let faults = crate::check::unsound(b);
             assert!(
                 faults.is_empty(),
                 "a division's input is invalid: {faults:?}"

@@ -462,6 +462,7 @@ class Code(str, Enum):
     ANNOTATE_CONFLICT = "annotate_conflict"
     GITATTRIBUTES_MISSING = "gitattributes_missing"
     GIT_DRIVERS_MISSING = "git_drivers_missing"
+    MERGE_FILES_LEFT = "merge_files_left"
     NON_CANONICAL = "non_canonical"
     UNKNOWN_FILE = "unknown_file"
     MODEL_ORPHANED = "model_orphaned"
@@ -567,6 +568,7 @@ class Code(str, Enum):
     STACKUP_ROLE = "stackup_role"
     STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_SCOPE_UNRELIABLE = "rule_scope_unreliable"
+    RULE_SCOPE_EMPTY = "rule_scope_empty"
     KEPT_CHECK_DIFFERED = "kept_check_differed"
     RULE_BELOW_PRESET = "rule_below_preset"
     WAIVER_EXCEEDED = "waiver_exceeded"
@@ -1259,6 +1261,7 @@ EXIT: dict[Code, int] = {
     Code.ANNOTATE_CONFLICT: 1,
     Code.GITATTRIBUTES_MISSING: 1,
     Code.GIT_DRIVERS_MISSING: 1,
+    Code.MERGE_FILES_LEFT: 1,
     Code.NON_CANONICAL: 1,
     Code.UNKNOWN_FILE: 1,
     Code.MODEL_ORPHANED: 1,
@@ -1364,6 +1367,7 @@ EXIT: dict[Code, int] = {
     Code.STACKUP_ROLE: 1,
     Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_SCOPE_UNRELIABLE: 1,
+    Code.RULE_SCOPE_EMPTY: 1,
     Code.KEPT_CHECK_DIFFERED: 1,
     Code.RULE_BELOW_PRESET: 1,
     Code.WAIVER_EXCEEDED: 1,
