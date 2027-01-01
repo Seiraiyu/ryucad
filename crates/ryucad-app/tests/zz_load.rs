@@ -177,14 +177,19 @@ fn zz_load() {
     let after = mode.starts_with("after");
     let agent = (mode == "agent" || after).then(|| {
         let (root, going, stop) = (root.clone(), going.clone(), stop.clone());
-        let most = if after { 40 } else { 400 };
+        let most = if after { 200 } else { 400 };
         std::thread::spawn(move || agent(&root, &going, &stop, most))
     });
+    let mut busy = String::new();
     while quiet < 100 {
         assert!(opened.elapsed() < Duration::from_secs(1500));
         for (ws, came) in ws.iter_mut().zip(&mut came) {
+            let zz = now_us();
             ws.pump();
             ws.tick(Instant::now());
+            if now_us() - zz > 1000 {
+                busy += &format!("busy {zz} {}\n", now_us());
+            }
             if t0.is_none() && ws.model.mesh_requests > 0 {
                 t0 = Some(Instant::now());
                 std::fs::write(format!("/proc/{daemon}/clear_refs"), "5").unwrap();
@@ -257,8 +262,21 @@ fn zz_load() {
     if let Some(a) = agent {
         a.join().unwrap();
     }
+    say(&busy);
     drop(ws);
     gone(daemon, &root);
+}
+
+fn now_us() -> u128 {
+    let t = std::time::SystemTime::now();
+    t.duration_since(std::time::UNIX_EPOCH).unwrap().as_micros()
+}
+fn say(lines: &str) {
+    use std::io::Write;
+    if let Some(p) = std::env::var_os("ZZ_AGENT") {
+        let f = std::fs::OpenOptions::new().append(true).create(true).open(p);
+        f.unwrap().write_all(lines.as_bytes()).unwrap();
+    }
 }
 
 /// Small reads and small writes of a part of its own, one after another as
@@ -270,7 +288,19 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
     // `afternow` leaves no pause between commands; `aftershown` colours a
     // part the window shows instead of editing one it doesn't.
     let mode = std::env::var("ZZ_MODE").unwrap();
-    let pause = if mode.ends_with("now") { 0 } else { 100 };
+    // `…any`: pauses from 0 to 300 ms, the same ones in every program.
+    let mut seed = 0x2612u64;
+    let mut pause = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        match &mode[..] {
+            m if m.ends_with("now") => 0,
+            m if m.ends_with("any") => seed % 301,
+            _ => 100,
+        }
+    };
+    let mut log = String::new();
     let shown = mode.starts_with("aftershown").then(|| {
         let s = ryucad::session::Session::open(root).unwrap();
         let p = s.project();
@@ -300,17 +330,22 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
                 ),
             },
         ] {
-            let t = Instant::now();
+            let (t, t0) = (Instant::now(), now_us());
             let mut c = exe.connect(root).unwrap();
+            let t1 = now_us();
             c.hello(Some("zz")).unwrap().unwrap();
+            let t2 = now_us();
             c.call(&Request::from_rpc(m, Some(p)).unwrap())
                 .unwrap()
                 .unwrap();
             to.push(t.elapsed().as_secs_f64() * 1e3);
-            std::thread::sleep(Duration::from_millis(pause));
+            let kind = if m == "feature.list" { "read" } else { "write" };
+            log += &format!("cmd {kind} {t0} {t1} {t2} {}\n", now_us());
+            std::thread::sleep(Duration::from_millis(pause()));
         }
         n += 1;
     }
+    say(&log);
     for (what, mut v) in [("read", read), ("write", wrote)] {
         v.sort_by(f64::total_cmp);
         let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];

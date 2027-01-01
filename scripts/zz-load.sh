@@ -33,7 +33,7 @@ for word in $ARGS; do
         [ "$(date +%s)" -lt "${DEADLINE:-9999999999}" ] || { echo "$name $m $b round $r SKIPPED: out of time"; continue; }
         # `reopen`: the model with every mesh in the cache.
         case $m in reopen|after*) ;; *) rm -rf "$ZZ_DIR/cache/v1/meshes" ;; esac
-        wrap=; export ZZ_MADE=$ZZ_DIR/made ZZ_DRAW=; rm -f "$ZZ_MADE" "$ZZ_MADE.sent"
+        wrap=; export ZZ_MADE=$ZZ_DIR/made ZZ_DRAW= ZZ_TRACE=$ZZ_DIR/trace ZZ_AGENT=$ZZ_DIR/agent; rm -f "$ZZ_MADE" "$ZZ_MADE.sent" "$ZZ_TRACE" "$ZZ_AGENT"
         case $m in window*) wrap="${XVFB-xvfb-run -a}"; ZZ_DRAW=${m#window} ;; esac
         [ "$m" != looks ] || wrap="${PERF:+sudo -E $PERF record -q -g --call-graph fp -F 299 -o $top/target/perf.data}"
         rec=
@@ -42,6 +42,7 @@ for word in $ARGS; do
           sudo "$PERF" record -q -a -g --call-graph fp -e cpu-clock -F 199 -o "$f" sleep 900 & rec=1; sleep 1
         fi
         t "$b" ZZ_MODE="${m/reopen/model}"
+        [ ! -f "$ZZ_AGENT" ] || python3 "$top/scripts/zz/trace.py" "$ZZ_TRACE" "$ZZ_AGENT" "$m $b $r"
         if [ -n "$rec" ]; then
           sudo pkill -INT -x sleep || true; wait || true
           for how in "--no-children --percent-limit 0.4" "--children --percent-limit 1.5"; do

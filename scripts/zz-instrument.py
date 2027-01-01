@@ -49,3 +49,40 @@ ed('crates/ryu-session/src/daemon.rs', '        let _g = lock(&self.write);\n   
    LOG % ('match raw { Raw::Result(t) => t.len(), _ => 0 } + bytes.map_or(0, <[u8]>::len)', 'match raw { Raw::Result(t) => &t[..], _ => "error" }') + '        let _g = lock(&self.write);\n        let mut w = std::io::BufWriter::with_capacity(1 << 16, &self.stream);\n')
 ed('crates/ryucad-app/src/ui/scene.rs', '        if cutting && self.target.as_ref().is_some_and(|t| t.depth_cut.is_none()) {',
    '        if std::env::var("ZZ_DRAW").is_ok_and(|d| d == "none") {\n            return &self.target.as_ref().expect("made above").shown;\n        }\n        if cutting && self.target.as_ref().is_some_and(|t| t.depth_cut.is_none()) {')
+
+# Scratch (#2612): who each request waited for. `<µs> <event> <conn> <detail>`.
+p = 'crates/ryu-doc/src/source.rs'
+s = open(f'{top}/{p}').read()
+if 'zz_trace' not in s:
+    s += '''
+/// Scratch (#2612): a line of the trace at `ZZ_TRACE`.
+pub fn zz_trace(event: &str, conn: usize, detail: &str) {
+    use std::io::Write as _;
+    static F: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    let f = F.get_or_init(|| {
+        let p = std::env::var_os("ZZ_TRACE")?;
+        std::fs::OpenOptions::new().append(true).create(true).open(p).ok()
+    });
+    if let Some(mut f) = f.as_ref() {
+        let us = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
+        let _ = f.write_all(format!("{us} {event} {conn:x} {detail}\\n").as_bytes());
+    }
+}
+'''
+    a = '            f.sync_all()?;\n'
+    assert s.count(a) == 1
+    s = s.replace(a, '            zz_trace("sync", 0, "atomic");\n            f.sync_all()?;\n            zz_trace("synced", 0, "atomic");\n')
+    a = '    f.sync_all()\n'
+    assert s.count(a) == 1
+    s = s.replace(a, '    zz_trace("sync", 1, "batch");\n    let r = f.sync_all();\n    zz_trace("synced", 1, "batch");\n    r\n')
+    open(f'{top}/{p}', 'w').write(s)
+D = 'crates/ryu-session/src/daemon.rs'
+T = 'ryu_doc::source::zz_trace'
+C = 'Arc::as_ptr(conn) as usize'
+ed(D, '                        let asked = Instant::now();\n                        let gone = || {',
+   f'                        {T}("arrive", {C}, &method);\n                        let asked = Instant::now();\n                        let gone = || {{')
+ed(D, '                        let holding = Instant::now();\n', f'                        let holding = Instant::now();\n                        {T}("locked", {C}, &method);\n')
+ed(D, '                        drop(writing);\n                        drop(core);\n', f'                        drop(writing);\n                        drop(core);\n                        {T}("free", {C}, &method);\n')
+ed(D, '        if sent.is_err() {\n            if let Some(s) = subscribed {', f'        {T}("sent", {C}, "-");\n        if sent.is_err() {{\n            if let Some(s) = subscribed {{')
+ed(D, '        let mut core = watcher.core.lock();\n        let before = core.live.snapshot();\n', f'        let mut core = watcher.core.lock();\n        {T}("locked", 1, "watcher");\n        let before = core.live.snapshot();\n')
+ed(D, '        drop(core);\n        // Idle only with', f'        drop(core);\n        {T}("free", 1, "watcher");\n        // Idle only with')
