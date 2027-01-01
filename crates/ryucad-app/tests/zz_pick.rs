@@ -38,6 +38,9 @@ fn pick_times() {
                     })
             })
     });
+    if !ready {
+        println!("NOT LOADED after {:.0} s: {} meshes, {} asked, errors {:?}", t.elapsed().as_secs_f64(), ws.model.meshes.len(), ws.model.asked.len(), ws.errors.iter().take(3).collect::<Vec<_>>());
+    }
     assert!(ready, "not loaded");
     let trees = MeshTrees::default();
     let picker = Picker::of(&ws.model, false).with_trees(&trees);

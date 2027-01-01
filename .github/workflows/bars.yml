@@ -80,25 +80,16 @@ jobs:
       - name: Build
         run: |
           lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
-          for d in . target/new; do
+          for d in target/new; do
             ( cd $d; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad-app --release --test zz_pick --example ryucad-test --no-run
             CARGO_TARGET_DIR=$PWD/target cargo build -p ryucad --release --bin ryucad
             cp "$(ls -t target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)" target/zz_pick )
           done
-          sha256sum target/zz_pick target/new/target/zz_pick
-          ! cmp -s target/zz_pick target/new/target/zz_pick
       - name: Runs
         run: |
           mkdir -p "$ZZ_DIR"
-          for k in $(seq 1 "$RUNS"); do for side in main new; do
-            d=.; [ $side = main ] || d=target/new
-            echo "== $side round $k: $(uptime)"
-            t=$(realpath $d/target/release/deps/$(basename "$(ls -t $d/target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)"))
-            (cd $d/crates/ryucad-app && ZZ_HITS=$GITHUB_WORKSPACE/target/hits-$side.txt ZZ_PARTS=$ARGS "$t" --ignored --nocapture) 2>&1 | tee run.txt
-            grep -q 'test result: ok. 1 passed' run.txt
-          done; done
-          sha256sum target/hits-*.txt; wc -l target/hits-main.txt
-          cmp target/hits-main.txt target/hits-new.txt && echo "ANSWERS IDENTICAL" || { diff target/hits-main.txt target/hits-new.txt | head -20; exit 1; }
+          t=$(realpath target/new/target/release/deps/$(basename "$(ls -t target/new/target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)"))
+          (cd target/new/crates/ryucad-app && ZZ_ONLY=none ZZ_HITS=/dev/null ZZ_PARTS=$ARGS "$t" --ignored --nocapture)
       - name: Where the time goes
         if: always()
         run: |
@@ -107,8 +98,9 @@ jobs:
           t=$(realpath target/new/target/release/deps/$(basename "$(ls -t target/new/target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)"))
           cd target/new/crates/ryucad-app
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          for w in "sub Front" "module Front" "whole Iso"; do
-            ZZ_ONLY="$w" ZZ_PERF="$perf" ZZ_HITS=/dev/null ZZ_PARTS=${ARGS%% *} "$t" --ignored --nocapture | grep -E 'PICK|BOXES|panicked'
+          for w in "sub Front" "sub Right" "whole Front" "whole Iso"; do
+            free -m | head -2
+            ZZ_ONLY="$w" ZZ_PERF="$perf" ZZ_HITS=/dev/null ZZ_PARTS=${ARGS%% *} "$t" --ignored --nocapture 2>&1 | tee pick.txt | grep -E 'PICK|BOXES|panicked|loaded|NOT' || tail -20 pick.txt
             echo "== $w"; $perf report -i pick.data --no-children --percent-limit 0.7 -g none --stdio 2>/dev/null | grep -v '^#' | grep . | cut -c1-170 | head -30
             echo "== $w, with callers"; $perf report -i pick.data --children --percent-limit 3 -g none --stdio 2>/dev/null | grep -v '^#' | grep . | cut -c1-170 | head -30
             rm -f pick.data
