@@ -9,6 +9,7 @@ use super::{read, rows};
 use crate::error::Code;
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
+use ryu_copper::pi::Found;
 use ryusch::layout::IdiomKind;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -383,14 +384,16 @@ impl Half {
 /// the other end), so an answer no longer than that is the shortest.
 /// `least` is a length it can't be shorter than: narrower windows are left
 /// out. PI's mesh, cell for cell, so its very lengths. `None` when the
-/// copper can't be meshed.
+/// copper can't be meshed, or it ends within the widest window: the mesh
+/// misses a join there (a pad on a track's middle, a plated pad), and how
+/// long the way is isn't known.
 fn half(
     c: &Ctx,
     net: &str,
     whole: &super::super::pi::Whole,
     ends: Rect,
     (least, most, turns): (i64, i64, i64),
-    measure: impl Fn(&ryu_copper::pi::Paths, Rect, f64) -> Option<f64>,
+    measure: impl Fn(&ryu_copper::pi::Paths, Rect, f64) -> Found,
 ) -> Option<Half> {
     if least > most {
         return Some(Half::Over(most));
@@ -409,11 +412,18 @@ fn half(
             Some((window, whole)),
         );
         let paths = ryu_copper::pi::Paths::new(&k.problem, &k.spans)?;
-        if let Some(d) = measure(&paths, window, (turns * (by - OFF_NM)) as f64) {
+        let found = measure(&paths, window, (turns * (by - OFF_NM)) as f64);
+        if let Some(d) = found.way() {
             return Some(Half::Is(d.round() as i64));
         }
         if by >= widest {
-            return Some(Half::Over(most));
+            // Copper that goes on, past the length or out of the window.
+            let inside = grown(window, -2 * super::super::pi::CELL_NM);
+            let on = match found {
+                Found::Ends(r) => r.is_some_and(|r| inside.union(r) != inside),
+                _ => true,
+            };
+            return on.then_some(Half::Over(most));
         }
         by *= 2;
     }

@@ -747,10 +747,10 @@ fn decoupling(
         }
         let supply_nm = graphs[&skey]
             .as_ref()
-            .and_then(|g| supply_half(g, s.n(), pp, cs, f64::INFINITY));
+            .and_then(|g| supply_half(g, s.n(), pp, cs, f64::INFINITY).way());
         let return_nm = graphs[&gkey]
             .as_ref()
-            .and_then(|g| return_half(g, s, cg, None, f64::INFINITY));
+            .and_then(|g| return_half(g, s, cg, None, f64::INFINITY).way());
         let mut v = json!({"capacitor": refdes, "pin": pin, "rail": rail,
                            "supply_nm": supply_nm.map(|x| x.round() as i64),
                            "return_nm": return_nm.map(|x| x.round() as i64),
@@ -770,7 +770,7 @@ fn decoupling(
 /// it (ryueda 12.E) and board lint judges it (16.H): from the served pin
 /// `pin` through the supply's copper to the capacitor's pad on it `cs`
 /// ([`supply_half`]), and from its other pad `cg` through that net's
-/// copper to the nearest via on it ([`return_half`]). `None` for a half no
+/// copper to the nearest via on it ([`return_half`]). No way for a half no
 /// copper joins, or longer than `most`.
 pub(crate) fn supply_half(
     copper: &ryu_copper::pi::Paths,
@@ -778,8 +778,8 @@ pub(crate) fn supply_half(
     pin: &PadInfo,
     cs: &PadInfo,
     most: f64,
-) -> Option<f64> {
-    copper.within(tap(pin, n), &[tap(cs, n)], most)
+) -> ryu_copper::pi::Found {
+    copper.search(tap(pin, n), &[tap(cs, n)], most)
 }
 
 /// The other half ([`supply_half`]), to a via within `window` when given.
@@ -789,7 +789,7 @@ pub(crate) fn return_half(
     cg: &PadInfo,
     window: Option<ryu_board::geom::Rect>,
     most: f64,
-) -> Option<f64> {
+) -> ryu_copper::pi::Found {
     let from = tap(cg, s.n());
     let vias: Vec<Tap> = s
         .vias
@@ -805,7 +805,7 @@ pub(crate) fn return_half(
             layer: from.layer,
         })
         .collect();
-    copper.within(from, &vias, most)
+    copper.search(from, &vias, most)
 }
 
 /// A run's rails, decoupling loops, findings (before waivers) and files.

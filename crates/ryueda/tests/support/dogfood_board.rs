@@ -291,7 +291,7 @@ const TRACKS: &[(&str, &str, &str, &str, &str)] = &[
 /// The faults mended, one `board` command each where DRC's own fix gives
 /// one: the vias moved off, the designators where DRC says there is room,
 /// NRST round U3, LED1_5V over one plane, OUT1 into its pad straight, the
-/// stubs deleted, and two capacitors moved nearer the pins they serve.
+/// stubs deleted, and three capacitors moved nearer the pins they serve.
 const REPAIRS: &[&str] = &[
     "via move lights g_c7 --to 4.5,17",
     "via move lights g_r1 --to 4.5,20",
@@ -337,6 +337,15 @@ const REPAIRS: &[&str] = &[
     "track edit lights c1_v5 --path C1/1 13.5,24.05",
     "track edit lights c1_g --path C1/2 13.5,25.95",
     "track edit lights u3_3 --path U3/3 10.3,25 11.25,24.05 C1/1",
+    // The buffer's own beside its pin, on one layer. C6's loop stays too
+    // long for lint: the pin it serves has C3 beside it (#2872).
+    "track edit lights u2_13 --path U2/13 32.25,15.625 32.6,15.975 32.6,16.275",
+    "via move lights v_c5 --to 35.4,16.275",
+    "via move lights g_c5 --to 35.4,17.825",
+    "place lights C5 --at 34,17.05 --ref-at 2.7,0",
+    "track edit lights c5_v5 --path C5/1 35.4,16.275",
+    "track edit lights c5_g --path C5/2 35.4,17.825",
+    "track edit lights u2_14 --path U2/14 32.6,16.275 C5/1",
 ];
 
 /// A line's words, `'` and `"` holding one together.

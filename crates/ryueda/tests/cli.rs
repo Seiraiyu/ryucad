@@ -36898,6 +36898,24 @@ fn a_loop_past_pis_limit_keeps_its_lint_finding() {
     assert!(overs > 0, "{pi}");
 }
 
+/// A capacitor PI's mesh finds no way to, though its pads are joined, isn't
+/// called too far (#2915): on the breakout C1 stands on the track its pin's
+/// own meets part-way, and C2's ground goes through a plated pad.
+#[test]
+fn a_loop_pis_mesh_misses_is_not_called_too_far() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let id = breakout_board::BOARD;
+    let pi = p.ok(&["board", "pi", "run", id]);
+    let lost = pi["decoupling"].as_array().unwrap().iter();
+    let lost = lost.filter(|c| c.get("loop_nm").is_none()).count();
+    assert_eq!(lost, 2, "{pi}");
+    let lint = p.ok(&["board", "lint", id, "--code", "pcb_decap_far"]);
+    assert_eq!(lint["findings"], json!([]));
+}
+
 /// `board lint` on the buck (ryueda 16.H Task 11): its score is its
 /// formula over its findings' points; `--code` narrows the findings and
 /// not the score, `--brief` cuts them to counts and the first five,

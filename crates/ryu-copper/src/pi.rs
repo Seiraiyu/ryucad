@@ -28,7 +28,7 @@
 
 use crate::poly::Polygons;
 use rayon::prelude::*;
-use ryu_board::geom::Point;
+use ryu_board::geom::{Point, Rect};
 use std::collections::BTreeMap;
 
 /// The relative residual a solve stops at.
@@ -490,14 +490,17 @@ impl Paths {
     /// The shortest way from tap `a` to the nearest of `to`, nanometres;
     /// `None` when no way joins them.
     pub fn distance(&self, a: Tap, to: &[Tap]) -> Option<f64> {
-        self.within(a, to, f64::INFINITY)
+        self.search(a, to, f64::INFINITY).way()
     }
 
-    /// [`Paths::distance`], `None` past `most` too: the search goes no
-    /// farther.
-    pub fn within(&self, a: Tap, to: &[Tap], most: f64) -> Option<f64> {
+    /// [`Paths::distance`], going no farther than `most`, and what was found
+    /// when it finds no way.
+    pub fn search(&self, a: Tap, to: &[Tap], most: f64) -> Found {
         let n = self.net.nodes.len();
-        let start = self.net.find(a.layer, a.at, self.reach)?;
+        let Some(start) = self.net.find(a.layer, a.at, self.reach) else {
+            return Found::Ends(None);
+        };
+        let mut reached: Option<Rect> = None;
         let mut goal = vec![false; n];
         for t in to {
             if let Some(g) = self.net.find(t.layer, t.at, self.reach) {
@@ -512,15 +515,17 @@ impl Paths {
         heap.push(std::cmp::Reverse((Ordered(0.0), start)));
         while let Some(std::cmp::Reverse((Ordered(d), u))) = heap.pop() {
             if d > most {
-                return None;
+                return Found::Past;
             }
             if done[u as usize] {
                 continue;
             }
             if goal[u as usize] {
-                return Some(d);
+                return Found::Way(d);
             }
             done[u as usize] = true;
+            let at = Rect::of_point(self.net.nodes[u as usize].1);
+            reached = Some(reached.map_or(at, |r| r.union(at)));
             self.next(u, |v, w| {
                 let nd = d + w;
                 if nd < dist[v as usize] {
@@ -529,7 +534,28 @@ impl Paths {
                 }
             });
         }
-        None
+        Found::Ends(reached)
+    }
+}
+
+/// What [`Paths::search`] found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Found {
+    /// The shortest way, nanometres.
+    Way(f64),
+    /// No way up to the most asked, and copper that goes on past it.
+    Past,
+    /// All the copper joined to the start, which is none of the ends: the
+    /// box it reaches over, `None` with no copper at the start.
+    Ends(Option<Rect>),
+}
+
+impl Found {
+    pub fn way(self) -> Option<f64> {
+        match self {
+            Found::Way(d) => Some(d),
+            _ => None,
+        }
     }
 }
 
@@ -1102,6 +1128,21 @@ mod tests {
             layer: 0,
         };
         assert_eq!(distance(&p, a, &[b], &[]), Some(7.0 * MM as f64));
+        // No way: the copper goes on past the most asked, or ends, and then
+        // over what box.
+        let paths = Paths::new(&p, &[]).unwrap();
+        assert_eq!(paths.search(a, &[b], 7.0 * MM as f64), Found::Way(7e6));
+        assert_eq!(paths.search(a, &[b], 2.9e6), Found::Past);
+        let none = Tap {
+            at: Point::new(20 * MM, 0),
+            layer: 0,
+        };
+        let all = Rect::new(Point::new(0, 0), Point::new(3 * MM, 4 * MM));
+        assert_eq!(
+            paths.search(a, &[none], f64::INFINITY),
+            Found::Ends(Some(all))
+        );
+        assert_eq!(paths.search(none, &[a], f64::INFINITY), Found::Ends(None));
         // Across a pour's cells, diagonals included: about the straight
         // line, never under it.
         let mut q = problem();
