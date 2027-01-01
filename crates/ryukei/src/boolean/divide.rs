@@ -36,7 +36,7 @@
 use super::build::{self, Kept};
 use super::classify::{self, Class, inner_point};
 use super::names::{self, Sides as Named};
-use super::table::{Boundary, GeId, Table};
+use super::table::{Boundary, GeId, Member, Table};
 use super::{FaceRef, Fail, Tool, checked, error, merged, place};
 use crate::geom::Vector3;
 use crate::intersect::{Inclusion, point_in_faces};
@@ -298,16 +298,20 @@ impl From<Fail> for Refusal {
 }
 
 /// A target piece that runs a cut both ways: the cut ends inside its
-/// face.
+/// face. Only cuts that lie on the other operand's face too, as before
+/// [`loose_ends`] gave the others (#2580).
 fn dangling(table: &Table, pieces: &[Piece]) -> Option<FaceRef> {
     loose_ends(table, pieces)
         .into_iter()
+        .filter(|(_, g, by)| table.edges[*g].pcurves.contains_key(by))
         .map(|(piece, ..)| pieces[piece].face)
         .find(|f| f.op == 0)
 }
 
 /// Every cut a piece runs both ways, so that it ends inside the piece's
 /// face: the piece, the cut, and a face of another operand that made it.
+/// Along an edge of that face, within tolerance, the cut can be on this face
+/// alone; the pair it came from still tells the other (#2580).
 pub(super) fn loose_ends(table: &Table, pieces: &[Piece]) -> Vec<(usize, GeId, FaceRef)> {
     let mut out = Vec::new();
     for (i, p) in pieces.iter().enumerate() {
@@ -315,15 +319,28 @@ pub(super) fn loose_ends(table: &Table, pieces: &[Piece]) -> Vec<(usize, GeId, F
         for l in &p.loops {
             let Boundary::Arcs(a) = l else { continue };
             for &(g, s) in a {
-                if seen.insert(g, s).is_some_and(|t| t != s)
-                    && let Some(&f) = table.edges[g].pcurves.keys().find(|f| f.op != p.face.op)
-                {
+                if seen.insert(g, s).is_none_or(|t| t == s) {
+                    continue;
+                }
+                if let Some(f) = made_by(table, g, p.face.op) {
                     out.push((i, g, f));
                 }
             }
         }
     }
     out
+}
+
+/// A face of another operand than `op` a cut lies on, or else one of the
+/// pair of faces it came from.
+pub(super) fn made_by(table: &Table, g: GeId, op: usize) -> Option<FaceRef> {
+    let e = &table.edges[g];
+    let from = e.members.iter().filter_map(|m| match *m {
+        Member::Stretch { pair, .. } => Some(<[FaceRef; 2]>::from(table.pairs[pair])),
+        Member::Edge(_) => None,
+    });
+    let mut others = e.pcurves.keys().copied().chain(from.flatten());
+    others.find(|f| f.op != op)
 }
 
 /// Tools crossing inside a solid target: an edge more than two of the
@@ -412,7 +429,7 @@ fn sides(
                 // under a tool flush with its top) has nothing else to go by.
                 let own = matches!(
                     table.edges[g].members[0],
-                    super::table::Member::Edge(r) if r.op == 0
+                    Member::Edge(r) if r.op == 0
                 );
                 for &f in table.edges[g].pcurves.keys().filter(|f| f.op > 0) {
                     entry.2 = true;

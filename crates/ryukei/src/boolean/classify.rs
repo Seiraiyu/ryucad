@@ -494,48 +494,80 @@ fn beside_loose_ends(
     keeps: Keeps,
     m: &Meter,
 ) -> Option<Fail> {
+    // A cut that was lost before says nothing of the others: where one of
+    // the same sliver's is still missing, a piece it bounds lies on both
+    // sides too, by less than a touch reaches (#2592).
+    let regained = pieces.iter().enumerate().flat_map(|(i, p)| {
+        let arcs = p.loops.iter().flat_map(|l| match l {
+            Boundary::Arcs(arcs) => &arcs[..],
+            Boundary::Lone(_) => &[],
+        });
+        // The piece is on the left of its loops, on the right on a
+        // reversed face.
+        let face = ops[p.face.op].faces[p.face.face].sense;
+        arcs.filter(|(g, _)| table.suspect.contains(g))
+            .filter_map(move |&(g, s)| {
+                let by = super::divide::made_by(table, g, p.face.op)?;
+                let side: &[f64] = if s == face { &[1.0] } else { &[-1.0] };
+                Some((i, g, side, by, 2.0 * table.edges[g].tolerance))
+            })
+    });
     super::divide::loose_ends(table, pieces)
         .into_iter()
-        .find_map(|(i, g, by)| {
+        .map(|(i, g, by)| {
+            let depth = crate::tol::touch_reach(table.edges[g].tolerance);
+            (i, g, &[1.0, -1.0][..], by, depth)
+        })
+        .chain(regained)
+        .find_map(|(i, g, side, by, depth)| {
             let inside = match classes[i][by.op] {
                 Some(Class::In) => true,
                 Some(Class::Out) => false,
                 Some(Class::On { .. }) | None => return None,
             };
-            let depth = crate::tol::touch_reach(table.edges[g].tolerance);
             let own = pieces[i].face.op;
             // What can't be told contradicts nothing.
             let lies = |o: usize, x| far_in_body(&ops[o], x, depth, m).unwrap_or(None);
-            let wrong = either_side(ops, table, pieces, i, g).into_iter().any(|x| {
-                if lies(by.op, x).is_none_or(|found| found == inside) {
-                    return false;
-                }
-                let there: Vec<Option<Class>> = classes[i]
-                    .iter()
-                    .enumerate()
-                    .map(|(o, &class)| match class {
-                        Some(_) if o != own => match lies(o, x) {
-                            Some(true) => Some(Class::In),
-                            Some(false) => Some(Class::Out),
-                            None => class,
-                        },
-                        _ => class,
-                    })
-                    .collect();
-                keeps(own, &there) != keeps(own, &classes[i])
-            });
+            let wrong = either_side(ops, table, pieces, i, (g, side))
+                .into_iter()
+                .any(|x| {
+                    if lies(by.op, x).is_none_or(|found| found == inside) {
+                        return false;
+                    }
+                    let there: Vec<Option<Class>> = classes[i]
+                        .iter()
+                        .enumerate()
+                        .map(|(o, &class)| match class {
+                            Some(_) if o != own => match lies(o, x) {
+                                Some(true) => Some(Class::In),
+                                Some(false) => Some(Class::Out),
+                                None => class,
+                            },
+                            _ => class,
+                        })
+                        .collect();
+                    keeps(own, &there) != keeps(own, &classes[i])
+                });
             wrong.then_some(Fail::Uncertain(pieces[i].face, by))
         })
 }
 
-/// Points of a piece either side of the cut `g` that ends inside it: a
+/// Points of a piece either side of the cut `g` that ends inside it, or on
+/// the piece's own side of one that bounds it (`sides`: 1 on the left of the
+/// cut's curve on the face's surface, -1 on the right): a
 /// quarter, half and three quarters along the cut, and from there half the
 /// way to the nearest other arc of the piece or end of the cut, so that no
 /// step leaves the piece it starts in. Each start and each point must be on
 /// the face, by [`point_in_face`]: where another tool swallows both, a cut
 /// may run on past the face's own edge. And points all over a closed face
 /// that only such cuts are on, where it is all one piece.
-fn either_side(ops: &[Body], table: &Table, pieces: &[Piece], i: usize, g: GeId) -> Vec<Point3> {
+fn either_side(
+    ops: &[Body],
+    table: &Table,
+    pieces: &[Piece],
+    i: usize,
+    (g, sides): (GeId, &[f64]),
+) -> Vec<Point3> {
     let p = &pieces[i];
     let e = &table.edges[g];
     let b = &ops[p.face.op];
@@ -581,7 +613,7 @@ fn either_side(ops: &[Body], table: &Table, pieces: &[Piece], i: usize, g: GeId)
             .chain(ends.map(|q| q.distance(x)))
             .fold(f64::INFINITY, f64::min)
             / 2.0;
-        for side in [1.0, -1.0] {
+        for &side in sides {
             let q = x + across * (side * room / length);
             let (u, v) = surface.project(q).param;
             if on_face(u, v) {

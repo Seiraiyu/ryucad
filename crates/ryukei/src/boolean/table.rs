@@ -126,6 +126,7 @@ pub(crate) struct Table {
     pub(crate) off: Vec<(GvId, FaceRef)>,
     /// The edges where a tool meets another operand, any of whose such
     /// curves the samples along its section missed
+    /// or that was taken for a touch along an edge
     /// ([`crate::intersect::Stretch`]'s `unsampled`), whatever else the
     /// edges stand for. All of the tool's, not that curve's alone: without
     /// it the tool's cut failed or came out wrong, so with it the whole cut
@@ -1037,6 +1038,13 @@ pub(crate) fn build_capped(
                             for &q in &carrier_pieces[c] {
                                 add_interior(&mut table, f, piece_ge[q]);
                             }
+                        } else if matches!(s.places[side], Place::OnEdge(_)) {
+                            for &q in &carrier_pieces[c] {
+                                let g = piece_ge[q];
+                                if table.watched(g, m) && runs_apart(&table, f, g) {
+                                    add_interior(&mut table, f, g);
+                                }
+                            }
                         }
                     }
                 }
@@ -1807,6 +1815,26 @@ fn new_point(c: &Carrier, p: Point3, g: GvId, gvs: &[Gv]) -> Option<f64> {
     // (design 299).
     let reach = (c.tolerance.max(LINEAR_RESOLUTION) * 4.0 + SLACK).max(gvs[g].tolerance + SLACK);
     param_on(c, p, reach)
+}
+
+/// Whether a cut placed on an edge of a face is a curve of its own there: no
+/// operand's edge runs with it, and it joins two vertices of the face's
+/// boundary that no one piece of the boundary does. (One that ends elsewhere
+/// runs past the face, off its corner.) Where a box's lid stands 20 to 80 nm out of a cylinder,
+/// the cut across its end wall leaves the lid's corner, microns long and with
+/// its middle within tolerance of the lid's edge; taken for that edge, it cut
+/// the wall nowhere (#2592).
+fn runs_apart(table: &Table, f: FaceRef, g: GeId) -> bool {
+    let e = &table.edges[g];
+    let own = |h: &Ge| h.members.iter().any(|m| matches!(m, Member::Edge(_)));
+    let ends = |h: &Ge| [h.start.min(h.end), h.start.max(h.end)];
+    let boundary = table.faces[&f].loops.iter().flat_map(|l| match l {
+        Boundary::Arcs(a) => &a[..],
+        Boundary::Lone(_) => &[],
+    });
+    let on: Vec<_> = boundary.map(|a| ends(&table.edges[a.0])).collect();
+    let met = |v: GvId| on.iter().any(|h| h.contains(&v));
+    !own(e) && e.start != e.end && met(e.start) && met(e.end) && !on.contains(&ends(e))
 }
 
 /// The operands any of whose meetings with another holds a stretch the
