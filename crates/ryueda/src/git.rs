@@ -253,6 +253,10 @@ struct Compared {
     changes: Vec<Value>,
 }
 
+/// How long a file must have been as it is for its length and time to
+/// say that it still is: longer than any file system's clock ticks.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl Compared {
     /// The most changes kept for the next request.
     const ROWS: usize = 1_000;
@@ -315,7 +319,11 @@ fn changes(
                     }
                     if let Ok(b) = std::fs::read(&at) {
                         all.to_mut().insert(p.clone(), b.into());
-                        disk.insert(p.clone(), now);
+                        // One written just now could be again with the
+                        // same length and time, as Git reckons too.
+                        if now.1.elapsed().is_ok_and(|d| d >= SETTLED) {
+                            disk.insert(p.clone(), now);
+                        }
                     }
                 }
             }
@@ -1150,9 +1158,19 @@ pub(crate) mod tests {
             .collect()
         };
         assert_eq!(listed(&mut slot), broken);
-        assert!(slot.as_ref().unwrap().histories.last.disk.len() >= 4);
-        assert_eq!(listed(&mut slot), broken);
+        let kept = |slot: &Option<Session>| slot.as_ref().unwrap().histories.last.disk.len();
+        assert_eq!(kept(&slot), 0, "written just now");
         let symbol = lib.join("library/symbols/r.json");
+        let age = |at: &Path| {
+            let then = std::time::SystemTime::now() - 2 * SETTLED;
+            let f = std::fs::File::options().write(true).open(at).unwrap();
+            f.set_modified(then).unwrap();
+        };
+        age(&symbol);
+        for _ in 0..2 {
+            assert_eq!(listed(&mut slot), broken);
+            assert_eq!(kept(&slot), 1);
+        }
         std::fs::write(&symbol, "{}").unwrap();
         let more = [
             &broken[..],
