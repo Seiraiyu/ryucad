@@ -10,7 +10,7 @@ use crate::core::link::{Daemon, Event, Link, Wake};
 use crate::core::lists::{self, BomLine, Card, Change, Entry, Finding, Import, Release, Used};
 use crate::core::opener;
 use crate::core::people::{ItemView, People};
-use crate::core::pointing::{Sent, Throttle};
+use crate::core::pointing::{self, Throttle};
 use crate::core::product::Plm;
 use crate::core::reader::Readers;
 use crate::core::rows::{Ask, Filter, Rows};
@@ -327,8 +327,6 @@ pub struct Window {
     pub flash_on: bool,
     select: Throttle,
     view: Throttle,
-    /// The views this window sent with `view.set`.
-    sent: Sent,
     /// Whom the People strip follows.
     pub following: Option<String>,
     pub follow_shows: bool,
@@ -352,9 +350,13 @@ impl Window {
 
     pub fn open(root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Result<Window> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        Ok(Window::with_link(root, daemon, name, wake, link))
+    }
+
+    fn with_link(root: &Path, daemon: &Daemon, name: &str, wake: Wake, link: Link) -> Window {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
-        let w = Window {
+        Window {
             root: root.to_owned(),
             name: name.to_owned(),
             daemon: daemon.clone(),
@@ -417,15 +419,18 @@ impl Window {
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             select: Throttle::ordered(),
             view: Throttle::default(),
-            sent: Sent::default(),
             following: None,
             follow_shows: crate::core::prefs::flag("ui.follow_shows"),
             places: Vec::new(),
             started: false,
             places_query: None,
             places_out: None,
-        };
-        Ok(w)
+        }
+    }
+
+    /// The writes this window has sent.
+    pub fn writes(&self) -> ryu_app::link::Writes {
+        self.link.writes()
     }
 
     pub fn me(&self) -> &str {
@@ -906,9 +911,7 @@ impl Window {
                 self.done(&key);
             }
             Why::GoTo(r) => match a {
-                // The session selected it with the show: the window takes
-                // the same, its view moved or not.
-                Ok(_) => self.selection = vec![r],
+                Ok(v) => self.landed(&r, &v),
                 Err(e) => self.toasts.error("Show", &e, 0, now),
             },
             Why::Write(title) => {
@@ -1098,9 +1101,7 @@ impl Window {
                 let before = self.people.get(&me).map(|p| p.view.clone());
                 self.people.changed(params);
                 if let Some(mine) = self.people.get(&me).map(|p| p.view.clone())
-                    && self
-                        .sent
-                        .adopts(before.as_ref(), &mine, &me, self.follow_shows)
+                    && pointing::adopts(before.as_ref(), &mine, &me, self.follow_shows)
                 {
                     let selection = self
                         .people
@@ -1194,14 +1195,45 @@ impl Window {
     }
 
     /// Go to: the session shows `reference` to this window's participant,
-    /// and the window adopts the show.
+    /// and the window moves to where its answer says ([`Window::landed`]).
     pub fn go_to(&mut self, reference: &str) {
         let me = self.me().to_owned();
-        self.sent.show();
         self.send(
             req("view.show", json!({"ref": reference, "participant": me})),
             Why::GoTo(reference.to_owned()),
         );
+    }
+
+    /// The window's own Go to of `reference` landed: takes the item, ECO
+    /// and tab its answer `v` says the session moved to, and the selection
+    /// the session made with it, moved or not. While it follows someone
+    /// the view stays theirs.
+    fn landed(&mut self, reference: &str, v: &Value) {
+        self.selection = vec![v["ref"].as_str().unwrap_or(reference).to_owned()];
+        if self.following.is_some() {
+            return;
+        }
+        let text = |k: &str| v[k].as_str().map(str::to_owned);
+        if let Some(i) = text("item") {
+            self.set_item(Some(i));
+        }
+        if let Some(e) = text("eco") {
+            self.set_eco(Some(e));
+        }
+        if let Some(t) = text("tab") {
+            self.show_tab(t);
+        }
+        // A view sent before the Go to can reach the session after it:
+        // where the window is now goes last.
+        self.view_due();
+    }
+
+    /// Brings bottom tab `t` forward, unless it is.
+    fn show_tab(&mut self, t: String) {
+        if self.tab.as_ref() != Some(&t) {
+            self.tab = Some(t.clone());
+            self.open_tab = Some(t);
+        }
     }
 
     /// Follows `who` (or stops): their item, tab and filter as they move.
@@ -1223,9 +1255,8 @@ impl Window {
         if v.eco.is_some() {
             self.set_eco(v.eco.clone());
         }
-        if v.tab.is_some() && v.tab != self.tab {
-            self.tab = v.tab.clone();
-            self.open_tab = v.tab.clone();
+        if let Some(t) = v.tab.clone() {
+            self.show_tab(t);
         }
         self.rows.filter(v.list.clone());
     }
@@ -1289,7 +1320,6 @@ impl Window {
             if let Some(t) = &v.tab {
                 p["tab"] = json!(t);
             }
-            self.sent.set(v);
             self.send_aside(req("view.set", p), Why::Quiet);
         }
         let flash = self.flash.due().then_some(Duration::from_millis(33));
@@ -1356,6 +1386,107 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const A: &str = "aaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbb";
+    const C: &str = "ccccccccccccc";
+
+    /// A window on no daemon, as the participant `me`.
+    fn alone() -> Window {
+        let (link, _, _) = Link::detached("me");
+        let daemon = Daemon {
+            exe: Default::default(),
+            version: <ryuplm::Plm as ryu_session::Serve>::version(),
+        };
+        let wake: Wake = std::sync::Arc::new(|| {});
+        let mut w = Window::with_link(Path::new("."), &daemon, "me", wake, link);
+        w.follow_shows = true;
+        w
+    }
+
+    /// The session's word that `me`'s view is `item` at `tab`, put there
+    /// by `by`, with `selection`.
+    fn word(w: &mut Window, item: &str, tab: &str, by: &str, selection: &str) {
+        let p = json!({"id": "me", "kind": "human", "name": "me", "highlights": [],
+            "selection": [selection], "item": item, "eco": null, "tab": tab, "list": {},
+            "shown_by": by});
+        w.noted("participant.changed", &json!({"participant": p}));
+    }
+
+    /// The daemon's answer to the window's Go to of `reference`.
+    fn went(w: &mut Window, reference: &str, item: &str, tab: Option<&str>) {
+        let v = json!({"ref": reference, "shown": ["me"], "item": item, "eco": null,
+            "tab": tab, "object": {}});
+        w.answered(Why::GoTo(reference.to_owned()), Ok(v));
+    }
+
+    /// Where the window is: its item and selection.
+    fn at(w: &Window) -> (&str, Vec<&str>) {
+        let picked = w.selection.iter().map(String::as_str).collect();
+        (w.item.as_deref().unwrap_or(""), picked)
+    }
+
+    /// #2602: the session's word of a view the window sent, come back
+    /// after its Go to was sent and before that is answered, moves nothing.
+    #[test]
+    fn a_late_echo_after_a_go_to_moves_nothing() {
+        let (a, b, c) = (
+            format!("item/{A}"),
+            format!("item/{B}"),
+            format!("item/{C}"),
+        );
+        let mut w = alone();
+        w.open_item(Some(A.into()));
+        w.tick(Instant::now());
+        // On to C before the next view may go, then to B.
+        w.open_item(Some(C.into()));
+        w.pick(Some(c.clone()), false);
+        w.go_to(&b);
+        word(&mut w, A, "bom", "me", &a);
+        assert_eq!(
+            at(&w),
+            (C, vec![c.as_str()]),
+            "its own view, come back late"
+        );
+        went(&mut w, &b, B, None);
+        assert_eq!(at(&w), (B, vec![b.as_str()]));
+    }
+
+    /// The two requests go on connections of their own, so the session can
+    /// take the view after the Go to: its last word is then the view.
+    #[test]
+    fn a_view_the_session_takes_after_a_go_to_does_not_undo_it() {
+        let (a, b) = (format!("item/{A}"), format!("item/{B}"));
+        let mut w = alone();
+        w.open_item(Some(A.into()));
+        w.tick(Instant::now());
+        w.go_to(&b);
+        word(&mut w, B, "bom", "me", &b);
+        went(&mut w, &b, B, None);
+        word(&mut w, A, "bom", "me", &b);
+        assert_eq!(at(&w), (B, vec![b.as_str()]), "not back to {a}");
+    }
+
+    /// The answer says where a Go to landed; the session's word of it,
+    /// after, moves nothing: the person may have moved on. The same Go to
+    /// again moves back.
+    #[test]
+    fn a_go_to_lands_where_its_answer_says() {
+        let (line, c) = (format!("item/{B}/line/l1"), format!("item/{C}"));
+        let mut w = alone();
+        for _ in 0..2 {
+            w.go_to(&line);
+            went(&mut w, &line, B, Some("bom"));
+            assert_eq!(at(&w), (B, vec![line.as_str()]));
+            assert_eq!(w.open_tab.take().as_deref(), Some("bom"));
+            w.open_item(Some(C.into()));
+            w.pick(Some(c.clone()), false);
+            w.tab = Some("findings".into());
+            word(&mut w, B, "bom", "me", &line);
+            assert_eq!(at(&w), (C, vec![c.as_str()]));
+            assert_eq!(w.tab.as_deref(), Some("findings"));
+        }
+    }
 
     #[test]
     fn every_request_the_window_sends_parses() {

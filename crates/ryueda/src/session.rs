@@ -1106,7 +1106,9 @@ impl Session {
             self.phase("refresh.reads", std::time::Duration::ZERO);
         }
         if !changes.is_empty() {
-            self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
+            let loaded = load(&self.root, self.fresh.stamps(), &*self.pins);
+            let project = self.fresh.loaded(loaded, &changes)?;
+            self.set_project(project);
             self.pins_key = pins_key(&self.root, &self.project.manifest);
         } else {
             let key = pins_key(&self.root, &self.project.manifest);
@@ -1154,7 +1156,9 @@ impl Session {
                 self.set_project(project);
             }
         } else {
-            self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
+            let loaded = load(&self.root, self.fresh.stamps(), &*self.pins);
+            let project = self.fresh.loaded(loaded, &changes)?;
+            self.set_project(project);
         }
         self.pins_key = pins_key(&self.root, &self.project.manifest);
         Ok(())
@@ -1427,6 +1431,37 @@ mod tests {
         s.end_dry();
         assert_eq!(s.befores.len(), befores, "a dry run takes no undo slot");
         assert_eq!(ids(&mut s), before);
+    }
+
+    /// #2661: while the manifest is cut short every check is refused, not
+    /// the first alone, and what changed is told once it reads again. So
+    /// for what a write's own check couldn't load.
+    #[test]
+    fn a_manifest_cut_short_is_refused_until_it_reads() {
+        let (dir, _) = crate::netlist::tests::project(&[]);
+        let root = dir.path().join("board");
+        let mut s = Session::open(&root).unwrap();
+        let (manifest, attributes) = (root.join(MANIFEST), root.join(".gitattributes"));
+        let whole = std::fs::read_to_string(&manifest).unwrap();
+        for by_write in [false, true] {
+            std::fs::write(&manifest, &whole[..whole.len() / 2]).unwrap();
+            std::fs::write(&attributes, format!("# outside {by_write}\n")).unwrap();
+            if by_write {
+                let e = s.adopt_kept(&[".gitattributes".to_owned()]).unwrap_err();
+                assert_eq!(e.code, Code::InvalidJson, "{e}");
+            }
+            for _ in 0..3 {
+                let e = s.refresh_changes().unwrap_err();
+                assert_eq!(e.code, Code::InvalidJson, "{e}");
+            }
+            std::fs::write(&manifest, &whole).unwrap();
+            let changed = s.refresh_changes().unwrap();
+            assert!(
+                changed.iter().any(|(p, _)| p == ".gitattributes"),
+                "{changed:?}"
+            );
+            assert!(s.refresh_changes().unwrap().is_empty());
+        }
     }
 
     /// A watched session (ryueda 7.E) sees what changed on disk from its

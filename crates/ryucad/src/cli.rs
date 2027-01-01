@@ -8402,7 +8402,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let long = daemon::LONG.contains(&method.as_str());
             let ask = cancel::ask(cli.progress && long);
             let printer = cancel::Printer::new(&method);
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                client::say_waits();
                 if long {
                     let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
                     cancel::Interrupt::install(
@@ -8425,7 +8427,10 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 match client::request_noting(&root, &req, me.as_deref(), &ask, note) {
                     Ok(answer) => return deliver(cmd, answer?).map(|r| lift(cmd, r, warnings)),
                     // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    Err(e) => {
+                        warnings.push(client::ran_here(&e));
+                        fell_back = true;
+                    }
                 }
             }
             // As the participant asked for, as through the daemon.
@@ -8455,7 +8460,16 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             };
             let mut slot = None;
-            let answer = server::handle_job(&mut slot, None, me.as_deref(), &root, req, &job);
+            let answer = ryu_session::lock::writing::<ryucad::Cad, _>(&root, req, &job, |req| {
+                server::handle_job(&mut slot, None, me.as_deref(), &root, req, &job)
+            })
+            .map_err(|e| {
+                if fell_back {
+                    client::after_fallback(e)
+                } else {
+                    e
+                }
+            });
             // Its last progress line, as a daemon sends it.
             job.finish();
             // A daemon sends what it built to the shared cache behind its

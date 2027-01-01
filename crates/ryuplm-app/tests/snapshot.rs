@@ -187,6 +187,34 @@ fn the_window_with_ecos_looks_as_it_did() {
     }
 }
 
+/// The message of a window closed with a write unanswered (#2628), over the
+/// window it holds: `ryu_app::closing`'s, the same in every product's.
+#[test]
+fn a_window_that_is_not_saved_yet_looks_as_it_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = ryuplm_app::core::link::find_root(&catalogue("snapshot-closing", 300)).unwrap();
+    for (dark, name) in [(false, "closing-light"), (true, "closing-dark")] {
+        let mut h = loaded(&root, dark, None);
+        let held = ryu_session::lock::try_take::<ryuplm::Plm>(&root, "import.run").unwrap();
+        assert!(held.is_some());
+        h.state_mut().opened_mut().unwrap().undo();
+        let window = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+        window.or_default().events.push(egui::ViewportEvent::Close);
+        h.step();
+        std::thread::sleep(ryu_app::closing::BRIEFLY);
+        // Past its fading in.
+        for _ in 0..20 {
+            h.step();
+        }
+        h.get_by_label(ryu_app::closing::TITLE);
+        let img = h.render().unwrap();
+        looks_as_it_did(&img, name);
+    }
+}
+
 #[test]
 fn every_control_is_named() {
     let _one = one_at_a_time();
