@@ -2635,6 +2635,9 @@ pub struct Rules {
     pub lint_mandatory: Vec<(Code, super::lint::Layer)>,
     /// The user board rules whose findings are DRC errors too, by full ID.
     pub lint_must: Vec<String>,
+    /// The gaps an import's own rounding put under their rule, that still
+    /// hold (#2501): set by each check from the import's record.
+    pub rounded: std::sync::Arc<crate::import::rounded::Held>,
 }
 
 /// A least distance two nets' copper keep that isn't a clearance: which
@@ -2843,6 +2846,7 @@ impl Rules {
             lint_asks: (false, false),
             lint_mandatory: Vec::new(),
             lint_must: Vec::new(),
+            rounded: Default::default(),
         }
     }
 
@@ -4012,6 +4016,7 @@ impl Rules {
             lint_asks: (false, false),
             lint_mandatory: Vec::new(),
             lint_must: Vec::new(),
+            rounded: Default::default(),
             ..self.clone()
         }
     }

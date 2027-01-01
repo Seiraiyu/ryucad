@@ -5440,6 +5440,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                 let moved = seen.is_none_or(|s| {
                     s.lint.as_ref().is_none_or(|w| !w.same(&lint))
                         || s.findings.len() != c.findings.len()
+                        || s.rounded != c.rounded.len()
                         || (s.findings.iter().zip(&c.findings)).any(|(a, b)| !same(a, b))
                 });
                 if !moved {
@@ -5459,7 +5460,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     .filter(|b| !c.findings.iter().any(|f| same(b, f)))
                     .map(|b| b.id.as_str())
                     .collect();
-                let params = json!({
+                let mut params = json!({
                     "board": board,
                     "revision": revision,
                     "delta": {"added": added, "removed": removed},
@@ -5468,12 +5469,16 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     "waived": c.waived(),
                     "lint": lint.since(seen.and_then(|s| s.lint.as_ref()), false),
                 });
+                if let Some(r) = c.import_rounding(&[], 0) {
+                    params["import_rounding"] = r;
+                }
                 live.hub.send(Topic::Boards, "board.checked", &params);
                 live.seen.boards.insert(
                     id.to_string(),
                     BoardTold {
                         revision,
                         findings: c.findings.clone(),
+                        rounded: c.rounded.len(),
                         lint: Some(lint),
                         from,
                     },
@@ -5493,6 +5498,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     BoardTold {
                         revision,
                         findings: Vec::new(),
+                        rounded: 0,
                         lint: None,
                         from: None,
                     },

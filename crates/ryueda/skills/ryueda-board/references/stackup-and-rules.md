@@ -130,6 +130,7 @@ ryueda board rules set main 'testpoint_pads={"kind":"via"}'
 
 - **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered, or not applicable with its reason.
 - **An imported board's rules** are the source's, at its scopes (`altium-…`, `kicad-…` in `rules show`). The import's answer names each rule it left out (`import_rule_dropped`, with a `reason`), and `checks_off` lists the checks the source had turned off, which `board drc` then doesn't run. Read both before trusting a clean DRC.
+- **`import_rounding`** in `board drc` and `check` lists the gaps of an imported Altium board that are a few nanometres under their rule here only because the import rounded: each meets its rule in the source file's own units, so it is no error, and it is one again once an item, its footprint or the rule changes. A gap that is short in the source, by however little, stays an error.
 
 ## Net classes and impedance
 
