@@ -252,6 +252,7 @@ The design is document 924 in the Coxswain planning project `ryucad-ryukei`; the
   - Pieces join into regions by their contacts across seams; only the 8 neighbouring tiles are looked at, and own copper is found through an `Index`.
   - Obstacles are bucketed by tile and grow by `TILE_SNAP` more for the seams; each is grown once (`OnceLock`).
   - A refill reuses every tile whose inputs' 128-bit fingerprint held (`Print`; ryu-copper takes no hashing crate, `tests/deps.rs`), so a write refills only the tiles it reaches.
+  - The area is clipped to each tile and its window by the rings near them alone (`fill::Clipped`, #2907), bit for bit the whole figure's share. Even a reused tile needs that clip for its fingerprint, and a plane cut by others has hundreds of rings: on us-plus-cpm (57,000 points) it took 27 s a plane for one via's move, in a debug build, and now takes half a second.
   - Pour pieces are keyed `Key::Pour { id, tile, n }`, stable while other tiles change: renumbering them made a part move cost 6 s.
   - `pour::Grown` keeps each grown obstacle, keyed by a fingerprint of its shape and reach (`GrowRef`) and checked for equality on a hit. A refill then grows only the copper that changed: a scale track write went from 2.4 s to 0.9 s.
   - 16 mm tiles fill faster (0.29 s against 0.37 s) but make each tile's refill three times dearer.
