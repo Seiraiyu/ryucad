@@ -33,8 +33,8 @@ struct Typing {
     /// Which of its values, as a screen reader is told it.
     what: &'static str,
     /// As typed: the plane gives an azimuth of 30° back as
-    /// 30.000000000000004°, and one of 270° as −90°, which would write the
-    /// field's text anew under the keyboard (`30.5` was 305).
+    /// 29.999999999999993°, and one of 270° as −90°, which would write the
+    /// field's text anew under the keyboard (`30.5` came out as 30).
     value: f64,
     before: Plane,
     now: Plane,
@@ -399,9 +399,9 @@ mod tests {
     ];
 
     /// What is typed is what is read, though the plane gives an angle back
-    /// a little off or another way round: `30.5` was 305, and `270.5`
-    /// −90.5. It moves the plane at once and is written once, when its
-    /// field is left; Esc puts the plane back.
+    /// a little off (`30.5` came out as 30) or another way round (270° as
+    /// −90°). It moves the plane at once and is written once, when its field
+    /// is left; Esc puts the plane back.
     #[test]
     fn a_typed_value_is_read_whole_and_written_once() {
         for (what, text, want) in [

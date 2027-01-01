@@ -7306,7 +7306,7 @@ fn section_planes_are_worked_from_their_rows_in_view_too() {
 }
 
 /// A section plane's angle is what was typed, though the plane gives it
-/// back a little off (`30.5` was 305); Esc puts the plane back.
+/// back a little off (`30.5` came out as 30); Esc puts the plane back.
 #[test]
 fn a_section_planes_angle_is_what_was_typed() {
     let _one = one_at_a_time();
