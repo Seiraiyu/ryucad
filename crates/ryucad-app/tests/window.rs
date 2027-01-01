@@ -3703,10 +3703,11 @@ fn an_assembly_lists_its_instances_and_offers_what_to_show() {
     shown(&mut h, "Open");
     // View flows into columns from its second frame (#728).
     h.run_steps(3);
+    // The strip's button and View's own command have the same name.
+    let whole = h.get_all_by_label("Whole project").count();
     h.get_by_label("Open").click();
     shown(&mut h, "frame (assembly)");
-    // The strip's button has the same name.
-    assert_eq!(h.get_all_by_label("Whole project").count(), 2);
+    assert_eq!(h.get_all_by_label("Whole project").count(), whole + 1);
 }
 
 #[test]
@@ -6219,11 +6220,13 @@ fn view_show_scrolls_to_every_part() {
         h.query_all_by_label(id).map(|n| n.rect()).collect()
     };
     let (first, last) = (in_tree(&h, "p00"), in_tree(&h, "p79"));
+    // The strip has the name of the list's first item, and so has one of
+    // View's own commands.
+    let whole = h.get_all_by_label("Whole project").count();
     menu(&mut h, "View", "Open");
-    // The list opens over a frame or two; the strip's button has its first
-    // item's name.
+    // The list opens over a frame or two.
     h.run_steps(5);
-    assert_eq!(h.get_all_by_label("Whole project").count(), 2);
+    assert_eq!(h.get_all_by_label("Whole project").count(), whole + 2);
     let in_menu = |h: &Harness<'static, App>, id: &str, tree: &[egui::Rect]| {
         h.query_all_by_label(id)
             .map(|n| n.rect())
