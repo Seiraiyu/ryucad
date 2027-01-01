@@ -2343,7 +2343,7 @@ fn dogfood_faults(golden: &mut Golden, at: &Path) {
     ryueda(&board, 8, &["init", "--no-agents-md"]);
     dogfood::made(&board, |args| ryueda(&board, 8, args));
     let faults = ask("drc");
-    assert_eq!(faults["findings"].as_array().unwrap().len(), 28, "{faults}");
+    assert_eq!(faults["findings"].as_array().unwrap().len(), 30, "{faults}");
     golden.json("board.dogfood.drc", &faults);
     dogfood::batch(&board, &dogfood_board::repairs(), &[], |args| {
         ryueda(&board, 8, args)

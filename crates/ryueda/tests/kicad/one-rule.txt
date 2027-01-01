@@ -86,10 +86,10 @@ class | silk_clearance (min 0mm) |  |  | scope
 inner | silk_clearance (min 0mm) |  |  | partial
 outer | silk_clearance (min 0mm) | silk_overlap=10 |  | partial
 two | silk_clearance (min 0mm) |  |  | scope
-all | silk_clearance (min 0.3mm) | silk_over_copper=18 silk_overlap=77 | silk_over_pad=45 | partial
+all | silk_clearance (min 0.3mm) | silk_over_copper=18 silk_overlap=77 | silk_over_pad=45 silk_overlap=14 | partial
 class | silk_clearance (min 0.3mm) | silk_overlap=3 |  | scope
 inner | silk_clearance (min 0.3mm) |  |  | partial
-outer | silk_clearance (min 0.3mm) | silk_overlap=49 | silk_over_pad=45 | partial
+outer | silk_clearance (min 0.3mm) | silk_overlap=49 | silk_over_pad=45 silk_overlap=14 | partial
 two | silk_clearance (min 0.3mm) |  |  | scope
 all | courtyard_clearance (min -1mm) |  |  | partial
 class | courtyard_clearance (min -1mm) |  |  | scope
