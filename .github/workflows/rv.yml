@@ -1,0 +1,26 @@
+name: scratch review probe
+on:
+  push:
+    branches: [scratch/review-2828]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test -p ryucad-app --lib --release -- rv_ --nocapture
+      - name: a reach closed too far must fail
+        run: |
+          sed -i 's/self.reach = self.kept\[self.most - 1\].px;/self.reach = self.kept[self.most - 1].px * 0.999;/' crates/ryucad-app/src/core/pick.rs
+          git diff --stat
+          if cargo test -p ryucad-app --lib --release -- rv_ > out 2>&1; then echo "NOT CAUGHT"; exit 1; fi
+          grep -q panicked out; git checkout -q .
+      - run: cargo test -p ryucad-app

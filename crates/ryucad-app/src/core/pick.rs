@@ -2580,6 +2580,234 @@ impl Picker {
     }
 }
 
+/// Scratch: main's own search, to compare with.
+#[cfg(test)]
+struct OldNear {
+    px: f64,
+    point: [f64; 3],
+    entity: String,
+    key: BodyKey,
+    kind: Target,
+}
+#[cfg(test)]
+type OldSeg = (f64, [f64; 3], [f64; 2]);
+#[cfg(test)]
+type OldCands = Vec<(OldNear, [f64; 2])>;
+#[cfg(test)]
+impl Picker {
+    fn old_box(
+        (lo, hi): Aabb,
+        pose: Option<&Pose>,
+        screen: impl Fn([f64; 3]) -> Option<[f64; 2]>,
+        px: [f64; 2],
+    ) -> bool {
+        let mut slo = [f64::INFINITY; 2];
+        let mut shi = [f64::NEG_INFINITY; 2];
+        for c in 0..8 {
+            let p = [0, 1, 2].map(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] });
+            let p = pose.map_or(p, |pose| pose.apply(p));
+            let Some(s) = screen(p) else {
+                return true;
+            };
+            for k in 0..2 {
+                slo[k] = slo[k].min(s[k]);
+                shi[k] = shi[k].max(s[k]);
+            }
+        }
+        let r = VERTEX_REACH.max(EDGE_REACH);
+        (0..2).all(|k| px[k] >= slo[k] - r && px[k] <= shi[k] + r)
+    }
+
+    fn old_within(b: &Body, screen: impl Fn([f64; 3]) -> Option<[f64; 2]>, px: [f64; 2]) -> bool {
+        Picker::old_box((b.lo, b.hi), None, screen, px)
+    }
+
+    fn near_main(
+        &self,
+        pr: &Projector,
+        size: [f64; 2],
+        px: [f64; 2],
+        filter: Filter,
+        among: Among,
+    ) -> (OldCands, OldCands) {
+        let view = pr.cull();
+        let screen = |p: [f64; 3]| {
+            view.ndc(p)
+                .map(|n| [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]])
+        };
+        let (_, _, forward) = pr.camera.basis();
+        let depth = |p: [f64; 3]| dot(sub(p, pr.camera.eye), forward);
+        // A point within reach of the mouse.
+        let point_near = |p: [f64; 3], entity: String, key: &BodyKey, kind: Target| {
+            if self.cut_away(p) {
+                return None;
+            }
+            let s = screen(p)?;
+            let (dx, dy) = (s[0] - px[0], s[1] - px[1]);
+            let dist = (dx * dx + dy * dy).sqrt();
+            (dist <= VERTEX_REACH).then(|| {
+                let n = OldNear {
+                    px: dist,
+                    point: p,
+                    entity,
+                    key: key.clone(),
+                    kind,
+                };
+                (n, s)
+            })
+        };
+        // A segment `a`..`c` within reach of the mouse: how far, the
+        // point along it under that pixel, and where on screen.
+        let segment_near = |a: [f64; 3], c: [f64; 3]| {
+            let (Some(sa), Some(sc)) = (screen(a), screen(c)) else {
+                return None;
+            };
+            let (dist, s) = to_segment(px, sa, sc);
+            if dist > EDGE_REACH {
+                return None;
+            }
+            // The point along the curve under that pixel. In
+            // perspective, a fraction across the screen is not the
+            // same fraction along the curve: weigh by depth.
+            let t = match pr.camera.projection {
+                ryucad::view::Projection::Perspective { .. } => {
+                    let (za, zc) = (depth(a), depth(c));
+                    s * za / (s * za + (1.0 - s) * zc)
+                }
+                ryucad::view::Projection::Orthographic { .. } => s,
+            };
+            let p = [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * t);
+            if self.cut_away(p) {
+                return None;
+            }
+            let at_s = [sa[0] + (sc[0] - sa[0]) * s, sa[1] + (sc[1] - sa[1]) * s];
+            Some((dist, p, at_s))
+        };
+        let near_of = |(dist, p, at_s): OldSeg, entity: &str, key: &BodyKey, kind: Target| {
+            let n = OldNear {
+                px: dist,
+                point: p,
+                entity: entity.to_owned(),
+                key: key.clone(),
+                kind,
+            };
+            (n, at_s)
+        };
+        // A polyline's nearest segment within reach of the mouse: the
+        // first of the nearest.
+        let curve_near = |ps: &[[f64; 3]], entity: &str, key: &BodyKey, kind: Target| {
+            let mut best: Option<OldSeg> = None;
+            for w in ps.windows(2) {
+                if let Some(n) = segment_near(w[0], w[1])
+                    && best.is_none_or(|b| n.0 < b.0)
+                {
+                    best = Some(n);
+                }
+            }
+            best.map(|n| near_of(n, entity, key, kind))
+        };
+        let mut points: OldCands = Vec::new();
+        let mut curves: OldCands = Vec::new();
+        // Only the tree's nodes whose boxes come within reach (#2537): what
+        // is in a box shows within what the box does. In index order, which
+        // decides among equals.
+        let bodies = match among {
+            Among::Body(i) => vec![i],
+            _ => (self.tree).within(|b| Picker::old_box(padded(b), None, screen, px)),
+        };
+        for i in bodies {
+            let b = &self.bodies[i];
+            BOXES.with(|c| c.set(c.get() + 1));
+            if !self.is_among(among, i) || !Picker::old_within(b, screen, px) {
+                continue;
+            }
+            let m = b.mesh();
+            let tree = b.tree(&self.trees);
+            // Only the tree's nodes whose boxes come within reach.
+            let reach = |lo, hi| Picker::old_box((lo, hi), Some(&b.pose), screen, px);
+            if filter.vertices {
+                let vertex = Target::Body(EntityKind::Vertex);
+                let mut ids: Vec<u32> = Vec::new();
+                match tree {
+                    Some(t) => t.vertices.visit(reach, |v| ids.push(v)),
+                    None => ids.extend(0..m.vertices.len() as u32),
+                }
+                ids.sort_unstable();
+                for v in ids {
+                    let (name, i) = &m.vertices[v as usize];
+                    points.extend(point_near(b.at(*i), name_hex(name), &b.key, vertex));
+                }
+            }
+            if filter.edges {
+                let edge = Target::Body(EntityKind::Edge);
+                match tree {
+                    Some(t) => {
+                        // Each edge's nearest segment, the first of equals.
+                        let mut best: Vec<(u32, u32, OldSeg)> = Vec::new();
+                        t.segments.visit(reach, |s| {
+                            let (e, i) = t.segment_of[s as usize];
+                            let ps = &m.edges[e as usize].1;
+                            let (a, c) = (ps[i as usize], ps[i as usize + 1]);
+                            if let Some(n) = segment_near(b.at(a), b.at(c)) {
+                                best.push((e, i, n));
+                            }
+                        });
+                        best.sort_by(|x, y| {
+                            x.0.cmp(&y.0)
+                                .then(x.2.0.total_cmp(&y.2.0))
+                                .then(x.1.cmp(&y.1))
+                        });
+                        best.dedup_by_key(|x| x.0);
+                        for (e, _, n) in best {
+                            let name = name_hex(&m.edges[e as usize].0);
+                            curves.push(near_of(n, &name, &b.key, edge));
+                        }
+                    }
+                    None => {
+                        for (name, ps) in &m.edges {
+                            let ps: Vec<[f64; 3]> = ps.iter().map(|p| b.at(*p)).collect();
+                            curves.extend(curve_near(&ps, &name_hex(name), &b.key, edge));
+                        }
+                    }
+                }
+            }
+        }
+        if filter.sketches {
+            for (key, d) in &self.sketches {
+                for p in &d.dots {
+                    points.extend(point_near(
+                        p.at,
+                        p.entity.clone(),
+                        key,
+                        Target::Sketch("point"),
+                    ));
+                }
+                for c in &d.curves {
+                    curves.extend(curve_near(&c.points, &c.entity, key, Target::Sketch(c.ty)));
+                }
+            }
+        }
+        // A point datum as a vertex, every datum's, path's and helix's
+        // lines (a plane's outline) as edges.
+        if filter.datums {
+            for m in &self.marks {
+                let key = (m.part.clone(), m.feature.clone());
+                let kind = Target::Datum(m.kind);
+                match m.dot {
+                    Some(q) => points.extend(point_near(q, String::new(), &key, kind)),
+                    None => {
+                        for (ps, _) in &m.lines {
+                            curves.extend(curve_near(ps, "", &key, kind));
+                        }
+                    }
+                }
+            }
+        }
+        (points, curves)
+    }
+
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4239,6 +4467,147 @@ mod tests {
             }
             assert!(met > 300 && close > 500, "{met} {close}");
         }
+    }
+
+    #[test]
+    fn rv_near_is_mains() {
+        use crate::core::sketch::{Curve, Dot, Drawing};
+        use ryucad::sketch_view::EntityState;
+        use serde_json::json;
+        let (mut many, mut all, mut none) = ([0u64; 2], 0u64, 0u64);
+        for seed in 0..40u64 {
+            let mut r = seeded(seed * 31 + 5);
+            let mut nat = |n: usize| (r() * n as f64) as usize;
+            // Bodies of three meshes, turned, some on top of each other,
+            // some with their points snapped to a grid, so many are as far.
+            let n = 20 + nat(60);
+            let mut occurrences = Vec::new();
+            for i in 0..n {
+                let at = [nat(5), nat(5), nat(5)].map(|k| k as f64 * 0.4);
+                let (z, x) = match nat(4) {
+                    0 => ([0.6, 0.0, 0.8], [0.8, 0.0, -0.6]),
+                    1 => ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+                    _ => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                };
+                for twin in 0..=usize::from(nat(3) == 0) {
+                    occurrences.push(json!({"path": format!("c{i}x{twin}"), "part": "cube",
+                        "solids": [{"solid": "s", "hash": format!("h{}", i % 3)}],
+                        "pose": {"origin_m": at, "z": z, "x": x}}));
+                }
+            }
+            let mut model = Model::default();
+            let want = model.apply_part(&json!({"part": "row", "revision": "r", "kind": "assembly",
+                "features": [], "solids": [], "occurrences": occurrences}));
+            model.ask(want);
+            for h in 0..3 {
+                let mut mesh = soup(seed * 3 + h, 40 + nat(400));
+                if h == 0 {
+                    for p in &mut mesh.positions {
+                        *p = p.map(|x| (x * 4.0).round() / 4.0);
+                    }
+                }
+                let body = WireBody { feature: format!("c{h}x0/s"), hash: format!("h{h}"), mesh: Ok(mesh) };
+                assert!(model.take_mesh("row", body));
+            }
+            let mut picker = Picker::new(&model);
+            let mut r = seeded(seed + 900);
+            let mut at = || [r() * 2.0, r() * 2.0, r() * 2.0];
+            for s in 0..3 {
+                let d = Drawing {
+                    revision: "r".into(),
+                    curves: (0..30)
+                        .map(|i| Curve {
+                            entity: format!("l{i}"),
+                            ty: "line",
+                            construction: false,
+                            state: EntityState::Under,
+                            points: (0..3).map(|_| at()).collect(),
+                        })
+                        .collect(),
+                    dots: (0..30)
+                        .map(|i| Dot { entity: format!("p{i}"), state: EntityState::Under, at: at() })
+                        .collect(),
+                    labels: Vec::new(),
+                };
+                picker.sketches.push((("row".into(), format!("sk{s}")), Arc::new(d)));
+            }
+            for i in 0..40 {
+                let dot = (i % 2 == 0).then(&mut at);
+                picker.marks.push(Mark {
+                    reference: format!("row/d{i}"),
+                    part: "row".into(),
+                    feature: format!("d{i}"),
+                    kind: if i % 2 == 0 { "point" } else { "axis" },
+                    lines: if i % 2 == 0 { vec![] } else { (0..3).map(|_| (vec![at(), at()], false)).collect() },
+                    square: None,
+                    dot,
+                    label: [0.0; 3],
+                    axes: false,
+                });
+            }
+            if seed % 3 == 0 {
+                picker.cut = vec![ryucad::section::Plane { normal: [0.6, 0.0, 0.8], origin_m: [1.0, 1.0, 1.0] }];
+            }
+            let keys: Vec<BodyKey> = picker.bodies.iter().map(|b| b.key.clone()).collect();
+            if seed % 4 == 1 {
+                picker.set_glass(&Arc::new(Glass {
+                    through: keys.iter().step_by(3).cloned().collect(),
+                    ..Glass::default()
+                }));
+            }
+            let mut r = seeded(seed + 77);
+            for view in [StandardView::Iso, StandardView::Top, StandardView::Right, StandardView::Front] {
+                for projection in [view::DEFAULT_PROJECTION, ryucad::view::Projection::Orthographic { height: 3.0 }] {
+                    // From outside, close up, and from among the bodies.
+                    for half in [1.3, 0.3, 0.05] {
+                        let camera = view::frame([1.3 - half; 3], [1.3 + half; 3], view, projection);
+                        let pr = Projector::new(&camera, 1.0, [1.3; 3], 2.6);
+                        for side in [60.0, 300.0, 1200.0] {
+                            for k in 0..4 {
+                                let size = [side, side];
+                                let px = [r() * side, r() * side];
+                                let filter = Filter {
+                                    edges: k != 1,
+                                    vertices: k != 2,
+                                    sketches: k != 3,
+                                    datums: k != 1,
+                                    ..Filter::default()
+                                };
+                                let among = match k {
+                                    0 | 3 => Among::Every,
+                                    1 => Among::Solid,
+                                    _ => Among::Body((r() * keys.len() as f64) as usize),
+                                };
+                                let (p, c) = picker.near_main(&pr, size, px, filter, among);
+                                let (np, nc) = picker.near(&pr, size, px, filter, among);
+                                for (curves, old, new) in [(false, p, np), (true, c, nc)] {
+                                    let show = |v: Candidates| -> Vec<_> {
+                                        v.into_iter().map(|(n, s)| (n.key.clone(), n.entity.clone(), n.point, s, format!("{:?}", n.hit(None)))).collect()
+                                    };
+                                    let mut old: Vec<_> = old.into_iter().map(|(n, s)| {
+                                        let d = n.px;
+                                        let n = Near { point: n.point, entity: n.entity, key: n.key, kind: n.kind };
+                                        (d, (n.key.clone(), n.entity.clone(), n.point, s, format!("{:?}", n.hit(None))))
+                                    }).collect();
+                                    let whole: Vec<_> = old.iter().map(|x| x.1.clone()).collect();
+                                    assert!(show(new) == whole, "seed {seed} the whole list, curves {curves}");
+                                    all += 1;
+                                    none += u64::from(whole.is_empty());
+                                    many[usize::from(curves)] += u64::from(whole.len() > 2 * VISIBLE_TRIES);
+                                    // As main's `first_visible` sorts and cuts them.
+                                    old.sort_by(|a, b| a.0.total_cmp(&b.0));
+                                    let first: Vec<_> = old.into_iter().take(VISIBLE_TRIES).map(|x| x.1).collect();
+                                    let tried = show(picker.nearest_of(&pr, size, px, filter, among, curves));
+                                    assert!(tried == first, "seed {seed} what is tried, curves {curves}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("RV {all} lists, {none} empty, over 64 long: {many:?}");
+        assert!(many.iter().all(|m| *m > 200));
     }
 
     #[test]
