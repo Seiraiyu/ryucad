@@ -143,7 +143,8 @@ pub struct Solution {
     /// Each load's voltage, `None` when no source reaches it (or its tap
     /// finds no copper).
     pub loads: Vec<Option<f64>>,
-    /// Each strip's largest segment current, A.
+    /// The most current through each strip at a point, A: along a segment,
+    /// or across it from one thing it touches to another.
     pub strips: Vec<f64>,
     /// Each barrel's largest span current, A.
     pub barrels: Vec<f64>,
@@ -374,15 +375,25 @@ fn b_spans(g: &[f64], a: usize, b: usize) -> &[f64] {
 type BarrelEdges = Vec<Vec<(usize, usize, usize)>>;
 
 /// The network a problem makes: its nodes and edges, and each strip's
-/// and barrel's edges, and its touches' (the edge, and how long it is).
+/// and barrel's edges, and its touches: the nodes each joins, and how far
+/// apart they are. Those that carry current are among the net's edges.
+/// Links that join nodes: their ends, and how long each is.
+type Links = Vec<(u32, u32, f64)>;
+/// Links that carry current: each one's edge, and the strips it is copper
+/// of.
+type Carried = Vec<(usize, [Option<usize>; 2])>;
+
 struct Built {
     net: Net,
     strips: Vec<Vec<usize>>,
     barrels: BarrelEdges,
-    links: Vec<(usize, f64)>,
+    links: Links,
+    carry: Carried,
 }
 
-fn build(p: &Problem) -> Result<Built, PiError> {
+/// `carry`: whether its edges are to carry current, or it is for lengths
+/// alone.
+fn build(p: &Problem, carry: bool) -> Result<Built, PiError> {
     let h = p.cell_nm.max(1);
     let mut net = Net {
         nodes: Vec::new(),
@@ -504,16 +515,7 @@ fn build(p: &Problem) -> Result<Built, PiError> {
             });
         }
     }
-    let mut link_edges = Vec::new();
-    let mut joined = std::collections::BTreeSet::new();
-    for l in &links {
-        let (a, b) = (net.at(l.layer, l.a), net.at(l.layer, l.b));
-        if a != b && joined.insert((a.min(b), a.max(b))) {
-            let d = len(l.a, l.b).max(1.0);
-            link_edges.push((net.edges.len(), d));
-            net.edges.push((a, b, l.g_square * l.width_nm as f64 / d));
-        }
-    }
+    let (links, carry) = join(&mut net, &strip_edges, links, carry);
     let mut barrel_edges = vec![Vec::new(); p.barrels.len()];
     for (k, bar) in p.barrels.iter().enumerate() {
         let ends: Vec<Option<u32>> = bar.layers.iter().map(|l| net.on(*l, bar.at)).collect();
@@ -538,8 +540,62 @@ fn build(p: &Problem) -> Result<Built, PiError> {
         net,
         strips: strip_edges,
         barrels: barrel_edges,
-        links: link_edges,
+        links,
+        carry,
     })
+}
+
+/// The touches' nodes, and the edges of those that carry current when
+/// `carry`. A strip's own copper reaches what it touches, so a touch beside
+/// another join would count it twice (a neck over a gap would carry half
+/// its current): nearest first, one carries only when the copper joined so
+/// far goes round by more than [`Touch::round`]. A way's length takes every
+/// touch.
+fn join(
+    net: &mut Net,
+    strips: &[Vec<usize>],
+    mut links: Vec<Touch>,
+    carry: bool,
+) -> (Links, Carried) {
+    // Whichever way round a strip or a pair came, the same order.
+    for l in &mut links {
+        if (l.b.x, l.b.y) < (l.a.x, l.a.y) {
+            std::mem::swap(&mut l.a, &mut l.b);
+        }
+    }
+    links.sort_by_key(|l| (apart2(l.a, l.b), l.layer, l.a.x, l.a.y, l.b.x, l.b.y));
+    let mut ways: BTreeMap<u32, Vec<(u32, f64)>> = BTreeMap::new();
+    let both = |ways: &mut BTreeMap<u32, Vec<(u32, f64)>>, a: u32, b: u32, d: f64| {
+        ways.entry(a).or_default().push((b, d));
+        ways.entry(b).or_default().push((a, d));
+    };
+    let mut cell = Vec::new();
+    if carry && !links.is_empty() {
+        cell = net.cells();
+        for e in strips.iter().flatten() {
+            let (a, b, _) = net.edges[*e];
+            let d = len(net.nodes[a as usize].1, net.nodes[b as usize].1);
+            both(&mut ways, a, b, d);
+        }
+    }
+    let (mut out, mut carried) = (Vec::new(), Vec::new());
+    let mut joined = std::collections::BTreeSet::new();
+    for l in &links {
+        let (a, b) = (net.at(l.layer, l.a), net.at(l.layer, l.b));
+        if a == b || !joined.insert((a.min(b), a.max(b))) {
+            continue;
+        }
+        let d = len(l.a, l.b).max(1.0);
+        out.push((a, b, d));
+        let to = net.nodes[b as usize].1;
+        let ahead = |n: u32| len(net.nodes[n as usize].1, to);
+        if carry && !meet(net, &cell, &ways, &[(a, 0.0)], &[(b, 0.0)], l.round, ahead) {
+            both(&mut ways, a, b, d);
+            carried.push((net.edges.len(), l.of));
+            net.edges.push((a, b, l.g_square * l.width_nm as f64 / d));
+        }
+    }
+    (out, carried)
 }
 
 /// A touch off the centrelines: the two points it joins on a layer, and
@@ -550,6 +606,10 @@ struct Touch {
     b: Point,
     g_square: f64,
     width_nm: i64,
+    /// The strips whose copper it is.
+    of: [Option<usize>; 2],
+    /// How far round the copper may already go for it to carry nothing.
+    round: f64,
 }
 
 /// A strip's segment, or a barrel's land (a segment of no length), for
@@ -719,35 +779,51 @@ impl<'a> Plain<'a> {
     /// Whether a way no longer than `most` joins any of `from` to any of
     /// `to`.
     fn meet(&self, from: &[(u32, f64)], to: &[(u32, f64)], most: f64) -> bool {
-        let mut dist: BTreeMap<u32, f64> = BTreeMap::new();
-        let mut heap = std::collections::BinaryHeap::new();
-        for &(n, d) in from.iter().filter(|x| x.1 <= most) {
-            if dist.get(&n).is_none_or(|x| d < *x) {
-                dist.insert(n, d);
-                heap.push(std::cmp::Reverse((Ordered(d), n)));
-            }
-        }
-        while let Some(std::cmp::Reverse((Ordered(d), u))) = heap.pop() {
-            if dist[&u] < d {
-                continue;
-            }
-            if to.iter().any(|(n, e)| *n == u && d + e <= most) {
-                return true;
-            }
-            let mut each = |v: u32, w: f64| {
-                let nd = d + w;
-                if nd <= most && dist.get(&v).is_none_or(|x| nd < *x) {
-                    dist.insert(v, nd);
-                    heap.push(std::cmp::Reverse((Ordered(nd), v)));
-                }
-            };
-            self.net.beside(&self.cell, u, &mut each);
-            for &(v, w) in self.ways.get(&u).into_iter().flatten() {
-                each(v, w);
-            }
-        }
-        false
+        meet(self.net, &self.cell, &self.ways, from, to, most, |_| 0.0)
     }
+}
+
+/// Whether a way no longer than `most` joins any of `from` to any of `to`,
+/// through the grids' cells and `ways`; `ahead` is a length each node can't
+/// be nearer to them than.
+fn meet(
+    net: &Net,
+    cell: &[u32],
+    ways: &BTreeMap<u32, Vec<(u32, f64)>>,
+    from: &[(u32, f64)],
+    to: &[(u32, f64)],
+    most: f64,
+    ahead: impl Fn(u32) -> f64,
+) -> bool {
+    let mut dist: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut heap = std::collections::BinaryHeap::new();
+    for &(n, d) in from.iter().filter(|x| x.1 + ahead(x.0) <= most) {
+        if dist.get(&n).is_none_or(|x| d < *x) {
+            dist.insert(n, d);
+            heap.push(std::cmp::Reverse((Ordered(d + ahead(n)), Ordered(d), n)));
+        }
+    }
+    while let Some(std::cmp::Reverse((_, Ordered(d), u))) = heap.pop() {
+        if dist[&u] < d {
+            continue;
+        }
+        if to.iter().any(|(n, e)| *n == u && d + e <= most) {
+            return true;
+        }
+        let mut each = |v: u32, w: f64| {
+            let nd = d + w;
+            let whole = nd + ahead(v);
+            if whole <= most && dist.get(&v).is_none_or(|x| nd < *x) {
+                dist.insert(v, nd);
+                heap.push(std::cmp::Reverse((Ordered(whole), Ordered(nd), v)));
+            }
+        };
+        net.beside(cell, u, &mut each);
+        for &(v, w) in ways.get(&u).into_iter().flatten() {
+            each(v, w);
+        }
+    }
+    false
 }
 
 /// The edges of the copper on `c`'s layer whose boxes come within `most`
@@ -769,32 +845,6 @@ fn edges_by(p: &Problem, c: &Capsule, most: i64) -> Vec<Capsule> {
 /// Where a strip or land meets a piece of copper: the point on it, the
 /// copper's, and whether they are the same.
 type Sample = (Point, Point, bool);
-
-/// Which of a run's samples join: where the centreline enters and leaves
-/// the copper, or the nearest when it stays beside it. Past those the
-/// strip's own copper carries on, and a second join would count it twice,
-/// so an end of the run joins too only two widths and more from them: a
-/// strip that runs along the copper.
-fn joins(run: &[Sample], width: i64) -> Vec<usize> {
-    let last = run.len() - 1;
-    let mut out: Vec<usize> = (0..=last)
-        .filter(|&k| {
-            let edge = |j: Option<usize>| j.and_then(|j| run.get(j)).is_none_or(|r| !r.2);
-            run[k].2 && (edge(k.checked_sub(1)) || edge(Some(k + 1)))
-        })
-        .collect();
-    if out.is_empty() {
-        out.extend((0..=last).min_by_key(|&k| apart2(run[k].0, run[k].1)));
-    }
-    for k in [0, last] {
-        let far = |j: &usize| len(run[*j].0, run[k].0) > 2.0 * width as f64;
-        if out.iter().all(far) {
-            out.push(k);
-        }
-    }
-    out.sort_unstable();
-    out
-}
 
 /// The nearest of `piece`'s cells that `line`, `half` wide each side,
 /// touches, and the point of the line nearest it: the copper goes on from
@@ -955,6 +1005,8 @@ fn touches(p: &Problem, net: &Net) -> (Cuts, Vec<Touch>) {
                         b: y,
                         g_square,
                         width_nm: c.width_nm.min(o.width_nm),
+                        of: [c.strip.map(|s| s.0), o.strip.map(|s| s.0)],
+                        round: (c.width_nm + o.width_nm) as f64 + 2.0 * h,
                     });
                 }
             }
@@ -1006,8 +1058,15 @@ fn touches(p: &Problem, net: &Net) -> (Cuts, Vec<Touch>) {
         }
         ended.extend(runs.into_iter().map(|r| r.1));
         for run in ended {
-            for k in joins(&run, c.width_nm) {
-                let (x, cell, inside) = run[k];
+            let last = run.len() - 1;
+            let nearest = (0..=last).min_by_key(|&k| apart2(run[k].0, run[k].1));
+            for (k, &(x, cell, inside)) in run.iter().enumerate() {
+                // Where it comes under the strip and leaves it, where the
+                // centreline does, and the nearest.
+                let turns = inside && (!run[k.max(1) - 1].2 || !run[(k + 1).min(last)].2);
+                if !(k == 0 || k == last || turns || (!inside && nearest == Some(k))) {
+                    continue;
+                }
                 let Some(n) = net.cell_of(c.layer, cell) else {
                     continue;
                 };
@@ -1024,6 +1083,8 @@ fn touches(p: &Problem, net: &Net) -> (Cuts, Vec<Touch>) {
                         b: cell,
                         g_square: c.g_square.or(sheet.map(|s| s.g_square)).unwrap_or_default(),
                         width_nm: c.width_nm,
+                        of: [c.strip.map(|s| s.0), None],
+                        round: 2.0 * c.width_nm as f64 + 2.0 * h,
                     });
                 }
             }
@@ -1059,7 +1120,8 @@ impl Paths {
             strips: strip_edges,
             barrels: barrel_edges,
             links,
-        } = build(p).ok()?;
+            ..
+        } = build(p, false).ok()?;
         let mut ways: BTreeMap<u32, Vec<(u32, f64)>> = BTreeMap::new();
         let mut push = |x: u32, y: u32, d: f64| {
             ways.entry(x).or_default().push((y, d));
@@ -1081,8 +1143,7 @@ impl Paths {
                 push(x, y, d);
             }
         }
-        for (e, d) in links {
-            let (x, y, _) = net.edges[e];
+        for (x, y, d) in links {
             push(x, y, d);
         }
         let cell = net.cells();
@@ -1189,8 +1250,9 @@ pub fn solve_from(p: &Problem, guess: &[LayerMap]) -> Result<Solution, PiError> 
         net,
         strips: strip_edges,
         barrels: barrel_edges,
+        carry,
         ..
-    } = build(p)?;
+    } = build(p, true)?;
     let n = net.nodes.len();
     let mut fixed: Vec<Option<f64>> = vec![None; n];
     for (k, (t, v)) in p.sources.iter().enumerate() {
@@ -1282,14 +1344,16 @@ pub fn solve_from(p: &Problem, guess: &[LayerMap]) -> Result<Solution, PiError> 
             None => None,
         };
     }
-    let current = |e: usize| -> f64 {
+    // An edge's current, into its second node.
+    let flow = |e: usize| -> f64 {
         let (a, b, g) = net.edges[e];
         match (volts[a as usize], volts[b as usize]) {
-            (Some(va), Some(vb)) => (g * (va - vb)).abs(),
+            (Some(va), Some(vb)) => g * (va - vb),
             _ => 0.0,
         }
     };
-    let most = |es: &Vec<usize>| es.iter().map(|e| current(*e)).fold(0.0, f64::max);
+    let mut strips = through(p, &net, &strip_edges, &carry, flow);
+    over_each_other(p, &net, &strip_edges, flow, &mut strips);
     let maps = net
         .grids
         .iter()
@@ -1311,16 +1375,209 @@ pub fn solve_from(p: &Problem, guess: &[LayerMap]) -> Result<Solution, PiError> 
             .iter()
             .map(|node| node.and_then(|node| volts[node as usize]))
             .collect(),
-        strips: strip_edges.iter().map(most).collect(),
+        strips,
         barrels: barrel_edges
             .iter()
-            .map(|es| es.iter().map(|e| current(e.0)).fold(0.0, f64::max))
+            .map(|es| es.iter().map(|e| flow(e.0).abs()).fold(0.0, f64::max))
             .collect(),
         maps,
         nodes: n,
         iterations,
         residual,
     })
+}
+
+/// The most current through each strip: along a segment, or over a stretch
+/// as long as it is wide round each of its nodes, the larger of what comes
+/// in and what goes out, by the stretch's ends, by the strip's own touches
+/// and by all else at each node. All else counts by what it leaves there,
+/// so what passes by isn't the strip's; the sheets' counts together over
+/// the stretch, as copper under it takes current and gives it back.
+fn through(
+    p: &Problem,
+    net: &Net,
+    strips: &[Vec<usize>],
+    links: &[(usize, [Option<usize>; 2])],
+    flow: impl Fn(usize) -> f64,
+) -> Vec<f64> {
+    /// What comes in and goes out.
+    #[derive(Clone, Copy, Default)]
+    struct Io(f64, f64);
+    impl Io {
+        fn add(&mut self, i: f64) {
+            self.0 += i.max(0.0);
+            self.1 += (-i).max(0.0);
+        }
+    }
+    let sheets = net.grids.iter().map(|g| g.node.iter().flatten().count());
+    let sheets = sheets.sum::<usize>() as u32;
+    let mut mine: Vec<Vec<(usize, f64)>> = vec![Vec::new(); strips.len()];
+    for &(e, of) in links {
+        for k in of.into_iter().flatten() {
+            mine[k].push((e, flow(e)));
+        }
+    }
+    let of = |k: usize| {
+        let along: Vec<(u32, u32, f64)> = strips[k]
+            .iter()
+            .map(|&e| (net.edges[e].0, net.edges[e].1, flow(e)))
+            .collect();
+        // At each node: what the strip's segments and touches bring, and
+        // its touches by themselves.
+        let mut at: BTreeMap<u32, (f64, Io)> = BTreeMap::new();
+        for &(a, b, i) in &along {
+            at.entry(a).or_default().0 -= i;
+            at.entry(b).or_default().0 += i;
+        }
+        for &(e, i) in &mine[k] {
+            for (n, i) in [(net.edges[e].0, -i), (net.edges[e].1, i)] {
+                if let Some(x) = at.get_mut(&n) {
+                    x.0 += i;
+                    x.1.add(i);
+                }
+            }
+        }
+        let mut most = along.iter().map(|e| e.2.abs()).fold(0.0, f64::max);
+        for c in at.keys() {
+            let middle = net.nodes[*c as usize].1;
+            let half = p.strips[k].width_nm as f64 / 2.0;
+            let near = |n: u32| len(net.nodes[n as usize].1, middle) <= half;
+            let (mut io, mut sheet) = (Io::default(), 0.0);
+            for (&n, (net, touch)) in at.iter().filter(|(n, _)| near(**n)) {
+                io.0 += touch.0;
+                io.1 += touch.1;
+                if n < sheets {
+                    sheet -= net;
+                } else {
+                    io.add(-net);
+                }
+            }
+            io.add(sheet);
+            for &(a, b, i) in &along {
+                match (near(a), near(b)) {
+                    (false, true) => io.add(i),
+                    (true, false) => io.add(-i),
+                    _ => {}
+                }
+            }
+            most = most.max(io.0).max(io.1);
+        }
+        most
+    };
+    (0..strips.len()).map(of).collect()
+}
+
+/// A strip's piece between two of its nodes, from the lesser, with its
+/// current.
+struct Flow {
+    strip: usize,
+    layer: usize,
+    a: (f64, f64),
+    b: (f64, f64),
+    /// Its direction, and how long it is.
+    along: (f64, f64),
+    long: f64,
+    half: f64,
+    amps: f64,
+}
+
+/// Raises each strip's current in `most` to what its copper carries where
+/// strips lie over each other: they are separate conductors to the network,
+/// and share copper. A section square across one takes, of another's
+/// current, the part of its width that lies over it, by its direction.
+fn over_each_other(
+    p: &Problem,
+    net: &Net,
+    strips: &[Vec<usize>],
+    flow: impl Fn(usize) -> f64,
+    most: &mut [f64],
+) {
+    let mut all: Vec<Flow> = Vec::new();
+    for (k, es) in strips.iter().enumerate() {
+        for &e in es {
+            let (a, b, _) = net.edges[e];
+            let (pa, pb) = (net.nodes[a as usize].1, net.nodes[b as usize].1);
+            let (pa, pb, amps) = match (pa.x, pa.y) <= (pb.x, pb.y) {
+                true => (pa, pb, flow(e)),
+                false => (pb, pa, -flow(e)),
+            };
+            let long = len(pa, pb);
+            if long > 0.0 {
+                let to = ((pb.x - pa.x) as f64 / long, (pb.y - pa.y) as f64 / long);
+                all.push(Flow {
+                    strip: k,
+                    layer: p.strips[k].layer,
+                    a: (pa.x as f64, pa.y as f64),
+                    b: (pb.x as f64, pb.y as f64),
+                    along: to,
+                    long,
+                    half: p.strips[k].width_nm as f64 / 2.0,
+                    amps,
+                });
+            }
+        }
+    }
+    let span = |f: &Flow| {
+        let end = f.a.0 + f.along.0 * f.long;
+        (f.a.0.min(end) - f.half, f.a.0.max(end) + f.half)
+    };
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by(|&x, &y| {
+        let (a, b) = (&all[x], &all[y]);
+        (a.layer.cmp(&b.layer))
+            .then(span(a).0.total_cmp(&span(b).0))
+            .then(x.cmp(&y))
+    });
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (i, &x) in order.iter().enumerate() {
+        let end = span(&all[x]).1;
+        for &y in order[i + 1..]
+            .iter()
+            .take_while(|&&y| all[y].layer == all[x].layer && span(&all[y]).0 <= end)
+        {
+            if all[x].strip != all[y].strip {
+                pairs.push((x, y));
+                pairs.push((y, x));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let h = net.cell as f64;
+    for of in pairs.chunk_by(|a, b| a.0 == b.0) {
+        let f = &all[of[0].0];
+        let steps = (f.long / h).ceil().clamp(1.0, 1000.0);
+        for k in 0..steps as usize {
+            // Between its nodes: at one, which of the others' pieces cross
+            // the section would turn on a rounding.
+            let t = f.long * (k as f64 + 0.5) / steps;
+            let at = (f.a.0 + f.along.0 * t, f.a.1 + f.along.1 * t);
+            let mut sum = f.amps;
+            for o in of {
+                sum += share(f, at, &all[o.1]);
+            }
+            most[f.strip] = most[f.strip].max(sum.abs());
+        }
+    }
+}
+
+/// How much of `o`'s current goes through the section square across `f`
+/// at `at`. A track that crosses it and comes back does so in two pieces,
+/// each counted its own way; a joint is on one side of it or the other, so
+/// the pieces either side of one count once.
+fn share(f: &Flow, at: (f64, f64), o: &Flow) -> f64 {
+    let past = |p: (f64, f64)| (p.0 - at.0) * f.along.0 + (p.1 - at.1) * f.along.1;
+    let (a, b) = (past(o.a), past(o.b));
+    let cos = f.along.0 * o.along.0 + f.along.1 * o.along.1;
+    if (a >= 0.0) == (b >= 0.0) || cos.abs() < 1e-3 {
+        return 0.0;
+    }
+    // Where `o`'s centreline meets the section's line, and how far out.
+    let t = o.long * a / (a - b);
+    let q = (o.a.0 - at.0 + o.along.0 * t, o.a.1 - at.1 + o.along.1 * t);
+    let out = f.along.0 * q.1 - f.along.1 * q.0;
+    let half = o.half / cos.abs();
+    let over = (f.half.min(out + half) - (-f.half).max(out - half)).max(0.0);
+    o.amps * over / (2.0 * half) * cos.signum()
 }
 
 /// A sparse matrix's rows, flat: row `i`'s columns and values are
