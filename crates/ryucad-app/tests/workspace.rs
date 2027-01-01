@@ -879,16 +879,16 @@ fn colours_are_read_again_only_for_what_is_shown() {
     let placed =
         |w: &Workspace| (w.part("top")).is_some_and(|t| t.features.iter().any(|f| f.id == "two"));
     assert!(after(&place, &placed) > 0);
-    let over = || {
-        p.ok(&["part", "create", "over", "--assembly"]);
-        p.ok(&[
-            "feature", "add", "over", "instance", "--id", "t", "--of", "top",
-        ]);
-    };
-    assert!(after(&over, &|w: &Workspace| w.model.shown() == ["over"]) > 0);
-    // Its solids' colours are read under the assembly now shown.
+    p.ok(&["part", "create", "over", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "over", "instance", "--id", "t", "--of", "top",
+    ]);
+    // Its solids' colours are read under the assembly now shown, which the
+    // part list may show before the change that has them read comes.
     assert!(ws.wait_until(WAIT, |w| {
-        w.idle() && w.model.looks.keys().any(|(part, _)| part == "over")
+        w.idle()
+            && w.model.shown() == ["over"]
+            && w.model.looks.keys().any(|(part, _)| part == "over")
     }));
 }
 
