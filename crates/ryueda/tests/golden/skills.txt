@@ -1,2 +1,61 @@
-# ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-skills 30 d445a7ce4557
+# A hash for each of ryueda's skill files: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism the_skills
+
+_agents.md 1338d03713ce036a58ea76d09c06effe57c21c711716ec7768d41d34ce0ac302
+
+ryueda-board/SKILL.md 154d93e045967e09df3cb853389e452101a306fc8182f796e3de66c0ce18dc28
+
+ryueda-board/references/board-lint.md 9c2e195bc6ee96d728539d081adb632ccd7b8e7387a2cab83ef71281ed6757db
+
+ryueda-board/references/documents.md a9937e3311b3d17c3c1e57a4a8343f38f50e8a1614b99e156cc025ce448b6d6a
+
+ryueda-board/references/placement.md 90e4000ca9d706458d07d134ffcef57c456ae6e03256771985d075bbf0688a33
+
+ryueda-board/references/pours-and-planes.md cba6d486f4bcd832336de596842f4288323a4924f37f74316491a471f06de2cc
+
+ryueda-board/references/query.md edd5675d471f2b0bcba0fb815c83c5ee3c70ffe0e8a2f05323ff43575939c3a5
+
+ryueda-board/references/release-checklist.md 638bd3f5898e549a0aaa201a6d265132e09aec242474365370cd1327b9c503ca
+
+ryueda-board/references/renetting.md f7df85f6613b8a5d8d9c0eee2cacfa84f50f55fc033933b5ca9a33246452983a
+
+ryueda-board/references/routing.md a0de1539b7bb0280a984df4617e54ef9551eea0bdd38e9030e4b6523163fa1a0
+
+ryueda-board/references/stackup-and-rules.md 358383050697016289e5a59273c2829578899ee44fea2e88323b627c9d429f24
+
+ryueda-parts/SKILL.md 32a29d2b44bd1fd7dfc3e58a515efa268fddddbdc17ffbf7614960b84b0da755
+
+ryueda-parts/references/catalogues.md 86238072faf3020ba9fbd9280510038241fa160d7906aeafc039e078c65b126e
+
+ryueda-parts/references/footprints-and-symbols.md 49e1ed3a4d8214b330b2677bd3009184f98545e66a919c28cd957264ab6ab7b8
+
+ryueda-parts/references/libraries.md 8736fcf2525bd67659bd8f8f31e188fc06ecd5e500dcdb898e3594b2c0a77108
+
+ryueda-pitfalls/SKILL.md bfb0906f7ff156285ebe32acd7309a2d78c4f41f53507ea11116e256af3c9d57
+
+ryueda-pitfalls/references/pitfalls.md c83180b5265d4c2a7b5e72abaf09c615b0227af7d58fcfcf03b16755774b9df8
+
+ryueda-review/SKILL.md 9a9ea91f6029ef06a691747d96aff85561d813f5ebeefbe1ef4165eb1dfd9395
+
+ryueda-review/references/comments.md ed8ff067e3784e06ae41e9e59d2293e65e4d489d973faac33defe45c07f66c82
+
+ryueda-review/references/review-records.md 2234c28ee7830cdf33558fc150048baf39560c4e607f098ef16e0d138f761b7c
+
+ryueda-review/references/simulation.md 3e75d39bfd1f11c2731fbc0088d54052413df2be0601b7fbddcb745918dee9df
+
+ryueda-schematic/SKILL.md 2fcc592e39eaa4f65e761dea7988d4509b193489fb33fff1ce5497389abc0b08
+
+ryueda-schematic/references/erc-and-lint.md 34b01d57fd41121441e727d3229bbae1246466774575cf4b5464f7e01dcaaeb6
+
+ryueda-schematic/references/hierarchy.md 3aa10ecfecb80bb068d94c0a8f5766ea6eac8bd1a45f3eb6fc82069f27d630e4
+
+ryueda-schematic/references/place-instructions.md 10473dce941194f11a575cc5addc42dd271f64bad3cc5a3efd86e9b4411efea5
+
+ryueda-schematic/references/rules.md e8c3465578a12d79b9fb68973fa9815a4ccfa4d7f25b8e558ea31a579c73dd07
+
+ryueda-start/SKILL.md 5d84004b1a0260429b08c0434dc051fe2346058ad1d901a847e81217ee987fa8
+
+ryueda-start/references/answers-and-errors.md 9f5bc340b5d4488cebb36ba9221012ddde22ab76a3296a5ec826133c5a6eb1e4
+
+ryueda-start/references/daemon-and-live.md 06704a9055e3f2b7824ab5088d0bffc8918ed377fb14a52267a649bc8fe59f20
+
+ryueda-start/references/project-and-git.md 853133d0135e3abafc4ba76ba938371f1873a465815caae5ed3884aaeed11c6c

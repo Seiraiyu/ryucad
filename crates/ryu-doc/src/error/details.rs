@@ -418,6 +418,11 @@ details! {
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
         key("block", Str, "The block whose file is at fault (ryueda: a block laid out or drawn)."),
+        key(
+            "unreadable",
+            Arr,
+            "Every file of a board that can't be read, each as its own error, where nothing is made from it (ryueda).",
+        ),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -559,6 +564,9 @@ details! {
         key("label", Str, "The label asked for."),
         key("project", Str, "The project ID the label was looked for in."),
         key("param", Str, "The request parameter that named the label."),
+        key("item", Str, "The item whose label is missing (ryuplm)."),
+        key("document", Str, "The document whose label is missing (ryuplm)."),
+        key("rev", Str, "The revision asked for, as written."),
     ],
     DrcFailed => [
         key("report", Obj, "The board's DRC report: `board`, `findings` and `drc`."),
@@ -1284,16 +1292,26 @@ details! {
     DrcSameNetSpacing => [
         key("layer", Str, "The copper layer of the closest gap."),
         key("distance_nm", Num, "The copper distance, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The same-net spacing the pair's kinds need, in nanometres."),
         key("kinds", Str, "The pair's kinds, the lesser first (`smd_pad/via`)."),
         key("rule", Str, "Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
         key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
         key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
     ],
+    DrcHoleSpacing => [
+        key("distance_nm", Num, "The gap between the holes' walls, in nanometres: 0 when they overlap."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
+        key("rule_nm", Num, "The hole spacing asked for, in nanometres."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+        key("overlapping", Num, "How many holes overlap, when it is three or more."),
+        key("at", Arr, "The gap's two ends, in nanometres, in the references' order; for overlapping holes, where two of them do."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
         key("distance_nm", Num, "The gap to the hole wall, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("exact", Bool, "Whether the distance is exact."),
         key("bound_nm", Any, "The distance's bound, in nanometres, when it isn't exact."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
@@ -1434,6 +1452,11 @@ details! {
         key("settings", Arr, "Its settings that may not be applied where it says, as `board rules add` names them."),
         key("scopes", Arr, "The scope keys they don't honour yet: region, touching, in_pour."),
     ],
+    RuleScopeEmpty => [
+        key("applies", Bool, "Whether the rule still applies to something."),
+        key("rule", Str, "The scoped rule's ID."),
+        key("terms", Arr, "Its scope's terms that match nothing on the board, each `{key, value}`, with `nets` where the value is a net's name: the IDs to write instead."),
+    ],
     KeptCheckDiffered => [
         key("board", Str, "The board, by its ID."),
         key("codes", Arr, "The codes whose findings differed."),
@@ -1468,6 +1491,7 @@ details! {
         key("parts", Arr, "The two parts, as `<board>:<designator>`."),
         key("facing", Str, "`side`, `end` or `side_end`: how the two bodies face."),
         key("distance_nm", Num, "The bodies' distance, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The spacing the rule asks for this facing, in nanometres."),
         key("vertical_nm", Num, "The height gap the rule asks, when it sets one."),
         key("rule", Str, "The rule's source (`rule:<id>`, `class:<id>`, `board`)."),
@@ -1545,6 +1569,7 @@ details! {
     SilkOverPad => [
         key("layer", Str, "The silk layer."),
         key("distance_nm", Num, "The silk's distance from the opening, 0 where it touches or overlaps, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The silk to mask clearance asked, in nanometres."),
         key("rule", Str, "Where that came from."),
         key("rule_kind", Str, "`silk_to_mask`."),
@@ -1556,6 +1581,7 @@ details! {
     SilkOverVia => [
         key("layer", Str, "The silk layer."),
         key("distance_nm", Num, "The silk's distance from the via's disc, 0 where it touches, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The silk to via clearance asked, in nanometres."),
         key("rule", Str, "Where that came from."),
         key("rule_kind", Str, "`silk_to_via`."),
@@ -1567,6 +1593,7 @@ details! {
     SilkOverlap => [
         key("layer", Str, "The silk layer."),
         key("distance_nm", Num, "The two silks' distance, 0 where they touch, in nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `rule_nm` or more (#2791)."),
         key("rule_nm", Num, "The silk to silk clearance asked, in nanometres."),
         key("rule", Str, "Where that came from."),
         key("rule_kind", Str, "`silk_to_silk`."),
@@ -1580,6 +1607,11 @@ details! {
         key("part_at_nm", Arr, "Its part's place on the board, in nanometres."),
         key("part_rotation_mdeg", Num, "Its part's rotation, in millidegrees: what `--ref-at` turns with."),
         key("bottom", Bool, "Whether its part is on the bottom, so `--ref-at` is mirrored."),
+    ],
+    PartUnidentified => [
+        key("libcomp", Str, "The library component with no maker part number, by its reference."),
+        key("category", Str, "Its category, or the one its designator prefix implies."),
+        key("fix", Str, "What to do: give it a part number, or leave its parts off the board (#2786)."),
     ],
     SilkTextSmall => [
         key("layer", Str, "The silk layer."),
@@ -2005,6 +2037,7 @@ details! {
         key("by", Str, "What blocked the route, by its board reference."),
         key("board", Str, "The board a write is refused on, when the request guard refused it (ryueda 15.A)."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
+        key("entries", Arr, "The entries of a refused `--ops` list the findings name, `[{index, reference}]`, `index` from 0 and `reference` as the findings have it (#2679)."),
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
@@ -2403,6 +2436,7 @@ details! {
         key("nets", Arr, "The two nets."),
         key("layers", Arr, "The two layers, the first net's first."),
         key("distance_nm", Num, "The least distance between their copper through the board, nanometres."),
+        key("distance_pm", Num, "The distance in picometres, only where `distance_nm` rounds to `min_nm` or more (#2791)."),
         key("height_nm", Num, "How much of it is between the layers: everything between the two copper faces in the stackup."),
         key("gap_nm", Num, "How much of it is across the board."),
         key("min_nm", Num, "The least its rule allows."),

@@ -112,7 +112,7 @@ fn artwork(doc: &Doc, features: &[&LayerFeature]) -> Artwork {
 }
 
 /// The board less what `cleared` takes away: a polygon for each piece.
-/// `None` where the outline itself doesn't read.
+/// `None` where the outline or a cutout doesn't read.
 fn pieces(b: &Board, cleared: Shape) -> Option<Vec<Polygon>> {
     let mut whole = Region::solid(crate::board::outline::contour(&b.outline).ok()?);
     for c in &b.cutouts {
@@ -217,6 +217,8 @@ pub fn pours(
         }
         let whole = art.cleared.parts.is_empty();
         let Some(pieces) = pieces(b, art.cleared) else {
+            let said = "the board's outline or a cutout doesn't read: no copper";
+            left("plane_outline", said.into(), &nets, None);
             continue;
         };
         let gap = narrowest(doc, &features, &vias).map(|g| g.max(b.preset.clearance_nm));
