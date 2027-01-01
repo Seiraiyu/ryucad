@@ -147,15 +147,6 @@ fn shown(bytes: Option<&[u8]>) -> Option<Value> {
     Some(json_of(b).unwrap_or_else(|| Value::String(String::from_utf8_lossy(b).into_owned())))
 }
 
-/// A side's version of an unmerged file, as a conflict shows it: [`shown`],
-/// but an imported file, which may be many megabytes, by its hash.
-fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
-    if crate::doc::import::is_import_path(path) {
-        return bytes.map(|b| json!({"blake3": blake3::hash(b).to_hex().to_string()}));
-    }
-    shown(bytes)
-}
-
 /// The conflicts in the working files' records.
 fn records(working: &crate::activity::Files) -> Vec<Value> {
     let mut out = Vec::new();
@@ -232,6 +223,10 @@ fn unmerged(
                 // An imported file is binary to Git: it merges neither by
                 // value nor as lines. Settled, it is either side's bytes.
                 _ if crate::doc::import::is_import_path(path) => {
+                    let hash = |b: &Option<Vec<u8>>| {
+                        b.as_ref()
+                            .map(|b| json!(blake3::hash(b).to_hex().to_string()))
+                    };
                     // Theirs taken is settled; ours looks as Git left it,
                     // so it stays a conflict until it is staged.
                     if file.is_some() && file == u.theirs && u.theirs != u.ours {
@@ -249,8 +244,8 @@ fn unmerged(
                         ),
                     );
                     for (k, side) in [("base", &u.base), ("ours", &u.ours), ("theirs", &u.theirs)] {
-                        if let Some(h) = side_shown(path, side.as_deref()) {
-                            x[k] = h;
+                        if let Some(h) = hash(side) {
+                            x[k] = json!({"blake3": h});
                         }
                     }
                     x["choices"] = json!(["ours", "theirs"]);
@@ -270,7 +265,7 @@ fn unmerged(
             }
         };
         for (k, side) in [("base", &u.base), ("ours", &u.ours), ("theirs", &u.theirs)] {
-            if let Some(s) = side_shown(path, side.as_deref()) {
+            if let Some(s) = shown(side.as_deref()) {
                 x[k] = s;
             }
         }
@@ -290,6 +285,16 @@ fn path_from(from: &str, to: &str) -> String {
         (from, to) = (f, t);
     }
     "../".repeat(from.matches('/').count()) + to
+}
+
+/// A side's version of a file left where the project was, as
+/// [`left_behind`] shows it: [`shown`], but an imported file, which may be
+/// many megabytes, by its hash.
+fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
+    if crate::doc::import::is_import_path(path) {
+        return bytes.map(|b| json!({"blake3": blake3::hash(b).to_hex().to_string()}));
+    }
+    shown(bytes)
 }
 
 /// The project's files Git left unmerged in a folder it was in before one
