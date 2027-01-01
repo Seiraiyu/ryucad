@@ -542,13 +542,13 @@ fn designators(
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &np, PLACEMENT_KIND);
         let silk = as_if(session, id, w, |after| {
-            (after.findings.iter())
+            (after.every().iter())
                 .find(|x| {
                     !old.contains(&x.id)
                         && super::drc::DESIGNATOR_CODES.contains(&x.code)
                         && x.refs.iter().any(|r| r == &owner)
                 })
-                .cloned()
+                .map(|x| (**x).clone())
         })?;
         if let Some(f) = silk {
             turned_down(&mut stopped, &f, |r| r == owner);
@@ -649,7 +649,7 @@ fn part_judged(
     let pads = format!("{me}/");
     as_if_in(session, id, w, |p, after| {
         let ours: BTreeSet<String> = after
-            .findings
+            .every()
             .iter()
             .flat_map(|f| f.refs.iter())
             .filter(|r| mine(r))
@@ -657,7 +657,7 @@ fn part_judged(
             .collect();
         // A designator is placed apart (`--ref-at`, its own find-site):
         // where it lands decides no part's site (ryueda 16.B).
-        let mut errors = added_errors(base, &after.findings, &ours);
+        let mut errors = added_errors(base, after.every(), &ours);
         errors.retain(|f| !super::drc::about_a_designator(f));
         let shown = errors
             .iter()

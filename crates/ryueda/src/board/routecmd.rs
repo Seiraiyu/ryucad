@@ -1462,7 +1462,7 @@ pub(crate) fn judged(
 ) -> Result<Vec<super::drc::Finding>> {
     let old = before.clone().unwrap_or_default();
     as_if(session, id, w, |after| {
-        added_errors(&old, &after.findings, ours)
+        added_errors(&old, after.every(), ours)
     })
 }
 
@@ -1572,7 +1572,7 @@ fn candidates(
             }
         };
         let (errors, lint_points) = as_if_in(session, &ctx.id, w, |p, after| {
-            let errors = added_errors(&old, &after.findings, &ours);
+            let errors = added_errors(&old, after.every(), &ours);
             points.on(p, &p.boards[&ctx.id], after).map(|n| (errors, n))
         })??;
         if let Some(f) = errors.first() {
@@ -2026,7 +2026,7 @@ fn attempt_best(
     let mut judged: Vec<(i64, usize)> = Vec::new();
     for (i, t) in done.iter().enumerate() {
         let (ok, n) = as_if_nested(session, &ctx.id, t.built.w.clone(), |p, after| {
-            let ok = added_errors(&old, &after.findings, &t.built.ours).is_empty();
+            let ok = added_errors(&old, after.every(), &t.built.ours).is_empty();
             points.on(p, &p.boards[&ctx.id], after).map(|n| (ok, n))
         })??;
         if ok {
@@ -2449,9 +2449,12 @@ pub(crate) const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
 /// earlier finding of its code joined: its ID hashes its references,
 /// which grow with any copper the shorted island gains (ryueda 11.F,
 /// round gate-altium-1: an existing net_short refused a route).
-pub(crate) fn added_errors<B: std::borrow::Borrow<super::drc::Finding>>(
+pub(crate) fn added_errors<
+    B: std::borrow::Borrow<super::drc::Finding>,
+    A: std::borrow::Borrow<super::drc::Finding>,
+>(
     before: &[B],
-    after: &[super::drc::Finding],
+    after: &[A],
     ours: &BTreeSet<String>,
 ) -> Vec<super::drc::Finding> {
     new_errors(before, after)
@@ -2468,15 +2471,20 @@ pub(crate) fn added_errors<B: std::borrow::Borrow<super::drc::Finding>>(
 /// error only when it joins nets no earlier one of its code joined
 /// (the request guard's, ryueda 15.A, and the certificate's before it
 /// narrows them to what was written).
-pub(crate) fn new_errors<'a, B: std::borrow::Borrow<super::drc::Finding>>(
+pub(crate) fn new_errors<
+    'a,
+    B: std::borrow::Borrow<super::drc::Finding>,
+    A: std::borrow::Borrow<super::drc::Finding>,
+>(
     before: &[B],
-    after: &'a [super::drc::Finding],
+    after: &'a [A],
 ) -> Vec<&'a super::drc::Finding> {
     let old: BTreeSet<&str> = before.iter().map(|f| f.borrow().id.as_str()).collect();
     let joined_before: BTreeSet<(String, BTreeSet<String>)> =
         before.iter().filter_map(|f| joined(f.borrow())).collect();
     after
         .iter()
+        .map(|f| f.borrow())
         .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
         .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
         .collect()
@@ -2495,14 +2503,14 @@ pub(crate) fn self_voids(
     before: &Before,
 ) -> Result<Vec<super::drc::Finding>> {
     as_if(session, id, w, |after| {
-        voids_of(&after.findings, ours, before)
+        voids_of(after.every(), ours, before)
     })
 }
 
 /// The new `drc_reference_void`s among `after` whose `details.by` names
 /// one of `ours`: [`self_voids`]' rule on a check already built.
 pub(crate) fn voids_of(
-    after: &[super::drc::Finding],
+    after: &[std::sync::Arc<super::drc::Finding>],
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Vec<super::drc::Finding> {
@@ -2518,7 +2526,7 @@ pub(crate) fn voids_of(
                 && !old.contains(f.id.as_str())
                 && caused_by(f).iter().any(|r| ours.contains(r))
         })
-        .cloned()
+        .map(|f| (**f).clone())
         .collect()
 }
 
@@ -2623,11 +2631,11 @@ fn certified(
     // `also`'s order: named before any other fault, so an attempt says the
     // same whether or not the whole check was run on it.
     let old = before.as_deref().unwrap_or(&[]);
-    let also_in = |found: &[super::drc::Finding]| -> Vec<super::drc::Finding> {
-        let mut v: Vec<_> = (found.iter())
+    let also_in = |found: &[&super::drc::Finding]| -> Vec<super::drc::Finding> {
+        let mut v: Vec<super::drc::Finding> = (found.iter())
             .filter(|f| f.is_error() && also.contains(&f.code))
             .filter(|f| !old.iter().any(|o| o.id == f.id))
-            .cloned()
+            .map(|f| (*f).clone())
             .collect();
         v.sort_by_key(|f| (also.iter().position(|c| *c == f.code), f.refs.clone()));
         v
@@ -2639,7 +2647,7 @@ fn certified(
             .board_pair_findings(id)
             .ok()
             .flatten()
-            .map(|f| also_in(&f))
+            .map(|f| also_in(&f.iter().collect::<Vec<_>>()))
             .filter(|v| !v.is_empty()),
         _ => None,
     };
@@ -2659,17 +2667,17 @@ fn certified(
         (Ok(None), Some(v)) => (None, v.clone()),
         (Ok(Some(after)), _) => (
             voids
-                .then(|| void_refusal(&voids_of(&after.findings, ours, before), ours))
+                .then(|| void_refusal(&voids_of(after.every(), ours, before), ours))
                 .flatten(),
             {
-                let mut errors = also_in(&after.findings);
+                let mut errors = also_in(&after.every().iter().map(|f| &**f).collect::<Vec<_>>());
                 debug_assert!(
                     (early.iter()).all(
                         |v| v.first().map(|f| &f.message) == errors.first().map(|f| &f.message)
                     ),
                     "the pair rule alone says {early:?}, the whole check {errors:?}"
                 );
-                errors.extend(added_errors(old, &after.findings, ours));
+                errors.extend(added_errors(old, after.every(), ours));
                 errors
             },
         ),

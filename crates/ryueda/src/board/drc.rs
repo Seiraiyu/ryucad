@@ -6503,6 +6503,17 @@ impl BoardCheck {
             .clone()
     }
 
+    /// Every finding, those past the cap too: what a write's errors are
+    /// looked for among. [`BoardCheck::uncapped`], with nothing copied
+    /// where no code is cut.
+    pub(crate) fn every(&self) -> &[Arc<Finding>] {
+        if self.truncated.is_empty() {
+            &self.out
+        } else {
+            self.uncapped.get_or_init(|| self.uncapped_now().into())
+        }
+    }
+
     fn uncapped_now(&self) -> Vec<Arc<Finding>> {
         let mut all = self.out.clone();
         if self.truncated.is_empty() {
@@ -6546,7 +6557,10 @@ impl BoardCheck {
     }
 
     /// What changed from the findings `before` (an [`uncapped`] list) to
-    /// this check's: the listed ones added, and the IDs removed, in order.
+    /// this check's: those added, and the IDs removed, in order. One added
+    /// past the cap is added all the same, so the guard refuses its write
+    /// as it does any other's; at most [`CAP`] of a code are given, those
+    /// not waived first.
     /// Both sides go past the cap (#1358): a finding the cap cut before
     /// and lists now wasn't added, and one it cuts now wasn't removed.
     /// Each list names an ID once, so a finding both hold by pointer
@@ -6570,13 +6584,15 @@ impl BoardCheck {
             .map(|f| f.id.as_str())
             .collect();
         debug_assert_eq!(self.out.len(), self.findings.len());
-        let added: Vec<Finding> = self
-            .out
+        let mut added: Vec<Finding> = all
             .iter()
-            .zip(&self.findings)
-            .filter(|(o, f)| !had.contains(&Arc::as_ptr(o)) && !was.contains(f.id.as_str()))
-            .map(|(_, f)| f.clone())
+            .filter(|f| !had.contains(&Arc::as_ptr(f)) && !was.contains(f.id.as_str()))
+            .map(|f| (**f).clone())
             .collect();
+        if !self.truncated.is_empty() {
+            sort(&mut added);
+            cap(&mut added);
+        }
         let mut removed: Vec<String> = was.difference(&is).map(|i| (*i).to_owned()).collect();
         removed.sort_unstable();
         // What the whole lists' IDs say, which the pointers only shorten.
@@ -6586,11 +6602,18 @@ impl BoardCheck {
             };
             let (b, a) = (ids(before), ids(&all));
             let added: Vec<&str> = added.iter().map(|f: &Finding| f.id.as_str()).collect();
-            let want: Vec<&str> = (self.findings.iter())
-                .map(|f| f.id.as_str())
-                .filter(|i| !b.contains(*i))
+            let mut want: Vec<Arc<Finding>> = (all.iter())
+                .filter(|f| !b.contains(&f.id))
+                .cloned()
                 .collect();
-            added == want && b.difference(&a).eq(removed.iter())
+            if !self.truncated.is_empty() {
+                want.sort_by(|x, y| order(x, y));
+                cap(&mut want);
+            }
+            added
+                .iter()
+                .eq(&want.iter().map(|f| f.id.as_str()).collect::<Vec<_>>())
+                && b.difference(&a).eq(removed.iter())
         });
         (added, removed)
     }

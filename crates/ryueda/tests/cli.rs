@@ -31351,6 +31351,87 @@ fn every_answer_the_cap_cuts_says_so() {
     assert_eq!(b["truncated"], full["truncated"], "{b}");
 }
 
+/// A board with more errors of a code than DRC lists: 1,030 holes under the
+/// least drill, `h0000` to `h1029`, off the board. Answers a finding past
+/// the limit, the last hole's.
+fn past_the_cap(p: &Pair) -> String {
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let add = |ids: std::ops::Range<i64>| {
+        let ops: Vec<Value> = ids
+            .map(|i| {
+                json!({
+                    "at": [-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000],
+                    "drill": "0.3",
+                    "id": format!("h{i:04}"),
+                })
+            })
+            .collect();
+        p.write("board/holes.json", &json!(ops).to_string());
+        p.ok(&[
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--ops",
+            "@holes.json",
+            "--allow-errors",
+            "--brief",
+        ]);
+    };
+    // The last hole first, so its finding is listed and its ID known.
+    add(1_029..1_030);
+    let drill = |v: &Value| -> Vec<Value> {
+        (v["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter())
+        .filter(|f| f["code"] == "drc_drill")
+        .cloned()
+        .collect()
+    };
+    let one = drill(&p.fails(&["board", "drc", "main"], "check_failed", 1));
+    assert_eq!(one.len(), 1);
+    let last = one[0]["id"].as_str().unwrap().to_owned();
+    add(0..1_029);
+    let all = drill(&p.fails(&["board", "drc", "main"], "check_failed", 1));
+    assert_eq!(all.len(), 1_000);
+    assert!(all.iter().all(|f| f["id"] != last.as_str()));
+    last
+}
+
+/// A write that adds an error is refused though DRC's list, full of older
+/// ones, leaves its error out.
+#[test]
+fn a_write_is_refused_an_error_past_the_cap() {
+    let p = Pair::breakout();
+    past_the_cap(&p);
+    let at = ["--at", "5,5", "--drill", "0.3"];
+    let add = |id: &str| [&["board", "hole", "add", "main"][..], &at, &["--id", id]].concat();
+    // `a0000` is listed, before the others.
+    p.fails(&add("a0000"), "route_blocked", 1);
+    p.fails(&add("z0000"), "route_blocked", 1);
+}
+
+/// So is one the router's own check judges: a via moved to the board's edge,
+/// where 1,030 holes off the board are errors of the same code.
+#[test]
+fn a_via_isnt_moved_into_an_error_past_the_cap() {
+    let p = Pair::breakout();
+    past_the_cap(&p);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", "sda", "--at", "20,15", "--id", "v0001",
+    ]);
+    p.fails(
+        &["board", "via", "move", "main", "v0001", "--to", "0.1,15"],
+        "route_blocked",
+        1,
+    );
+    // Inside the board it moves.
+    p.ok(&["board", "via", "move", "main", "v0001", "--to", "22,15"]);
+}
+
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
 /// through the direct path and the daemon alike.
 #[test]
