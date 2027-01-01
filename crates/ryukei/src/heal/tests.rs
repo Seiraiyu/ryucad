@@ -1249,6 +1249,125 @@ fn a_ring_narrower_than_its_samples_sagitta_keeps_its_loops() {
     assert_eq!(report.reversed, []);
 }
 
+/// A plate `radius` in radius and as thick, with a hole `hole` in radius
+/// whose middle is `inset` in from the rim at `angle` round it.
+fn disc_with_hole(radius: f64, hole: f64, inset: f64, angle: f64) -> Body {
+    use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let disc = primitive::cylinder(OpKey(1), radius, radius, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let rod = primitive::cylinder(OpKey(2), hole, 3.0 * radius, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let d = radius - inset;
+    let place = Rigid::translation(Vector3::new(
+        d * crate::math::cos(angle),
+        d * crate::math::sin(angle),
+        -radius,
+    ));
+    let body = &rod;
+    let key = ToolKey(1);
+    boolean(
+        OpKey(3),
+        BooleanOp::Subtract,
+        &disc,
+        &[Tool { key, body, place }],
+    )
+    .unwrap()
+    .0
+}
+
+/// [`disc_with_hole`] as a shape, its hole's wall and circles moved there
+/// after the fact, so that the hole may be smaller and nearer the rim than a boolean
+/// takes.
+fn near_rim(radius: f64, hole: f64, inset: f64, angle: f64) -> Shape {
+    use crate::geom::{Circle, Cylinder, Frame, Point3};
+    let mut s = plain(&disc_with_hole(radius, 0.01 * radius, 0.05 * radius, 0.0));
+    let d = radius - inset;
+    let (x, y) = (d * crate::math::cos(angle), d * crate::math::sin(angle));
+    for w in &mut s.surfaces {
+        let Surface::Cylinder(old) = w else { continue };
+        if old.radius() > 0.5 * radius {
+            continue;
+        }
+        let (z, x0) = (Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(Point3::new(x, y, 0.0), z, x0).unwrap();
+        *w = Surface::Cylinder(Cylinder::new(frame, hole).unwrap());
+    }
+    for c in &mut s.curves {
+        let Curve::Circle(old) = c else { continue };
+        if old.radius() > 0.5 * radius {
+            continue;
+        }
+        let f = old.frame();
+        let middle = Point3::new(x, y, f.origin().z);
+        let frame = Frame::new(middle, f.z().get(), f.x().get()).unwrap();
+        *c = Curve::Circle(Circle::new(frame, hole).unwrap());
+    }
+    s
+}
+
+/// A hole between a round rim and the 16-sided polygon the rim is first
+/// read as lies in the face, though outside that polygon (issue #2829):
+/// its loop stays as the file has it, or is turned back where the file
+/// ran it the wrong way. It was reversed, the hole's wall turned over to
+/// match, and the read called a success.
+#[test]
+fn a_hole_near_a_round_rim_keeps_its_loop() {
+    let step = core::f64::consts::TAU / 16.0;
+    let radius = 0.1;
+    for inset in [1e-2, 2.1e-3, 1.5e-3, 1e-3, 3e-4, 5e-5, 1e-5, 3e-7, 3e-8] {
+        for turn in [0.0, 0.1, 0.3, 0.5, 0.8] {
+            let s = near_rim(radius, inset * 0.4, inset, (3.0 + turn) * step);
+            let names = names::names(OpKey(7), &s);
+            let mut t = s.clone();
+            let what = format!("{inset} in, {turn} of a step round");
+            assert_eq!(orient::loops(&mut t, &names), Ok(vec![]), "{what}");
+            for k in 0..s.faces.len() {
+                let Surface::Plane(_) = s.surfaces[s.faces[k].surface] else {
+                    continue;
+                };
+                for l in 0..2 {
+                    let mut t = s.clone();
+                    reverse_loop(&mut t, k, l);
+                    let changed = orient::loops(&mut t, &names);
+                    assert_eq!(changed, Ok(vec![names.faces[k]]), "{what}, loop {l}");
+                    assert_eq!(format!("{t:?}"), format!("{s:?}"), "{what}, loop {l}");
+                }
+            }
+        }
+    }
+    let b = disc_with_hole(radius, 5e-4, 1.2e-3, 0.5 * step);
+    let (h, _, report) = heal_ok(&plain(&b));
+    assert_eq!((report.reversed, report.turned), (vec![], vec![]));
+    assert_eq!(check::check_intersections(&h), []);
+}
+
+/// A loop so near another that no samples tell which side of it it is on
+/// is refused, not turned by a guess; where the first samples read it as
+/// the file has it, it stays.
+#[test]
+fn a_loop_too_near_another_to_place_is_uncertain() {
+    let step = core::f64::consts::TAU / 16.0;
+    // A micrometre from the rim of a plate 200 m across, under the finest
+    // samples' sagitta.
+    for (angle, told) in [(3.5 * step / 1024.0, false), (0.0, true)] {
+        let s = near_rim(100.0, 1e-7, 1e-6, angle);
+        let names = names::names(OpKey(7), &s);
+        let end = (0..s.faces.len())
+            .filter(|&k| matches!(s.surfaces[s.faces[k].surface], Surface::Plane(_)))
+            .map(|k| names.faces[k])
+            .next()
+            .unwrap();
+        let expected = if told {
+            Ok(vec![])
+        } else {
+            Err(HealError::Uncertain { at: end }.into())
+        };
+        assert_eq!(orient::loops(&mut s.clone(), &names), expected, "{angle}");
+    }
+}
+
 /// Face `k` of a shape turned over: its sense and every loop reversed.
 pub(crate) fn turn_face(s: &mut Shape, k: usize) {
     s.faces[k].sense = s.faces[k].sense.flipped();
