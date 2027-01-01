@@ -24,8 +24,9 @@ use ryucad::mesh::{WireBody, WireMesh, name_hex};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// How close, in pixels, the mouse must be to an edge or vertex.
 pub const EDGE_REACH: f64 = 5.0;
@@ -533,77 +534,120 @@ impl MeshTree {
 }
 
 /// Every mesh's trees, kept across pickers (design 1384, #1506): built
-/// the first time a ray or the pointer comes near a mesh, shared by its
-/// occurrences, and dropped when nothing else holds the mesh
-/// ([`MeshTrees::prune`]). Keyed by the mesh itself, which the entry
+/// on a thread of their own as the meshes come (#2474), or by the first
+/// ray or pointer that comes near a mesh whose tree isn't there yet.
+/// Shared by its occurrences, and dropped when nothing else holds the
+/// mesh ([`MeshTrees::prune`]). Keyed by the mesh itself, which the entry
 /// holds, so a key is never another mesh's.
 #[derive(Clone, Default)]
 pub struct MeshTrees(Arc<Mutex<KeptTrees>>);
 
-/// Each mesh's trees by its address, with the mesh.
-type KeptTrees = HashMap<usize, (Arc<WireBody>, Option<Arc<MeshTree>>)>;
+/// A mesh's trees, or their place: `None` in it past [`TREE_MAX`].
+type TreeCell = Arc<OnceLock<Option<Arc<MeshTree>>>>;
+
+#[derive(Default)]
+struct KeptTrees {
+    /// Each mesh's trees by its address, with the mesh.
+    of: HashMap<usize, (Arc<WireBody>, TreeCell)>,
+    /// To the thread that builds them ahead, which ends with this.
+    ahead: Option<Sender<(Weak<WireBody>, TreeCell)>>,
+    /// How many it was sent and isn't done with.
+    waiting: Arc<AtomicUsize>,
+}
+
+/// `mesh`'s trees in `cell`, built by this thread unless they are there
+/// or another is building them, which it then waits for.
+fn grown(mesh: &WireBody, cell: &OnceLock<Option<Arc<MeshTree>>>) -> Option<Arc<MeshTree>> {
+    cell.get_or_init(|| {
+        TREES.with(|n| n.set(n.get() + 1));
+        mesh_of(mesh).and_then(MeshTree::new).map(Arc::new)
+    })
+    .clone()
+}
 
 impl MeshTrees {
-    /// `mesh`'s trees, built now if they aren't kept.
+    fn kept(&self) -> MutexGuard<'_, KeptTrees> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `mesh`'s trees, built now if they aren't kept. The others can be
+    /// asked for meanwhile.
     fn of(&self, mesh: &Arc<WireBody>) -> Option<Arc<MeshTree>> {
-        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let key = Arc::as_ptr(mesh) as usize;
-        if let Some((_, t)) = kept.get(&key) {
-            return t.clone();
-        }
-        TREES.with(|n| n.set(n.get() + 1));
-        let t = mesh_of(mesh).and_then(MeshTree::new).map(Arc::new);
-        kept.insert(key, (Arc::clone(mesh), t.clone()));
-        t
-    }
-
-    /// Builds the trees of every mesh in `meshes` it doesn't keep, in
-    /// parallel, once each: what a new picker asks for its bodies, so
-    /// no hover builds one inside its frame.
-    fn build<'a>(&self, meshes: impl Iterator<Item = &'a Arc<WireBody>>) {
-        use rayon::prelude::*;
-        let missing: Vec<Arc<WireBody>> = {
-            let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let mut seen = std::collections::HashSet::new();
-            meshes
-                .filter(|m| {
-                    let key = Arc::as_ptr(m) as usize;
-                    !kept.contains_key(&key) && seen.insert(key)
-                })
-                .cloned()
-                .collect()
+        let cell = {
+            let mut kept = self.kept();
+            let entry = (kept.of)
+                .entry(Arc::as_ptr(mesh) as usize)
+                .or_insert_with(|| (Arc::clone(mesh), TreeCell::default()));
+            Arc::clone(&entry.1)
         };
-        if missing.is_empty() {
-            return;
-        }
-        TREES.with(|n| n.set(n.get() + missing.len() as u64));
-        let built: Vec<(Arc<WireBody>, Option<Arc<MeshTree>>)> = missing
-            .into_par_iter()
-            .map(|m| {
-                let t = mesh_of(&m).and_then(MeshTree::new).map(Arc::new);
-                (m, t)
-            })
-            .collect();
-        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        for (m, t) in built {
-            kept.insert(Arc::as_ptr(&m) as usize, (m, t));
+        grown(mesh, &cell)
+    }
+
+    /// Has the trees of every mesh in `meshes` it doesn't keep built on
+    /// their own thread, once each, and doesn't wait: what a new picker
+    /// asks for its bodies, so that neither the frame a mesh comes in nor,
+    /// a moment later, a hover builds them. One thread, since the window
+    /// and the daemon want the others while a model loads.
+    fn build<'a>(&self, meshes: impl Iterator<Item = &'a Arc<WireBody>>) {
+        let mut kept = self.kept();
+        for m in meshes {
+            let key = Arc::as_ptr(m) as usize;
+            if kept.of.contains_key(&key) {
+                continue;
+            }
+            let cell = TreeCell::default();
+            let job = (Arc::downgrade(m), Arc::clone(&cell));
+            kept.of.insert(key, (Arc::clone(m), cell));
+            let waiting = Arc::clone(&kept.waiting);
+            waiting.fetch_add(1, Ordering::Relaxed);
+            let ahead = (kept.ahead).get_or_insert_with(|| tree_thread(Arc::clone(&waiting)));
+            // With no thread to be had, picks build what they need.
+            if ahead.send(job).is_err() {
+                waiting.fetch_sub(1, Ordering::Release);
+            }
         }
     }
 
-    /// Drops the trees of meshes nothing but this holds any more.
+    /// Drops the trees of meshes nothing but this holds any more. One
+    /// being built at that moment stays until the next time.
     pub fn prune(&self) {
-        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        kept.retain(|_, (m, _)| Arc::strong_count(m) > 1);
+        self.kept().of.retain(|_, (m, _)| Arc::strong_count(m) > 1);
     }
 
     /// How many meshes it keeps trees for.
     pub fn len(&self) -> usize {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.kept().of.len()
+    }
+
+    /// How many meshes the thread that builds ahead isn't done with.
+    pub fn waiting(&self) -> usize {
+        self.kept().waiting.load(Ordering::Acquire)
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// A thread that builds the trees it is sent until nothing can send any:
+/// a mesh gone meanwhile is passed over. Each is taken off `waiting` once
+/// it is done with, its mesh let go.
+fn tree_thread(waiting: Arc<AtomicUsize>) -> Sender<(Weak<WireBody>, TreeCell)> {
+    let (send, jobs) = channel::<(Weak<WireBody>, TreeCell)>();
+    let work = move || {
+        for (mesh, cell) in jobs {
+            if cell.get().is_none()
+                && let Some(m) = mesh.upgrade()
+            {
+                grown(&m, &cell);
+            }
+            waiting.fetch_sub(1, Ordering::Release);
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("pick-trees".into())
+        .spawn(work);
+    send
 }
 
 /// How many candidates, nearest first, the hover tries for visibility
@@ -615,7 +659,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// [`Picker::pick_with`]s run on this thread.
     static PICKS: Cell<u64> = const { Cell::new(0) };
-    /// Meshes this thread asked [`MeshTrees`] to build trees for (#2466).
+    /// Meshes' trees this thread has built (#2466).
     static TREES: Cell<u64> = const { Cell::new(0) };
     /// Triangles tested by `face_along` on this thread (#1514's count).
     static TRIANGLE_TESTS: Cell<u64> = const { Cell::new(0) };
@@ -631,8 +675,8 @@ pub fn picks() -> u64 {
     PICKS.with(Cell::get)
 }
 
-/// How many meshes' trees this thread has built, or waited for: a frame
-/// of an orbit builds the arriving meshes' alone (#2466).
+/// How many meshes' trees this thread has built: the window's builds none
+/// but those a ray or the pointer needs before they are ready (#2474).
 pub fn trees_built() -> u64 {
     TREES.with(Cell::get)
 }
@@ -1176,7 +1220,7 @@ impl Picker {
         }
         let fresh: std::collections::HashSet<&str> = fresh.iter().map(String::as_str).collect();
         let mut boxes: HashMap<*const WireBody, Option<Aabb>> = HashMap::new();
-        let mut moved = false;
+        let mut taken = Vec::new();
         for b in &mut self.bodies {
             if !fresh.contains(b.first.hash.as_str()) {
                 continue;
@@ -1201,15 +1245,15 @@ impl Picker {
                 continue;
             };
             (b.mesh, b.local, b.lo, b.hi) = (placed.mesh, placed.local, placed.lo, placed.hi);
+            taken.push(Arc::clone(&b.mesh));
             b.trees = OnceLock::new();
-            moved = true;
         }
-        if moved {
+        if !taken.is_empty() {
             self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             // The meshes it let go, and their trees, go now rather than
             // at the next picker.
             self.trees.prune();
-            self.trees.build(self.bodies.iter().map(|b| &b.mesh));
+            self.trees.build(taken.iter());
             let boxes: Vec<([f64; 3], [f64; 3])> =
                 self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
             self.tree.refit(&boxes);
@@ -1278,12 +1322,18 @@ impl Picker {
         self.id
     }
 
-    /// The same, finding its meshes' trees in `trees` and keeping the
-    /// ones it builds there: the window's, which outlive its pickers.
+    /// The same, finding its meshes' trees in `trees`, which builds the
+    /// ones it lacks on a thread of its own ([`MeshTrees::build`]): the
+    /// window's, which outlive its pickers.
     pub fn with_trees(mut self, trees: &MeshTrees) -> Picker {
         self.trees = trees.clone();
         self.trees.build(self.bodies.iter().map(|b| &b.mesh));
         self
+    }
+
+    /// Its meshes' trees.
+    pub fn trees(&self) -> &MeshTrees {
+        &self.trees
     }
 
     /// The same, with the datums, paths and helices `model` draws when
@@ -2564,6 +2614,7 @@ mod tests {
         let mut picker = picker.with_trees(&trees);
         drop(fresh);
         assert_eq!(trees.len(), 1, "the display mesh's");
+        until("built ahead", || trees.waiting() == 0);
         assert!(model.take_level(at(Quality::Normal, 3.0), Quality::Normal));
         picker.refresh(&model);
         assert_eq!(trees.len(), 1, "the new display mesh's alone");
@@ -3777,6 +3828,15 @@ mod tests {
         assert!(Items::new(&[]).nodes.is_empty());
     }
 
+    /// Waits for another thread's work, which takes a moment.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < 60, "{what}: not in a minute");
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn trees_outlive_pickers_and_go_with_their_meshes() {
         let mut model = model_of(soup(4, 50));
@@ -3794,6 +3854,7 @@ mod tests {
         a.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
         b.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
         assert_eq!(trees.len(), 1, "one mesh, one tree, built once");
+        until("built ahead", || trees.waiting() == 0);
         drop((a, b));
         trees.prune();
         assert_eq!(trees.len(), 1, "the model still holds the mesh");
@@ -3899,6 +3960,59 @@ mod tests {
         assert_eq!(picks(), before + 1);
         assert_eq!(picker.pick_check(&pr, size, px, Filter::default()), hit);
         assert_eq!(picks(), before + 1, "a check is no pick");
+    }
+
+    #[test]
+    fn trees_are_built_by_another_thread_and_a_pick_needs_none_ready() {
+        // #2474: however few trees are ready, a pick says the same, and
+        // once they are this thread has built none.
+        let mut model = Model::default();
+        for part in 0..40u8 {
+            let id = format!("p{part}");
+            model.parts.insert(
+                id.clone(),
+                crate::core::model::Part::from_report(&serde_json::json!({"part": id})),
+            );
+            let body = WireBody {
+                feature: "f".into(),
+                hash: format!("h{part}"),
+                mesh: Ok(soup(u64::from(part) + 1, 60)),
+            };
+            (model.meshes).insert((format!("p{part}"), "f".into()), Arc::new(body));
+        }
+        let camera = view::frame(
+            [0.0; 3],
+            [1.0; 3],
+            StandardView::Iso,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5; 3], 0.9);
+        let size = [300.0, 300.0];
+        let scan = Picker::new(&model).scanning();
+        let mut r = seeded(3);
+        let pixels: Vec<[f64; 2]> = (0..20).map(|_| [r() * 300.0, r() * 300.0]).collect();
+        let want: Vec<_> = pixels.iter().map(|px| scan.pick(&pr, size, *px)).collect();
+        assert!(want.iter().flatten().count() > 5);
+        // At once, with whatever is ready; the picks may build some here.
+        let trees = MeshTrees::default();
+        let picker = Picker::new(&model).with_trees(&trees);
+        let got: Vec<_> = pixels
+            .iter()
+            .map(|px| picker.pick(&pr, size, *px))
+            .collect();
+        assert_eq!(got, want);
+        // And none here when nothing is asked before they are ready.
+        let before = trees_built();
+        let trees = MeshTrees::default();
+        let picker = Picker::new(&model).with_trees(&trees);
+        assert_eq!(trees.len(), 40);
+        until("every tree", || trees.waiting() == 0);
+        let got: Vec<_> = pixels
+            .iter()
+            .map(|px| picker.pick(&pr, size, *px))
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(trees_built(), before, "built by the thread that picks");
     }
 
     /// `n`³ cubes face to face, every seventh twice in the same place.
