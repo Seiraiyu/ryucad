@@ -456,6 +456,8 @@ details! {
         key("kernel", Str, "What ryukei said, as text."),
         key("feature", Str, "The feature being built."),
         key("panic", Str, "The panic's message."),
+        key("written", Arr, "The project's files already written or removed when a panic stopped a write partway."),
+        key("unwritten", Arr, "The files that write hadn't reached, where it said which it meant to write."),
         key("part", Str, "The part being built."),
         key("tag", Str, "The tag at fault."),
         key("created", Any, "What was created."),

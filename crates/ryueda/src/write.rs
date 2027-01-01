@@ -292,6 +292,7 @@ fn commit_judged(
         .chain(writes.paths().into_iter().map(str::to_owned))
         .collect();
     let writing = crate::profile::stage("write_files");
+    crate::source::plan_writes(written.iter().map(|p| path_of(&root, p)));
     for (path, bytes) in &blobs {
         write_atomic(&path_of(&root, path), bytes)?;
     }
@@ -365,6 +366,7 @@ pub fn keep(session: &mut Session) -> Result<()> {
     let root = session.root().to_path_buf();
     let written: Vec<String> = writes.iter().map(|(p, _)| p.clone()).collect();
     let writing = crate::profile::stage("write_files");
+    crate::source::plan_writes(written.iter().map(|p| path_of(&root, p)));
     let put = (|| -> Result<()> {
         for (path, text) in ordered(writes) {
             let at = path_of(&root, &path);
