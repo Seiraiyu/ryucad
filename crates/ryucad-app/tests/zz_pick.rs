@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 #[ignore = "scratch"]
 fn pick_times() {
     let dir = PathBuf::from(std::env::var_os("ZZ_DIR").unwrap());
+    ryucad();
     // SAFETY: before this test starts a daemon; it runs alone.
     unsafe { std::env::set_var("RYUCAD_CACHE_DIR", dir.join("cache")) };
     let root = dir.join("p");

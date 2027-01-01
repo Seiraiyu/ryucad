@@ -73,6 +73,9 @@ jobs:
           mkdir -p ~/zz; cp crates/ryucad-app/tests/zz_*.rs ~/zz/
           git checkout -q --detach ${{ matrix.sha }}; git log --oneline -1
           cp ~/zz/*.rs crates/ryucad-app/tests/
+          # The tests' own folder: one named when they run, not this machine's.
+          sed -i 's/Path::new(env!("CARGO_TARGET_TMPDIR"))/Path::new(\&std::env::var("ZZ_TMP").unwrap())/' crates/ryucad-app/tests/common/mod.rs
+          grep -n ZZ_TMP crates/ryucad-app/tests/common/mod.rs
           cargo test -p ryucad-app --release --test zz_pick --test zz_card --no-run
           cargo build -p ryucad --release --bin ryucad
           o=~/out/${{ matrix.side }}/target/release; mkdir -p $o/deps
@@ -84,6 +87,6 @@ jobs:
         with: { name: "card-${{ matrix.side }}", path: "~/card-${{ matrix.side }}.tgz", retention-days: 7 }
       - name: A small one, to see that the test works
         run: |
-          export ZZ_DIR=~/zzp; mkdir -p $ZZ_DIR; d=~/out/${{ matrix.side }}/target/release/deps
+          export ZZ_DIR=~/zzp ZZ_TMP=~/zzt; mkdir -p $ZZ_DIR $ZZ_TMP; d=~/out/${{ matrix.side }}/target/release/deps
           ZZ_ONLY=none ZZ_HITS=/dev/null ZZ_PARTS=300 $d/zz_pick --ignored --nocapture | tail -4 | cut -c1-200
           timeout 1500 $d/zz_card --ignored --nocapture 2>&1 | grep -vE '^FRAME' | cut -c1-400

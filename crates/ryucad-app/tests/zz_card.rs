@@ -35,10 +35,11 @@ fn say(what: &str, mut v: Vec<f64>) {
 fn card() {
     println!("ADAPTER {:?}", common::gpu().unwrap().0.get_info());
     let k = std::path::PathBuf::from(std::env::var_os("ZZ_DIR").unwrap());
+    // First: it points the cache at an emptied folder of its own.
+    let exe = ryucad();
     // SAFETY: before this test starts a daemon; it runs alone.
     unsafe { std::env::set_var("RYUCAD_CACHE_DIR", k.join("cache")) };
     let root = k.join("p");
-    let exe = ryucad();
     let (r2, t) = (root.clone(), Instant::now());
     let mut h: Harness<'static, App> = Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
