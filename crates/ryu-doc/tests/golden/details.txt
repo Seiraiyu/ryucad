@@ -747,6 +747,7 @@ pcb_decap_far exit 1 "Decoupling capacitor far from its pin"
   loop_nm num The loop: the supply half plus the return half, in nanometres.
   supply_nm num From the served pin to the capacitor, along the copper.
   return_nm num From the capacitor's other pad to its nearest via on that net.
+  over arr The halves (`supply`, `return`) longer than the length given, as is the loop: measured no further. `board pi run` says how long.
   at arr The served pin's pad: `[x, y]`, nanometres.
   reach_nm num How far from `at` the loop was measured, in nanometres: an edit nearer judges it again.
 
