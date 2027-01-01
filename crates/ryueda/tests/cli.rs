@@ -31047,6 +31047,80 @@ fn a_write_removing_findings_past_the_cap_adds_none() {
     );
 }
 
+/// #2769: an answer whose findings the cap cut says how many of each code
+/// it left out, and its counts by code include them: a brief `board drc`,
+/// `check`, brief and not, and a brief write.
+#[test]
+fn every_answer_the_cap_cuts_says_so() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let ops: Vec<Value> = (0..1_030_i64)
+        .map(|i| {
+            json!({
+                "at": [-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000],
+                "drill": "0.3",
+                "id": format!("h{i:04}"),
+            })
+        })
+        .collect();
+    p.write("board/holes.json", &json!(ops).to_string());
+    let sum = |v: &Value| -> u64 {
+        v.as_object()
+            .unwrap()
+            .values()
+            .map(|n| n.as_u64().unwrap())
+            .sum()
+    };
+    let total = |v: &Value| v["errors"].as_u64().unwrap() + v["warnings"].as_u64().unwrap();
+    let added = p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--ops",
+        "@holes.json",
+        "--allow-errors",
+        "--brief",
+    ])["drc"]
+        .clone();
+    assert_eq!(added["by_code"]["drc_drill"], 1_030, "{added}");
+    assert_eq!(sum(&added["by_code"]), total(&added), "{added}");
+    let drc = |args: &[&str]| p.fails(args, "check_failed", 1)["details"]["report"].clone();
+    let full = drc(&["board", "drc", "main"]);
+    let short = drc(&["board", "drc", "main", "--brief"]);
+    assert_eq!(full["truncated"]["drc_drill"], 30, "{}", full["truncated"]);
+    assert_eq!(short["truncated"], full["truncated"], "{short}");
+    assert_eq!(short["by_code"], full["by_code"], "{short}");
+    assert_eq!(sum(&short["by_code"]), total(&short), "{short}");
+    // `board status` and a refused export, whose counts stand beside the
+    // same totals.
+    let status = p.ok(&["board", "status", "main"]);
+    assert_eq!(status["findings"], full["by_code"], "{status}");
+    let refused = p.fails(
+        &["board", "export", "main", "--out", "fab"],
+        "drc_failed",
+        1,
+    );
+    let d = &refused["details"]["report"]["drc"];
+    assert_eq!(d["counts"], full["by_code"], "{d}");
+    assert_eq!(d["truncated"], full["truncated"], "{d}");
+    // `check`, and its brief.
+    let (exit, whole) = p.both_in("board", &["check"]);
+    assert_eq!(exit, 1);
+    let b = &whole["result"]["boards"][0];
+    assert_eq!(b["truncated"], full["truncated"], "{}", b["truncated"]);
+    assert_eq!(
+        b["findings"].as_array().unwrap().len() as u64 + sum(&b["truncated"]),
+        total(b)
+    );
+    let (exit, brief) = p.both_in("board", &["check", "--brief"]);
+    assert_eq!(exit, 1);
+    let b = &brief["result"]["sections"]["boards"]["board/main"];
+    assert_eq!(b["truncated"], full["truncated"], "{b}");
+}
+
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
 /// through the direct path and the daemon alike.
 #[test]

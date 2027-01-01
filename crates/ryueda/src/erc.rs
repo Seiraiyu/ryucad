@@ -1725,7 +1725,12 @@ pub fn brief(report: &Value) -> Value {
             b[k].as_u64()
                 .map(|n| n + b["lint"][k].as_u64().unwrap_or(0))
         };
-        if let Some(s) = section(found, sum("errors"), sum("warnings")) {
+        if let Some(mut s) = section(found, sum("errors"), sum("warnings")) {
+            // #2769: its DRC findings past the cap, in the totals and not
+            // among the codes' counts.
+            if let Some(t) = b.get("truncated") {
+                s["truncated"] = t.clone();
+            }
             boards.insert(name, s);
         }
     }

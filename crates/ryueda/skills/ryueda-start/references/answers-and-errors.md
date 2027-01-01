@@ -50,7 +50,7 @@
 
 Any other code: `ryueda errors <code>` gives its title and the keys of its details.
 
-**`check`'s answer.** `check` answers its report whether it passes or not: `ok` is `true`, `result.passed` says whether it passed, and the command exits 1 when it didn't. The report lists findings by section (`faults`, `erc`, `boards`, `supply`, `review`, …). `ryueda check --brief` gives each section's counts grouped by code, with the first three references of each.
+**`check`'s answer.** `check` answers its report whether it passes or not: `ok` is `true`, `result.passed` says whether it passed, and the command exits 1 when it didn't. The report lists findings by section (`faults`, `erc`, `boards`, `supply`, `review`, …). `ryueda check --brief` gives each section's counts grouped by code, with the first three references of each. A board's DRC lists at most 1,000 findings of a code: `truncated` (`{code: count}`) says how many more there are, which `errors` and `warnings` count.
 
 **`check`'s warnings.** `check` also reports warnings that don't fail it: library lint on parts you don't place (`sym_*`, `pad_without_pin`), `parts_cache_stale` when this machine's catalogues are old, and a new board's `board_layer_empty`. Read them once; act on the ones about parts you use.
 
