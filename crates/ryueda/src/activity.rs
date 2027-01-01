@@ -54,7 +54,7 @@ pub fn is_index(p: &str) -> bool {
 /// noted for a daemon's watch, as writes are (`ryu_doc::source`), so the
 /// next narrowed check takes it whatever events say (#263, #1221).
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
-    crate::source::keep_found(path);
+    crate::source::keep_found(path)?;
     std::fs::remove_file(path).map_err(|e| crate::error::Error::io(path, &e))?;
     crate::source::note_removed(path);
     let mut dir = path.parent();

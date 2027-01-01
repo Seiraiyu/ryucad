@@ -826,7 +826,23 @@ pub fn apply(
     pours(doc, &chosen, b, refs, source, notes, r);
     scoped(compound, b, &by_name, &mut took, source, notes, r);
     b.part_classes.extend(words.used.into_inner());
+    let stated = b.rules.same_net.contains_key("smd_pad/via");
     preset(b, r);
+    // The source states no such rule, so the import says where the value
+    // comes from (#2429).
+    if !stated && let Some(v) = b.rules.same_net.get("smd_pad/via") {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                source,
+                "the board's rules",
+                "the board states no spacing between a via and an SMD pad of its own net, and its mask sliver rule isn't one: the preset's mask expansion and bridge set it",
+            )
+            .with("constraint", "same_net.smd_pad/via")
+            .with("value_nm", *v)
+            .with("reason", "from_preset"),
+        );
+    }
     floors_kept(b, &chosen, source, notes);
     settle(doc, account, &took, notes);
     ring_rule
@@ -2614,7 +2630,15 @@ mod tests {
             &mut notes,
             &mut Rounding::default(),
         );
-        assert!(notes.is_empty(), "{notes:?}");
+        // J1's 2 mil sliver lowers the preset's bridge, so the via beside
+        // a pad keeps the spacing it had (#2429), and nothing else is said.
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.details["reason"] == "from_preset"),
+            "{notes:?}"
+        );
+        assert_eq!(notes.len(), 1);
         assert_eq!(b.rules.silk_to_silk_nm, Some(254_000));
         assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
         let ssj = &b.scoped["altium-ssj"].rule;
@@ -2702,7 +2726,47 @@ mod tests {
             ..PcbDoc::default()
         };
         let mut b = board();
+        let mut notes = Vec::new();
         assert!(b.preset.mask_bridge_nm > 0);
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(0));
+        assert_eq!(b.preset.mask_bridge_nm, 0);
+        // The rule says nothing of a via beside a pad of its net: that
+        // spacing is what it was before the floor came down (#2429).
+        let before = board().preset;
+        assert_eq!(
+            b.rules.same_net.get("smd_pad/via"),
+            Some(&(before.mask_expansion_nm + before.mask_bridge_nm))
+        );
+        // And the import says where the value comes from.
+        let said: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details.get("reason") == Some(&serde_json::json!("from_preset")))
+            .collect();
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            said[0].0.error.details["constraint"],
+            "same_net.smd_pad/via"
+        );
+    }
+
+    #[test]
+    fn a_sliver_rule_no_lower_than_the_preset_leaves_the_same_net_default() {
+        let doc = PcbDoc {
+            rules: vec![props(
+                "|RULEKIND=MinimumSolderMaskSliver|NAME=MS|PRIORITY=1|SCOPE1EXPRESSION=All|MINSOLDERMASKWIDTH=10mil",
+            )],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
         apply(
             &doc,
             &mut design(),
@@ -2712,8 +2776,8 @@ mod tests {
             &mut Vec::new(),
             &mut Rounding::default(),
         );
-        assert_eq!(b.rules.mask_sliver_min_nm, Some(0));
-        assert_eq!(b.preset.mask_bridge_nm, 0);
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
+        assert!(b.rules.same_net.is_empty());
     }
 
     // ryueda 16.J: every scope word and every kind.

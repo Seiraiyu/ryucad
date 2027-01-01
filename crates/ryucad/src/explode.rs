@@ -425,7 +425,7 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
     Ok(json!({"explodes": explodes, "revisions": revisions}))
 }
 
-fn path(session: &Session, part: &Id, explode: &Id) -> std::path::PathBuf {
+pub(crate) fn path(session: &Session, part: &Id, explode: &Id) -> std::path::PathBuf {
     crate::doc::project::part_dir(session.root(), part)
         .join(crate::doc::explode::explode_file(explode))
 }
