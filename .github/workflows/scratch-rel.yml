@@ -24,7 +24,7 @@ jobs:
           say cargo test -p ryu-session
           say cargo test -p ryueda --lib
           say cargo test -p ryueda --test cli -- outline undo undone redo import kicad merge
-          say cargo test -p ryueda --test git
+          say cargo test -p ryueda --no-fail-fast --test git --test merge --test merge_props --test kicad --test old_releases --test import_altium --test deps --test connectors
           say cargo test -p ryueda --test determinism
           say cargo test -p ryueda --test skills
           gh release download ryueda-v0.4.3 -p '*x86_64-unknown-linux-musl.tar*' -D old; tar xf old/*.tar* -C old; O=$(find $PWD/old -type f -name ryueda | head -1); $O --version
