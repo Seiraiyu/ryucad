@@ -1131,6 +1131,76 @@ fn four_corners_of_a_pocket_are_one_finding_that_says_what_it_needs() {
     assert!(said.contains("jlccnc takes at least 1.5 mm"), "{said}");
 }
 
+/// A filleted corner's depth is known to twice its edges' tolerance, which
+/// is wider than the resolution: one drawn at a step of a shop's table is at
+/// it all the same, and one drawn a hair past it is never let through.
+#[test]
+fn a_corner_drawn_at_a_step_of_a_shops_table_is_at_it() {
+    let radii = [0.499, 0.5, 0.6, 0.79, 0.801, 1.5875];
+    let depths = [2.999, 3.0, 3.000_02, 3.001];
+    let one = |l: &Lay, through: bool, radius: f64, depth: f64| {
+        let (dir, mut s) = project();
+        let [x, y] = [[10.0, 30.0], [10.0, 24.0]];
+        let (top, floor) = match through {
+            true => (depth, -1.0),
+            false => (10.0, 10.0 - depth),
+        };
+        l.brick(&mut s, "b", "new", [0.0; 3], [60.0, 40.0, top]);
+        let hi = [x[1], y[1], top + f64::from(u8::from(through))];
+        l.brick(&mut s, "pocket", "cut", [x[0], y[0], floor], hi);
+        l.round(&mut s, "r", radius, upright);
+        for profile in ["jlccnc", "generic"] {
+            let v = check(&mut s, "milled", profile);
+            let said = row(&v, "inner_corner_radius")["verdict"].as_str().unwrap();
+            // JLCCNC: 0.5 mm down to 3 mm deep, then a tenth of the depth
+            // and 0.5 mm. The generic one: a sixteenth of an inch here.
+            let need = |deep: f64| match profile {
+                "jlccnc" if deep <= 3.0 => 0.5,
+                "jlccnc" => deep / 10.0 + 0.5,
+                _ => 1.5875,
+            };
+            // Nearer the step than the depth is known.
+            let hair = depth == 3.000_02 && profile == "jlccnc";
+            let want = if radius >= need(depth) {
+                "clear"
+            } else if hair && radius >= 0.5 {
+                "cannot_say"
+            } else {
+                "fault"
+            };
+            let at = format!("{l:?} through {through} R{radius} {depth} deep, {profile}: {v}");
+            assert_eq!(said, want, "{at}");
+        }
+        // It is the same size read from a file, as most parts come.
+        if depth == 3.0 && radius == 0.5 {
+            let file = dir.path().join("p.step");
+            must(&mut s, "export", json!({"part": "p", "out": file}));
+            let ask = json!({"path": file, "part": "back", "solid": true});
+            must(&mut s, "import", ask);
+            let ask = json!({"part": "back", "process": "cnc", "method": "milled",
+                "profile": "jlccnc"});
+            let v = must(&mut s, "mfg.check", ask);
+            assert_eq!(row(&v, "inner_corner_radius")["verdict"], "clear", "{v}");
+        }
+    };
+    std::thread::scope(|t| {
+        for (i, l) in lays().into_iter().enumerate() {
+            let one = &one;
+            t.spawn(move || {
+                for through in [false, true] {
+                    // The other lays take the two ends of what the step decides.
+                    let of = if i == 0 { &radii[..] } else { &[0.5, 0.79] };
+                    for &radius in of {
+                        for depth in depths {
+                            one(&l, through, radius, depth);
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// An ordinary bracket, two flanges with a window through both: JLCCNC
 /// makes it, though not a corner as deep as the flanges are far apart.
 #[test]

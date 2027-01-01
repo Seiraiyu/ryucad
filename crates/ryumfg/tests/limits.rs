@@ -111,6 +111,30 @@ fn a_table_says_only_what_it_holds() {
     assert_eq!(at(&rows, range(0.9, 1.1)), none);
 }
 
+/// A drawn size known to its edges' tolerances is the row it was drawn at.
+/// One past the row, or known no better than that, may be on either.
+#[test]
+fn a_key_drawn_at_a_row_is_on_it() {
+    for between in [Between::NextUp, Between::CannotSay] {
+        let l = Limit::Table(Table {
+            by: Var::Depth,
+            rows: vec![(3.0 * MM, Some(len(0.5)))],
+            between,
+            above: Some(Box::new(len(0.8))),
+        });
+        let at = |mid: f64, half: f64| l.at(&vars(Var::Depth, range(mid - half, mid + half)));
+        for half in [0.0, 4e-5, 9.9e-5] {
+            let x = at(3.0, half).unwrap();
+            assert!(x.contains(0.5 * MM) && !x.contains(0.8 * MM), "{half}");
+        }
+        for (mid, half) in [(3.000_02, 4e-5), (3.0, 1.1e-4)] {
+            let only = at(mid, half).is_ok_and(|x| !x.contains(0.8 * MM));
+            assert!(!only, "{mid} {half}");
+        }
+        assert!(!at(3.000_06, 4e-5).unwrap().contains(0.5 * MM));
+    }
+}
+
 #[test]
 fn the_crate_stands_on_ryukei_alone() {
     let toml = include_str!("../Cargo.toml");
