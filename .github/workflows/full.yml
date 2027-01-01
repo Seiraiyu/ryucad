@@ -343,6 +343,9 @@ jobs:
         run: cargo test -p ryucad --release --test forms_bar -- --nocapture
       - if: matrix.part == 2
         run: cargo test -p ryucad --release --test drawing_bar -- --nocapture
+      # Groups past the size that is read whole, by their hubs and densely.
+      - if: matrix.part == 2
+        run: cargo test -p ryumate --release --test hubs
       - if: matrix.part == 2
         run: cargo test -p ryucad --release --test assembly_bar -- --nocapture
       - if: matrix.part == 2
