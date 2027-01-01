@@ -352,7 +352,9 @@ mod tests {
         let cheaper = alike(&p, &steps, "clean");
         // Of 16 adds the first is saved as alone, and the first mate's
         // check rebuilds.
-        assert_eq!(cheaper, 15 + 7);
+        // full.yml also runs every write twice (#2747).
+        let tries = 1 + usize::from(std::env::var_os("RYUCAD_CHECK_TWICE").is_some());
+        assert_eq!(cheaper, tries * (15 + 7));
     }
 
     /// An add that fails, wherever in the run it is, is refused as it was,

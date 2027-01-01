@@ -6019,8 +6019,8 @@ fn the_rp2040s_review_brief_within_its_bar() {
 /// #1593's bar: `libcomp create --from` through a warm daemon, the
 /// regulator's family symbol found among every library KiCad 9.0.9 has
 /// (the pinned corpus laid out as an install, after
-/// `scripts/fetch-kicad.sh`; the fixture KiCad without it), as a dry run
-/// so each call makes the same part: under 1 s.
+/// `scripts/fetch-kicad.sh`; the fixture KiCad without it, unless
+/// `RYUEDA_REQUIRE_KICAD=1`), as a dry run so each call makes the same part: under 1 s.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -6032,7 +6032,15 @@ fn a_part_is_made_from_lcsc_under_its_bar() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"));
     let install = dir.path().join("kicad");
-    let full = cfg!(unix) && corpus.join("kicad-symbols-9.0.9").is_dir();
+    let full = cfg!(unix)
+        && ["symbols", "footprints", "packages3D"]
+            .iter()
+            .all(|l| corpus.join(format!("kicad-{l}-9.0.9")).is_dir());
+    assert!(
+        full || std::env::var("RYUEDA_REQUIRE_KICAD").as_deref() != Ok("1"),
+        "no KiCad 9.0.9 in {}: run scripts/fetch-kicad.sh",
+        corpus.display()
+    );
     let kicad = if full {
         std::fs::create_dir_all(&install).unwrap();
         #[cfg(unix)]

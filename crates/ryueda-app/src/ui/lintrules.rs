@@ -232,17 +232,27 @@ fn field(
         }
         WEIGHT => {
             // What was typed or dragged is kept until the field lets go, and
-            // saved then, once (#2737); Esc leaves the weight as it was.
+            // saved then, once (#2737); Esc, or no number in the field,
+            // leaves the weight as it was.
             let mut weight = weights.get(&r.full).map_or(r.weight, |d| d.weight);
+            let unread = std::cell::Cell::new(false);
+            let read = |text: &str| {
+                let n = ryu_app::number::read(text);
+                unread.set(n.is_none());
+                Some(n.unwrap_or(r.weight as f64))
+            };
             let drag = egui::DragValue::new(&mut weight)
                 .range(0..=100)
-                .prefix("× ");
+                .prefix("× ")
+                .custom_parser(read);
             let b = ui
                 .add(drag)
                 .on_hover_text("Points per finding")
                 .accessible_name(format!("Weight of {}", r.full));
             let held = b.has_focus() || b.dragged();
-            if b.changed() {
+            if unread.get() {
+                weights.remove(&r.full);
+            } else if b.changed() {
                 weights.insert(r.full.clone(), Draft { weight, held });
             }
             if held {
@@ -371,6 +381,70 @@ mod tests {
             let want: &[(String, i64)] = &[("org:r0".into(), 12)];
             assert_eq!(weights(&h), &want[..usize::from(saved)], "{how}");
         }
+    }
+
+    /// What was typed and then deleted isn't saved: a field left with no
+    /// number in it leaves the weight as it was, however it is left.
+    #[test]
+    fn an_emptied_weight_is_left_as_it_was() {
+        type Leave = fn(&mut Harness<'_, State>);
+        let ways: [(&str, Leave); 5] = [
+            ("Enter", |h| h.key_press(egui::Key::Enter)),
+            ("Tab", |h| h.key_press(egui::Key::Tab)),
+            ("clicking another weight", |h| {
+                h.get_by_label("Weight of org:r1").click();
+            }),
+            ("closing the tile", |h| h.state_mut().4 = false),
+            ("Esc", |h| h.key_press(egui::Key::Escape)),
+        ];
+        // The digit deleted, and one deleted for what is no number.
+        for rest in ["", "-"] {
+            for (how, leave) in ways {
+                let mut h = harness(&[rule(0, "on"), rule(1, "on")]);
+                typed(&mut h, "org:r0", "5");
+                h.key_press(egui::Key::Backspace);
+                h.run_steps(2);
+                for c in rest.chars() {
+                    h.event(egui::Event::Text(c.to_string()));
+                    h.run_steps(2);
+                }
+                leave(&mut h);
+                h.run_steps(4);
+                assert_eq!(weights(&h), [], "{how}, with {rest:?} in the field");
+            }
+        }
+    }
+
+    /// An emptied field can be typed in again, and that is saved.
+    #[test]
+    fn a_weight_typed_after_emptying_the_field_is_saved() {
+        let mut h = harness(&[rule(0, "on"), rule(1, "on")]);
+        typed(&mut h, "org:r0", "5");
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        for c in ["1", "2"] {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(2);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(weights(&h), [("org:r0".to_owned(), 12)]);
+    }
+
+    /// An emptied field doesn't undo what another person set meanwhile.
+    #[test]
+    fn an_emptied_weight_keeps_another_persons() {
+        let mut h = harness(&[rule(0, "on"), rule(1, "on")]);
+        typed(&mut h, "org:r0", "5");
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        let mut theirs = rule(0, "on");
+        theirs["weight"] = json!(7);
+        let list = json!({"layers": [{"layer": "org", "rules": [theirs, rule(1, "on")]}]});
+        h.state_mut().0.lint_rules.set(&list);
+        h.state_mut().4 = false;
+        h.run_steps(4);
+        assert_eq!(weights(&h), []);
     }
 
     /// A dragged weight is saved when it is let go, once.
