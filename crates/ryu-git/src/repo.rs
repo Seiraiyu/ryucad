@@ -681,19 +681,20 @@ impl<L: Layout> Repo<L> {
         let mut out = Vec::new();
         // What a commit has: the project here, and each folder's manifest.
         type Has = (bool, Vec<Option<gix::ObjectId>>);
-        let mut trees: HashMap<gix::ObjectId, std::rc::Rc<Has>> = HashMap::new();
+        let mut had: HashMap<gix::ObjectId, std::rc::Rc<Has>> = HashMap::new();
+        let mut repo = self.repo.clone();
+        repo.object_cache_size_if_unset(4 << 20);
         let mut has = |commit: gix::ObjectId| -> Result<std::rc::Rc<Has>> {
-            let commit = self.repo.find_commit(commit).map_err(git_error)?;
-            let id = commit.tree_id().map_err(git_error)?.detach();
-            if let Some(h) = trees.get(&id) {
+            if let Some(h) = had.get(&commit) {
                 return Ok(h.clone());
             }
-            let tree = commit.tree().map_err(git_error)?;
+            let found = repo.find_commit(commit).map_err(git_error)?;
+            let tree = found.tree().map_err(git_error)?;
             let at = |folder: &str| self.entry(&tree, &format!("{folder}{}", L::MANIFEST));
             let here = at(&self.prefix)?.is_some();
             let there = folders.iter().map(|f| at(f)).collect::<Result<_>>()?;
             let h = std::rc::Rc::new((here, there));
-            trees.insert(id, h.clone());
+            had.insert(commit, h.clone());
             Ok(h)
         };
         let mut said: HashMap<gix::ObjectId, Option<bool>> = HashMap::new();
@@ -705,7 +706,7 @@ impl<L: Layout> Repo<L> {
             said.insert(blob, s);
             Ok(s)
         };
-        let walk = self.repo.rev_walk([head.id]).all().map_err(git_error)?;
+        let walk = repo.rev_walk([head.id]).all().map_err(git_error)?;
         for info in walk {
             if left.is_empty() {
                 break;
