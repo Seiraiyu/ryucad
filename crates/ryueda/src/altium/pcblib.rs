@@ -1398,6 +1398,7 @@ pub fn to_footprint(
                             hidden: false,
                             mirrored: field.mirrored,
                             justify: None,
+                            outline: None,
                         },
                     ),
                 }

@@ -344,6 +344,8 @@ fn plan_boards(
                 outline: b.outline.clone(),
                 cutouts: b.cutouts.clone(),
                 stackup: b.stackup.clone(),
+                // Set as it is written (`write::commit`), never recorded.
+                outlined_texts: false,
             },
             bf::BOARD_KIND,
         );
