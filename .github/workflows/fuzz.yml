@@ -18,46 +18,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  plan:
-    # Which targets run, and which build job makes each.
-    name: plan
+  build:
+    # Every target links the same crates, and compiling those took most of
+    # each job's hour while each target built them for itself: 3,200 of a
+    # night's 3,900 machine minutes (2027-01-01). Built once, one target
+    # after another, the first takes 47 minutes and the other 54 together
+    # under four, in 10 GB with 84 GB of disk left (run 53129328727). So
+    # one job, not a few: each would compile the same 47 minutes. A target
+    # that doesn't compile is skipped over, and its own job below is red
+    # for it. Only when none is built is this job red, and then the night
+    # fuzzes nothing and the issues job says so.
+    name: build
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 150
     outputs:
-      builds: ${{ steps.plan.outputs.builds }}
-      targets: ${{ steps.plan.outputs.targets }}
+      targets: ${{ steps.list.outputs.targets }}
     steps:
-      - id: plan
-        shell: python3 -I {0}
+      - id: list
         env:
           # Every target the nightly runs; a dispatch may name fewer.
           TARGETS: ${{ inputs.targets || '["predicates", "interval", "field", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "font", "unite", "step", "measure", "eda", "rule", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "mfg_profile", "copper", "plm", "pcba", "envelope", "board_document", "sim", "touchstone"]' }}
-        run: |
-          import json, os
-          targets = json.loads(os.environ["TARGETS"])
-          n = min(3, (len(targets) + 7) // 8)
-          builds = [{"build": k + 1, "targets": " ".join(targets[k::n])} for k in range(n)]
-          each = [{"target": t, "build": i % n + 1} for i, t in enumerate(targets)]
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              print("builds=" + json.dumps(builds), file=out)
-              print("targets=" + json.dumps(each), file=out)
-
-  build:
-    # Every target links the same crates, and compiling those took 58 of
-    # each job's 72 minutes while each target built them for itself: 3,200
-    # of a night's 3,900 machine minutes (2027-01-01). Here a few jobs
-    # build them once each and then their targets one by one. A target
-    # that doesn't compile turns only itself red (its own job below says
-    # so), and a runner lost here takes only its own targets with it.
-    name: build-${{ matrix.build }}
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.builds) }}
-    steps:
+        run: echo "targets=$(jq -c . <<<"$TARGETS")" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       # cargo-fuzz needs nightly; the pinned stable toolchain stays the
       # default everywhere else.
@@ -109,12 +90,15 @@ jobs:
       # build fits at 12,000 MB or less with under 1 GB swapped; this
       # step's resources lines say how close it is.
       - name: Build
+        # Of the step, so a build that hangs fails: a job past its limit
+        # counts as cancelled, which files no issue.
+        timeout-minutes: 120
         working-directory: fuzz
         shell: bash
         env:
           CARGO_BUILD_JOBS: 1
           RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/rustc-units.sh
-          TARGETS: ${{ matrix.targets }}
+          TARGETS: ${{ steps.list.outputs.targets }}
         # A line a minute of memory, swap and disk, and the crates rustc is
         # compiling with their RSS, so a build that starves says how far it
         # got and which crate took the memory.
@@ -126,7 +110,7 @@ jobs:
           s=$!
           trap 'kill $s' EXIT
           mkdir -p "$RUNNER_TEMP/built"
-          for t in $TARGETS; do
+          for t in $(jq -r '.[]' <<<"$TARGETS"); do
             began=$SECONDS
             if cargo +nightly fuzz build "$t" 2>&1 | tee "$RUNNER_TEMP/$t.log"; then
               zstd -q -T0 "target/x86_64-unknown-linux-gnu/release/$t" -o "$RUNNER_TEMP/built/$t.zst"
@@ -137,9 +121,10 @@ jobs:
               echo "::error::$t doesn't build"
             fi
           done
+          ls "$RUNNER_TEMP"/built/*.zst || { echo "::error::no target builds, so none is fuzzed"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
-          name: fuzz-build-${{ matrix.build }}
+          name: fuzz-build
           path: ${{ runner.temp }}/built
           # Only this run's jobs read it.
           retention-days: 1
@@ -149,9 +134,7 @@ jobs:
 
   fuzz:
     name: ${{ matrix.target }}
-    needs: [plan, build]
-    # One build job lost leaves the others' targets to run.
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    needs: build
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -161,15 +144,14 @@ jobs:
       # while CI jobs waited 20 to 30 minutes each.
       max-parallel: 10
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+        target: ${{ fromJSON(needs.build.outputs.targets) }}
     steps:
       # At the path the targets were built at, with their corpora.
       - uses: actions/checkout@v4
-      - name: Fetch the build
-        id: fetch
+      - name: Fetch the builds
         uses: actions/download-artifact@v4
         with:
-          name: fuzz-build-${{ matrix.build }}
+          name: fuzz-build
           path: ${{ runner.temp }}/built
       - name: The target
         id: build
@@ -306,15 +288,12 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          FETCH: ${{ steps.fetch.outcome }}
           BUILD: ${{ steps.build.outcome }}
           FUZZ: ${{ steps.fuzz.outcome }}
         run: |
           mkdir -p report
           summary=""
-          if [ "$FETCH" = failure ]; then
-            kind="no build"
-          elif [ "$BUILD" = failure ]; then
+          if [ "$BUILD" = failure ]; then
             kind="build failure"
           elif [ "$FUZZ" = failure ]; then
             summary=$(grep -m1 'SUMMARY: ' "$RUNNER_TEMP/fuzz.log" | sed 's/.*SUMMARY: //' | tr '\t' ' ' || true)
@@ -340,7 +319,8 @@ jobs:
     # A red night files itself (design 600, question 779): one open issue
     # per red target, titled `fuzz nightly: <target> red`, labelled fuzz
     # and bug; a later red night comments on it instead. It never closes
-    # one: the fix does. Off main only when a dispatch asks (to test it).
+    # one: the fix does. When nothing was built there is one for all,
+    # `fuzz nightly: build red`. Off main only when a dispatch asks (to test it).
     name: file issues for red targets
     needs: [build, fuzz]
     if: failure() && (github.ref == 'refs/heads/main' || inputs.file_issues)
@@ -373,14 +353,14 @@ jobs:
           gh run view "$GITHUB_RUN_ID" --json jobs \
             --jq '.jobs[] | select(.conclusion == "failure") | .name' |
             while read -r target; do
-              if [ ! -f "reports/$target.tsv" ]; then
+              if [ "$target" = build ]; then
+                printf 'build\tno target was built, so none was fuzzed\t\n' > reports/build.tsv
+              elif [ ! -f "reports/$target.tsv" ]; then
                 printf '%s\t%s\t\n' "$target" "runner lost, no report" > "reports/$target.tsv"
               fi
             done
           for f in reports/*.tsv; do
             IFS=$'\t' read -r target kind summary < "$f"
-            # Its build job is red and files itself, once for all its targets.
-            if [ "$kind" = "no build" ]; then continue; fi
             title="fuzz nightly: $target red"
             body="Run: $RUN_URL ($EVENT on $REF at $SHA)
           Kind: $kind"
@@ -390,7 +370,7 @@ jobs:
             fi
             # Only a run that fuzzed leaves an artifact.
             case "$kind" in
-              "build failure" | "setup failure" | "runner lost"*) ;;
+              "build failure" | "setup failure" | "runner lost"* | "no target"*) ;;
               *)
               body="$body
           Artifact: \`fuzz-$target-artifacts\`, kept 90 days: \`gh run download $GITHUB_RUN_ID -n fuzz-$target-artifacts -R $GH_REPO\`"
