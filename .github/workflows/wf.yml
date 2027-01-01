@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - run: cargo build -p ryueda --bin ryueda
       - run: cargo test --no-fail-fast -p ryueda-app --lib --test documents --test window
 
