@@ -1,0 +1,32 @@
+name: rv
+on: { push: { branches: ['scratch/review-2831'] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          rustc --version
+          for s in head main; do
+            if [ $s = main ]; then git checkout -q 3a200a7e6c325c26f713936244545ca20596f181 -- crates; git checkout -q HEAD -- crates/ryukei/tests/rv_pinch.rs; fi
+            CARGO_TARGET_DIR=t-$s cargo test -p ryukei --release --test rv_pinch -- --nocapture > $s.out 2>$s.err || { tail -40 $s.err; exit 1; }
+            echo "== $s"; grep RVN $s.out; grep RVL $s.out | sort > $s.l; (shasum -a 256 $s.l || sha256sum $s.l)
+          done
+          echo "== only on the head"; comm -23 head.l main.l | head -60
+          echo "== only on main"; comm -13 head.l main.l | head -40
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          CARGO_TARGET_DIR=t-head cargo test -p ryustep --release --test checks --no-run
+          git checkout -q 3a200a7e6c325c26f713936244545ca20596f181 -- crates
+          CARGO_TARGET_DIR=t-main cargo test -p ryustep --release --test checks --no-run
+          cd crates/ryustep
+          for i in 1 2; do for s in head main; do echo "== $s $i"; $(ls ../../t-$s/release/deps/checks-* | grep -v '\.d$' | head -1) --nocapture --test-threads=1 2>&1 | grep -iE 'ftc_10|ftc_09|ctc_05|test result| s$' | tail -30; done; done
