@@ -22,6 +22,7 @@ pub mod lock;
 pub mod notify;
 pub mod prefs;
 pub mod publish;
+pub mod rerun;
 pub mod rpc;
 pub mod stdio;
 pub mod stopped;

@@ -65,6 +65,7 @@ pub mod regulation;
 pub mod release;
 pub mod reps;
 pub mod request;
+mod rerun;
 pub mod review;
 pub mod rollup;
 pub mod server;
