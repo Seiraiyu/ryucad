@@ -120,7 +120,8 @@ fn pick_times() {
             let (mut times, before, boxes) = (Vec::new(), triangle_tests(), boxes_looked_at());
             // Anywhere in the view, the same places for both versions: on
             // bodies, between them and off them.
-            let mut seed = 0x2537_u64 ^ (name.len() as u64) << 8 ^ v as u64;
+            let mut seed = 0x2537_u64 ^ (name.len() as u64) << 8
+                ^ format!("{v:?}").bytes().map(u64::from).sum::<u64>();
             let mut r = || {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
@@ -128,7 +129,23 @@ fn pick_times() {
                 (seed >> 11) as f64 / (1u64 << 53) as f64
             };
             for n in 0..500 {
-                let px = [r() * size[0], r() * size[1]];
+                let any = [r() * size[0], r() * size[1]];
+                // Every other one within a few pixels of a corner of the
+                // box of a body in view.
+                let near = (n % 2 == 1)
+                    .then(|| {
+                        (0..400).find_map(|_| {
+                            let b = &all[ids[(r() * ids.len() as f64) as usize % ids.len()]];
+                            let t = [r(), r(), r()].map(|x| if x < 0.5 { 0.0 } else { 1.0 });
+                            let q = [0, 1, 2].map(|k| b.lo[k] + t[k] * (b.hi[k] - b.lo[k]));
+                            let [x, y] = pr.ndc(q)?;
+                            let at = [(x + 1.0) / 2.0 * size[0], (1.0 - y) / 2.0 * size[1]];
+                            (x.abs() < 1.0 && y.abs() < 1.0)
+                                .then(|| [at[0] + 24.0 * (r() - 0.5), at[1] + 24.0 * (r() - 0.5)])
+                        })
+                    })
+                    .flatten();
+                let px = near.unwrap_or(any);
                 let t = Instant::now();
                 let hit = picker.pick_with(&pr, size, px, Filter::default());
                 times.push(t.elapsed().as_secs_f64() * 1e3);
