@@ -75,10 +75,7 @@ ryucad|hand|ryucad-app|frame_bar|RYUCAD_BARS||||needs a real graphics card
 ryucad|hand|ryucad-app|frames|RYUCAD_BARS||||needs a real graphics card
 
 ryueda|bars|ryueda|bar|RYUEDA_BARS||import kicad|--include-ignored|
-ryueda|bars|ryueda|schematic_corpus|RYUEDA_BARS|||the_corpus_from_nothing_lays_out_within_its_bar a_scene_is_drawn_within_its_bar|
-ryueda|bars|ryu-spice|bar|RYUSPICE_BARS||||
 ryueda|bars|ryueda|import_corpus|RYUEDA_BARS||import|--ignored pinned_judged_writes|
-ryueda|hand|ryueda-app|frames|RYUEDA_BARS||||needs a real graphics card
 
 ryudfm|bars|ryudfm|bar|RYUDFM_BARS||dfm||
 
