@@ -259,6 +259,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             return Some((*whole, *under, v));
         }
         d.nm = d.nm.max(whole.nm - whole.bound);
+        d.pm = d.pm.max(whole.pm - whole.bound * 1000);
         Some((d, least, verdict))
     }
 }
