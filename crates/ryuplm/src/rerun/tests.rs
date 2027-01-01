@@ -179,7 +179,7 @@ fn an_undo_or_redo_leaves_what_was_saved_meanwhile() {
 fn an_id_from_a_try_taken_back_is_never_seen() {
     let (_dir, mut s) = project();
     let mut live = Live::<Plm>::default();
-    let sub = live.hub.subscribe("p-x", &Topic::ALL);
+    let sub = live.hub.subscribe("p-x", Topic::ALL);
     call(&mut s, Some(&mut live), "project.info", json!({})).unwrap();
     ABANDONED.with_borrow_mut(Vec::clear);
     let eco =
@@ -399,7 +399,7 @@ fn every_write_can_be_run_again() {
         ("cost.clear", json!({"items": ["P-2"]})),
         ("import.guess", json!({"file": csv, "save": "guessed"})),
         ("import.run", json!({"name": "erp", "file": csv})),
-        ("release.propose", json!({"items": ["P-1"]})),
+        ("release.propose", json!({"items": ["P-2"]})),
     ] {
         run(&mut s, method, params);
     }
@@ -409,7 +409,7 @@ fn every_write_can_be_run_again() {
     run(
         &mut s,
         "release.obsolete",
-        json!({"item": "P-1", "label": "A"}),
+        json!({"item": "P-2", "label": "A"}),
     );
     let line = first(&s);
     run(
