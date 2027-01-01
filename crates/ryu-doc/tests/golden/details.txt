@@ -51,6 +51,9 @@ invalid_document exit 1 "Invalid document"
   pin str The pin at fault.
   terms arr The query terms a rule may ask of its subject.
   unreadable arr Every file of a board that can't be read, each as its own error, where nothing is made from it (ryueda).
+  instance str The instance that places the release being read.
+  insert str The insert that takes the release being read.
+  rev any The revision being read, as an object with its `label` and `project`.
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
@@ -77,7 +80,7 @@ invalid_param exit 1 "Invalid param"
   ref str An older spelling of `reference`, carried beside it.
   file str An older spelling of `path`, carried beside it.
   first str Where the clashing value was first given.
-  rev str The revision asked for.
+  rev any The revision asked for: as text, or as an object with its `label` and, for another project's, its `project`.
   annotation str The annotation at fault.
   measure str The saved measurement at fault.
   participant str The participant at fault.
@@ -279,7 +282,7 @@ not_found exit 1 "Not found"
   step any The step asked for.
   steps arr The steps there are.
   standard str The standard asked for.
-  rev str The revision asked for.
+  rev any The revision asked for: as text, or as an object with its `label` and, for another project's, its `project`.
   material str The material asked for.
   input str The input asked for.
   of str What it was looked for in.
@@ -389,7 +392,7 @@ reference_wrong_kind exit 1 "Reference wrong kind"
   names any The names it could take.
   axis any The axis given.
   connector str The connector, as text.
-  rev str The revision of the part it is in.
+  rev any The revision of the part it is in: `working`, or an object with the `label` and, for another project's, its `project`.
   solids arr The solids founded there, to name instead.
 
 dependency_failed exit 1 "Dependency failed"
@@ -423,6 +426,7 @@ operation_no_effect exit 1 "Operation no effect"
   seed str The pattern seed that applied nothing.
   instance any The pattern instance whose axis misses.
   operation str What the feature does to its target (`cut`).
+  rev any The revision of the part it is in: `working`, or an object with the `label` and, for another project's, its `project`.
 
 feature_no_effect exit 1 "Feature no effect"
   part str The part.
@@ -461,7 +465,9 @@ label_not_found exit 1 "Label not found"
   param str The request parameter that named the label.
   item str The item whose label is missing (ryuplm).
   document str The document whose label is missing (ryuplm).
-  rev str The revision asked for, as written.
+  rev any The revision asked for: as written, or as an object with its `label` and `project`.
+  instance str The instance that places it.
+  insert str The insert that takes it.
 
 net_ambiguous exit 1 "Net ambiguous"
   reference str The net as written.
@@ -616,7 +622,7 @@ import_symbol_differs exit 1 "Import symbol differs"
   source str The source file, as the import names it.
   item str The library item, as `<library> <name>`.
   id str The ID it was imported under.
-  kind str What differs: `symbol` or `footprint`.
+  kind str What differs: `symbol`, `footprint` or `drill`.
   symbol str The symbol it was compared with.
 
 import_sim_model_dropped exit 1 "Import sim model dropped"
@@ -723,6 +729,10 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   got str The project ID found there.
   found str An older spelling of `got`, carried beside it.
   url str The dependency's URL.
+  part str The part whose release was being read.
+  instance str The instance that places the release being read.
+  insert str The insert that takes the release being read.
+  rev any The revision being read, as an object with its `label` and `project`.
 
 sch_label_crowded exit 1 "Sch label crowded"
   distance_nm num How far apart the two labels stand.
