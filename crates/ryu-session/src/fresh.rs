@@ -133,8 +133,10 @@ impl Stamps {
     /// [`read_dir`] gives them) against its stamp, reading only those whose
     /// size or time moved or whose time is too recent to trust. Returns
     /// what changed, relative to `root`, sorted: `created`, `modified` or
-    /// `deleted`. One that fails (a file removed since it was listed)
-    /// changes no stamp, so the next finds what it found (#2366).
+    /// `deleted`. A file gone since it was listed (an editor's temporary
+    /// one, renamed over the file it saves) is as one never listed (#2779).
+    /// A scan that fails changes no stamp, so the next finds what it found
+    /// (#2366).
     pub fn scan(
         &mut self,
         root: &Path,
@@ -196,12 +198,26 @@ impl Stamps {
         let read: Vec<_> = untrusted
             .into_par_iter()
             .map(|(path, modified, len)| {
-                let bytes = fs::read(&path).map_err(|e| Error::io(&path, &e));
-                bytes.map(|bytes| (path, modified, len, bytes))
+                let bytes = match fs::read(&path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(Error::io(&path, &e)),
+                };
+                Ok((path, modified, len, bytes))
             })
             .collect();
         // Every one read, or no stamp changes.
         let read = read.into_iter().collect::<Result<Vec<_>>>()?;
+        let mut there = Vec::with_capacity(read.len());
+        for (path, modified, len, bytes) in read {
+            match bytes {
+                Some(bytes) => there.push((path, modified, len, bytes)),
+                None => {
+                    listed.remove(&path);
+                }
+            }
+        }
+        let read = there;
         if self.stamps.is_empty() && self.files.is_empty() {
             // The first scan: every file is new, and the maps are built
             // whole rather than a file at a time.
@@ -1134,6 +1150,40 @@ mod tests {
         let c = s.scan(dir.path(), read_dir(dir.path()).unwrap()).unwrap();
         assert_eq!(c, vec![("a.json".to_owned(), "modified")]);
         assert_eq!(s.last_reads(), 1);
+    }
+
+    /// #2779: an editor's temporary file, renamed over the file it saves
+    /// after the folder was listed, failed the request with `io`.
+    #[test]
+    fn a_file_gone_since_it_was_listed_is_as_one_never_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (a, b, tmp) = (root.join("a"), root.join("b"), root.join("a.x"));
+        fs::write(&a, "1").unwrap();
+        fs::write(&b, "1").unwrap();
+        let save = |text: &str| {
+            fs::write(&tmp, text).unwrap();
+            // Read whatever its stamp.
+            set_modified(&b, SystemTime::now() + Duration::from_secs(3600));
+            let listed = read_dir(root).unwrap();
+            assert_eq!(listed.len(), 3);
+            fs::rename(&tmp, &a).unwrap();
+            listed
+        };
+        let mut s = Stamps::default();
+        let first = s.scan(root, save("22")).unwrap();
+        let (new, old) = ("created", "modified");
+        assert_eq!(first, [("a".to_owned(), new), ("b".to_owned(), new)]);
+        assert_eq!(s.scan(root, save("333")).unwrap(), [("a".to_owned(), old)]);
+        assert_eq!(s.bytes(&a), Some(&b"333"[..]));
+        // One the project had is deleted.
+        let listed = save("4444");
+        fs::remove_file(&b).unwrap();
+        assert_eq!(
+            s.scan(root, listed).unwrap(),
+            [("a".to_owned(), old), ("b".to_owned(), "deleted")]
+        );
+        assert_eq!(s.snapshot().len(), 1);
     }
 
     /// #1050: a time in whole seconds may be a coarse file system's, so

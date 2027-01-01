@@ -674,20 +674,22 @@ mod tests {
     }
 
     std::thread_local! {
-        /// The file [`Vanishing`]'s next listing removes once listed.
-        static VANISHES: std::cell::RefCell<Option<PathBuf>> =
+        /// The file [`Unreadable`]'s next listing puts a folder in place of.
+        static TAKEN: std::cell::RefCell<Option<PathBuf>> =
             const { std::cell::RefCell::new(None) };
     }
 
-    /// The toy, a file of it removed between a listing and its reads.
-    struct Vanishing;
+    /// The toy, a folder put in a file's place between a listing and its
+    /// reads.
+    struct Unreadable;
 
-    impl Tracked for Vanishing {
-        const NAME: &'static str = "vanishing";
+    impl Tracked for Unreadable {
+        const NAME: &'static str = "unreadable";
         fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
             let listed = Toy::listed(root);
-            if let Some(p) = VANISHES.with(|v| v.borrow_mut().take()) {
-                fs::remove_file(p).unwrap();
+            if let Some(p) = TAKEN.with(|v| v.borrow_mut().take()) {
+                fs::remove_file(&p).unwrap();
+                fs::create_dir(p).unwrap();
             }
             listed
         }
@@ -699,14 +701,15 @@ mod tests {
         }
     }
 
-    /// `a/d/y.json` goes between the next listing and its reads. Its time
-    /// is in the future, so every check reads it.
-    fn vanishes(root: &Path) {
+    /// A folder takes the place of `a/d/y.json` between the next listing
+    /// and its reads, which fail on it. Its time is in the future, so
+    /// every check reads it.
+    fn taken(root: &Path) {
         let y = root.join("a/d/y.json");
         let later = std::time::SystemTime::now() + Duration::from_secs(3600);
         let f = fs::File::options().write(true).open(&y).unwrap();
         f.set_modified(later).unwrap();
-        VANISHES.with(|v| *v.borrow_mut() = Some(y));
+        TAKEN.with(|v| *v.borrow_mut() = Some(y));
     }
 
     fn given(changes: Vec<(String, &'static str)>) -> Vec<String> {
@@ -718,22 +721,22 @@ mod tests {
     #[test]
     fn a_failed_check_s_changes_are_the_next_one_s() {
         let (_d, root, _) = project();
-        let mut f = Fresh::open::<Vanishing>(&root).unwrap();
+        let mut f = Fresh::open::<Unreadable>(&root).unwrap();
         fs::write(root.join("a/a.json"), "new").unwrap();
         fs::write(root.join("a/x.json"), "x, longer").unwrap();
-        vanishes(&root);
+        taken(&root);
         let before = f.stamps().digest();
-        assert!(f.check::<Vanishing>(false).is_err());
+        assert!(f.check::<Unreadable>(false).is_err());
         assert_eq!(f.stamps().digest(), before, "a failed scan changes nothing");
         assert_eq!(
-            given(f.check::<Vanishing>(false).unwrap()),
+            given(f.check::<Unreadable>(false).unwrap()),
             [
                 "created a/a.json",
                 "deleted a/d/y.json",
                 "modified a/x.json"
             ]
         );
-        assert!(f.check::<Vanishing>(false).unwrap().is_empty());
+        assert!(f.check::<Unreadable>(false).unwrap().is_empty());
     }
 
     /// The same watched, where the narrowed check takes the change in and
@@ -741,17 +744,17 @@ mod tests {
     #[test]
     fn a_change_found_before_a_failed_full_check_is_the_next_one_s() {
         let (_d, root, marks) = project();
-        let mut f = Fresh::open::<Vanishing>(&root).unwrap();
-        f.watch::<Vanishing>(&marks, Duration::ZERO);
-        f.check::<Vanishing>(false).unwrap();
+        let mut f = Fresh::open::<Unreadable>(&root).unwrap();
+        f.watch::<Unreadable>(&marks, Duration::ZERO);
+        f.check::<Unreadable>(false).unwrap();
         fs::write(root.join("a/x.json"), "x, longer").unwrap();
-        vanishes(&root);
-        assert!(f.check::<Vanishing>(false).is_err());
+        taken(&root);
+        assert!(f.check::<Unreadable>(false).is_err());
         assert_eq!(
-            given(f.check::<Vanishing>(false).unwrap()),
+            given(f.check::<Unreadable>(false).unwrap()),
             ["deleted a/d/y.json", "modified a/x.json"]
         );
-        assert!(f.check::<Vanishing>(false).unwrap().is_empty());
+        assert!(f.check::<Unreadable>(false).unwrap().is_empty());
     }
 
     /// What a session couldn't load is still owed after the full check
@@ -759,19 +762,19 @@ mod tests {
     #[test]
     fn what_is_owed_survives_a_failed_full_check() {
         let (_d, root, marks) = project();
-        let mut f = Fresh::open::<Vanishing>(&root).unwrap();
-        f.watch::<Vanishing>(&marks, Duration::ZERO);
-        f.check::<Vanishing>(false).unwrap();
+        let mut f = Fresh::open::<Unreadable>(&root).unwrap();
+        f.watch::<Unreadable>(&marks, Duration::ZERO);
+        f.check::<Unreadable>(false).unwrap();
         fs::write(root.join("a/x.json"), "x, longer").unwrap();
-        let first = f.check::<Vanishing>(false).unwrap();
+        let first = f.check::<Unreadable>(false).unwrap();
         f.owe(first);
-        vanishes(&root);
-        assert!(f.check::<Vanishing>(false).is_err());
+        taken(&root);
+        assert!(f.check::<Unreadable>(false).is_err());
         assert_eq!(
-            given(f.check::<Vanishing>(false).unwrap()),
+            given(f.check::<Unreadable>(false).unwrap()),
             ["deleted a/d/y.json", "modified a/x.json"]
         );
-        assert!(f.check::<Vanishing>(false).unwrap().is_empty());
+        assert!(f.check::<Unreadable>(false).unwrap().is_empty());
     }
 
     /// What a session couldn't load is given again, as it differs from
