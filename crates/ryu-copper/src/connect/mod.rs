@@ -71,7 +71,7 @@ use graph::Graph;
 pub use holegap::HoleGap;
 pub use place::{Landing, Placement};
 pub use resolve::{group_touch, groups};
-pub use view::IslandView;
+pub use view::{IslandView, Moves};
 
 /// A node of the contact graph.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -283,6 +283,9 @@ pub struct Copper<K> {
     /// While set (with `marks`), what each item an edit resolved again was
     /// resolved to before the first such edit (`None`: plain).
     was: Option<BTreeMap<K, Option<Vec<Polygons>>>>,
+    /// While set (with `marks`), every item and hole with an outline near
+    /// a hole or a negative part an edit put in or took out (#2930).
+    beside: Option<BTreeSet<K>>,
 }
 
 impl<K: Clone> Clone for Copper<K> {
@@ -303,8 +306,15 @@ impl<K: Clone> Clone for Copper<K> {
             marks: self.marks.clone(),
             changed: self.changed.clone(),
             was: self.was.clone(),
+            beside: self.beside.clone(),
         }
     }
+}
+
+/// How near a gap's nearest points a cut blurs them: past what a resolved
+/// piece's bound can, both ways.
+pub(super) fn blur(opts: &BodyOptions) -> Nm {
+    2 * FlattenOptions::new(opts.bound()).bound() + 2
 }
 
 /// Notes a body's box, grown by its bound, while `marks` is set, and its
@@ -368,6 +378,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             marks: None,
             changed: None,
             was: None,
+            beside: None,
         };
         let modes: Vec<(usize, Modes<K>)> = (0..n)
             .into_par_iter()
@@ -423,6 +434,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         self.marks = Some(Vec::new());
         self.changed = Some(BTreeSet::new());
         self.was = Some(BTreeMap::new());
+        self.beside = Some(BTreeSet::new());
     }
 
     /// The boxes noted since [`Self::mark_changes`], and noting stopped.
@@ -454,6 +466,39 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             })
             .map(|(k, _)| k)
             .collect()
+    }
+
+    /// The items and holes with an outline passing within [`blur`] of
+    /// a hole or a negative part an edit since [`Self::mark_changes`] put
+    /// in or took out, whether it cuts them or not. How a gap of theirs is
+    /// measured may have changed with no change to either side: exactly,
+    /// or within a bound ([`Self::is_uncut_at`], #2930). Noting them
+    /// stops.
+    pub fn take_beside(&mut self) -> BTreeSet<K> {
+        self.beside.take().unwrap_or_default()
+    }
+
+    /// Notes what has an outline by a cut, on `layers`, and the holes by
+    /// it: a gap's nearest points lie on outlines.
+    fn note_beside(&mut self, layers: impl Iterator<Item = usize>, cut: &Body) {
+        let Some(beside) = &mut self.beside else {
+            return;
+        };
+        let reach = blur(&self.opts);
+        let by = |index: &Index<K>, layer: usize, out: &mut BTreeSet<K>| {
+            for b in &cut.boxes {
+                let q = grown(b, reach + cut.bound);
+                let near = index.in_box(layer, &q);
+                out.extend(
+                    near.into_iter()
+                        .filter(|k| index.body(k).is_some_and(|x| x.rim_meets(&q))),
+                );
+            }
+        };
+        for l in layers {
+            by(&self.bodies, l, beside);
+        }
+        by(&self.drills, 0, beside);
     }
 
     /// Puts an item's resolved copper, keeping what it was while noting.

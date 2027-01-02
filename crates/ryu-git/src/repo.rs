@@ -7,11 +7,26 @@
 
 use crate::Layout;
 use ryu_doc::error::{Code, Error, Result};
-use ryu_session::fresh::Files;
+use ryu_session::fresh::{Bytes, Files};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A file at least this long is remembered once it is found as committed
+/// ([`Same`]); a shorter one is hashed again in microseconds.
+const LARGE: usize = 16 * 1024;
+
+/// The large files last found as a commit has them, by path: the very
+/// bytes and the committed object. While both are the same, neither is
+/// looked at again ([`Repo::changed_with`]).
+#[derive(Clone, Debug, Default)]
+pub struct Same {
+    files: BTreeMap<String, (Bytes, gix::ObjectId)>,
+    /// How many large files were compared so far, rather than known.
+    pub compared: u64,
+}
 
 /// A project's repository, and where the project sits in it.
 pub struct Repo<L: Layout> {
@@ -75,6 +90,95 @@ pub struct MergeState {
     /// `None` when the two have no common ancestor (or a root commit was
     /// picked).
     pub base: Option<String>,
+}
+
+/// What a history says of the folders a project may have been in
+/// ([`Repo::past`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Past {
+    /// The folders whose manifest was the project's at some commit.
+    pub held: Vec<String>,
+    /// The commits the project came where it is now in, latest first,
+    /// that took a manifest which can't say whose it was away.
+    pub came: Vec<Came>,
+    /// Commits and trees read, for a test to count.
+    #[doc(hidden)]
+    pub read: usize,
+}
+
+/// A commit a project came where it is now in, and its parent, in hex.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Came {
+    pub before: String,
+    pub at: String,
+    /// The folders asked of whose manifest it took away.
+    pub gone: Vec<String>,
+}
+
+/// A manifest in a tree: the folder asked of, by its place in the list,
+/// and the blob.
+type Manifests = std::rc::Rc<Vec<(usize, gix::ObjectId)>>;
+
+/// The manifests trees hold in some folders, each tree read once.
+struct Trees<'a, L> {
+    repo: &'a gix::Repository,
+    /// The folders on the way to those asked of, from the root: each one's
+    /// folders by name, and its place in the list if it is asked of.
+    nodes: Vec<(BTreeMap<String, usize>, Option<usize>)>,
+    known: HashMap<(usize, gix::ObjectId), Manifests>,
+    read: usize,
+    layout: PhantomData<L>,
+}
+
+impl<'a, L: Layout> Trees<'a, L> {
+    fn new<'p>(repo: &'a gix::Repository, folders: impl Iterator<Item = &'p str>) -> Self {
+        let mut nodes = vec![(BTreeMap::new(), None)];
+        for (i, folder) in folders.enumerate() {
+            let mut at = 0;
+            for name in folder.split_terminator('/') {
+                let next = nodes.len();
+                at = *nodes[at].0.entry(name.to_owned()).or_insert(next);
+                if at == next {
+                    nodes.push((BTreeMap::new(), None));
+                }
+            }
+            nodes[at].1 = Some(i);
+        }
+        Trees {
+            repo,
+            nodes,
+            known: HashMap::new(),
+            read: 0,
+            layout: PhantomData,
+        }
+    }
+
+    /// The manifests the tree `id`, which is `node`'s folder, holds in the
+    /// folders asked of; `None` where a tree on the way can't be read.
+    fn manifests(&mut self, id: gix::ObjectId, node: usize) -> Option<Manifests> {
+        if let Some(m) = self.known.get(&(node, id)) {
+            return Some(m.clone());
+        }
+        self.read += 1;
+        let tree = self.repo.find_tree(id).ok()?;
+        let mut out = Vec::new();
+        for e in tree.iter() {
+            let e = e.ok()?;
+            let (name, mode) = (e.filename().to_string(), e.mode());
+            if mode.is_tree() {
+                if let Some(&next) = self.nodes[node].0.get(&name) {
+                    out.extend_from_slice(&self.manifests(e.object_id(), next)?);
+                }
+            } else if let Some(i) = self.nodes[node].1
+                && name == L::MANIFEST
+            {
+                out.push((i, e.object_id()));
+            }
+        }
+        let out = std::rc::Rc::new(out);
+        self.known.insert((node, id), out.clone());
+        Some(out)
+    }
 }
 
 /// Each side's version of a file Git couldn't merge, from the index's
@@ -191,6 +295,27 @@ impl<L: Layout> Repo<L> {
             .map(|e| e.object_id()))
     }
 
+    /// The file or folder at `path` (relative to the work tree) in `tree`:
+    /// `None` too for a submodule and for what is below one, whose objects
+    /// are another repository's.
+    fn held(&self, tree: &gix::Tree<'_>, path: &str) -> Result<Option<gix::ObjectId>> {
+        let mut tree = tree.clone();
+        let mut names = path.split('/').filter(|s| !s.is_empty()).peekable();
+        while let Some(name) = names.next() {
+            let Some(e) = tree.lookup_entry([name]).map_err(git_error)? else {
+                return Ok(None);
+            };
+            if names.peek().is_none() {
+                return Ok((!e.mode().is_commit()).then(|| e.object_id()));
+            }
+            if !e.mode().is_tree() {
+                return Ok(None);
+            }
+            tree = e.object().map_err(git_error)?.into_tree();
+        }
+        Ok(Some(tree.id))
+    }
+
     /// Every blob under the tree `id`, by path below it.
     fn blobs(
         &self,
@@ -232,6 +357,18 @@ impl<L: Layout> Repo<L> {
         Ok(out)
     }
 
+    /// Whether the object `id` is the blob of `bytes`.
+    fn is_blob(&self, id: &gix::ObjectId, bytes: &[u8]) -> Result<bool> {
+        let kind = self.repo.object_hash();
+        let of = gix::objs::compute_hash(kind, gix::object::Kind::Blob, bytes);
+        Ok(of.map_err(git_error)? == *id)
+    }
+
+    /// The contents of the blob `id`.
+    pub fn blob(&self, id: gix::ObjectId) -> Result<Vec<u8>> {
+        self.read(id)
+    }
+
     fn read(&self, id: gix::ObjectId) -> Result<Vec<u8>> {
         Ok(self.repo.find_object(id).map_err(git_error)?.data.clone())
     }
@@ -252,38 +389,48 @@ impl<L: Layout> Repo<L> {
     /// in the commit `commit` (hex), or `None` when there is none or it is a
     /// folder.
     pub fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        self.file_id_at(commit, path)?
+            .map(|id| self.read(id))
+            .transpose()
+    }
+
+    /// [`Repo::file_at`]'s object, unread.
+    pub fn file_id_at(&self, commit: &str, path: &str) -> Result<Option<gix::ObjectId>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
-        let Some(id) = self.entry(&tree, path)? else {
+        let Some(id) = self.held(&tree, path)? else {
             return Ok(None);
         };
-        let obj = self.repo.find_object(id).map_err(git_error)?;
-        if obj.kind != gix::object::Kind::Blob {
-            return Ok(None);
-        }
-        Ok(Some(obj.data.clone()))
+        let kind = self.repo.find_header(id).map_err(git_error)?.kind();
+        Ok((kind == gix::object::Kind::Blob).then_some(id))
     }
 
     /// Every blob under the folder `path` (relative to the work tree's root)
     /// in the commit `commit`, by path below it; empty when there is no such
     /// folder.
     pub fn files_at(&self, commit: &str, path: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+        self.file_ids_at(commit, path)?
+            .into_iter()
+            .map(|(p, id)| Ok((p, self.read(id)?)))
+            .collect()
+    }
+
+    /// [`Repo::files_at`]'s objects, unread.
+    pub fn file_ids_at(&self, commit: &str, path: &str) -> Result<BTreeMap<String, gix::ObjectId>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
         let mut ids = BTreeMap::new();
-        if let Some(id) = self.entry(&tree, path)?
-            && self.repo.find_object(id).map_err(git_error)?.kind == gix::object::Kind::Tree
+        if let Some(id) = self.held(&tree, path)?
+            && self.repo.find_header(id).map_err(git_error)?.kind() == gix::object::Kind::Tree
         {
             self.blobs(id, "", &mut ids)?;
         }
-        ids.into_iter()
-            .map(|(p, id)| Ok((p, self.read(id)?)))
-            .collect()
+        Ok(ids)
     }
 
     /// The tree of the folder `path` (relative to the work tree's root) in
     /// the commit `commit`, in hex; `None` when it isn't a folder there.
     pub fn tree_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
-        let Some(id) = self.entry(&tree, path)? else {
+        let Some(id) = self.held(&tree, path)? else {
             return Ok(None);
         };
         let kind = self.repo.find_object(id).map_err(git_error)?.kind;
@@ -300,20 +447,43 @@ impl<L: Layout> Repo<L> {
     /// (hex; `None` before the first commit, when every file is new):
     /// another worktree's uncommitted changes, from its head.
     pub fn changed_since(&self, id: Option<&str>, files: &Files) -> Result<Vec<Value>> {
-        let head = match id {
-            Some(c) => self.project_blobs(&self.commit(c)?.tree().map_err(git_error)?)?,
-            None => BTreeMap::new(),
-        };
+        self.changed_with(id, files, BTreeMap::new(), &mut Same::default())
+    }
+
+    /// [`Repo::changed_since`], where `files` also hold files from beside
+    /// the project (`../lib/…`): `beside` is what the commit has of those,
+    /// by the same paths. A file is compared by its object's id, so what
+    /// the commit has is read only of one that differs; and a large one
+    /// that `same` knows isn't compared at all.
+    pub fn changed_with(
+        &self,
+        id: Option<&str>,
+        files: &Files,
+        beside: BTreeMap<String, gix::ObjectId>,
+        same: &mut Same,
+    ) -> Result<Vec<Value>> {
+        let mut head = beside;
+        if let Some(c) = id {
+            head.extend(self.project_blobs(&self.commit(c)?.tree().map_err(git_error)?)?);
+        }
         let mut out = Vec::new();
+        let mut known = BTreeMap::new();
         for (path, bytes) in files {
-            match head.get(path) {
-                None => out.push(json!({"path": path, "change": "created"})),
-                Some(id) if !same_text(&self.read(*id)?, bytes) => {
-                    out.push(json!({"path": path, "change": "modified"}));
-                }
-                Some(_) => {}
+            let Some(id) = head.get(path) else {
+                out.push(json!({"path": path, "change": "created"}));
+                continue;
+            };
+            let large = bytes.len() >= LARGE;
+            let as_was =
+                (same.files.get(path)).is_some_and(|(b, was)| Arc::ptr_eq(b, bytes) && was == id);
+            same.compared += u64::from(large && !as_was);
+            if !as_was && !self.is_blob(id, bytes)? && !same_text(&self.read(*id)?, bytes) {
+                out.push(json!({"path": path, "change": "modified"}));
+            } else if large {
+                known.insert(path.clone(), (Arc::clone(bytes), *id));
             }
         }
+        same.files = known;
         for path in head.keys().filter(|p| !files.contains_key(*p)) {
             out.push(json!({"path": path, "change": "deleted"}));
         }
@@ -646,6 +816,103 @@ impl<L: Layout> Repo<L> {
             }
         }
         Ok(out)
+    }
+
+    /// The path in the work tree of every file the index holds settled.
+    pub fn staged_paths(&self) -> Vec<String> {
+        use gix::index::entry::Stage;
+        let Ok(index) = self.repo.open_index() else {
+            return Vec::new();
+        };
+        index
+            .entries()
+            .iter()
+            .filter(|e| e.stage() == Stage::Unconflicted)
+            .map(|e| e.path(&index).to_string())
+            .collect()
+    }
+
+    /// What the history of `HEAD` says of the project having been in
+    /// `folders` (each `""`, or ending in `/`), in one walk for them all:
+    /// a tree no commit changed is read once, so the cost is the commits
+    /// and the folders on the way that changed, however many are asked of.
+    /// `mine` says of a manifest whether it is the project's, `None` where
+    /// it can't.
+    ///
+    /// What can't be read (a shallow or a partial clone lacks it) says
+    /// nothing, and the walk goes on: this never fails.
+    pub fn past(&self, folders: &[String], mine: impl Fn(&[u8]) -> Option<bool>) -> Past {
+        let mut out = Past::default();
+        let Some(head) = self.head() else {
+            return out;
+        };
+        let mut repo = self.repo.clone();
+        repo.object_cache_size_if_unset(4 << 20);
+        let Ok(walk) = repo.rev_walk([head.id]).all() else {
+            return out;
+        };
+        let here = folders.len();
+        let paths = folders.iter().map(String::as_str).chain([self.prefix()]);
+        let mut trees = Trees::<L>::new(&repo, paths);
+        // Each commit's tree: a commit is asked for as a parent too.
+        let mut tree_of: HashMap<gix::ObjectId, Option<gix::ObjectId>> = HashMap::new();
+        let mut commits = 0;
+        let mut tree = |id: gix::ObjectId| {
+            *tree_of.entry(id).or_insert_with(|| {
+                commits += 1;
+                Some(repo.find_commit(id).ok()?.tree_id().ok()?.detach())
+            })
+        };
+        // What each manifest says; an outer `None` where it can't be read.
+        let mut said: HashMap<gix::ObjectId, Option<Option<bool>>> = HashMap::new();
+        let mut says = |blob: gix::ObjectId| {
+            *said
+                .entry(blob)
+                .or_insert_with(|| self.read(blob).ok().map(|b| mine(&b)))
+        };
+        let mut held = vec![false; folders.len()];
+        for info in walk {
+            let Ok(info) = info else { break };
+            let Some(now) = tree(info.id).and_then(|t| trees.manifests(t, 0)) else {
+                continue;
+            };
+            for &(i, blob) in now.iter() {
+                if i != here && !held[i] && says(blob) == Some(Some(true)) {
+                    held[i] = true;
+                }
+            }
+            if held.iter().all(|h| *h) {
+                break;
+            }
+            // Only a commit with one parent shows a move: two unrelated
+            // changes of one side look like one from the other.
+            let (true, &[parent]) = (now.iter().any(|m| m.0 == here), &info.parent_ids[..]) else {
+                continue;
+            };
+            let Some(before) = tree(parent).and_then(|t| trees.manifests(t, 0)) else {
+                continue;
+            };
+            if before.iter().any(|m| m.0 == here) {
+                continue;
+            }
+            let gone: Vec<String> = before
+                .iter()
+                .filter(|(i, blob)| !now.iter().any(|m| m.0 == *i) && says(*blob) == Some(None))
+                .map(|(i, _)| folders[*i].clone())
+                .collect();
+            if !gone.is_empty() {
+                out.came.push(Came {
+                    before: parent.to_string(),
+                    at: info.id.to_string(),
+                    gone,
+                });
+            }
+        }
+        out.held = (folders.iter().zip(held).filter(|x| x.1))
+            .map(|(f, _)| f.clone())
+            .collect();
+        out.read = commits + trees.read;
+        out
     }
 
     /// Every folder with the product's manifest in the commit `id` (hex),
@@ -1130,6 +1397,43 @@ mod tests {
             .iter()
             .map(|(p, t)| ((*p).to_owned(), t.as_bytes().into()))
             .collect()
+    }
+
+    /// #2903: one walk for every folder asked of, each tree read once: 200
+    /// folders of test data cost what one does. Counted, never timed.
+    #[test]
+    fn a_projects_past_is_one_walk_for_every_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        git(top, &["init", "-q"]);
+        write(top, "old/toy.json", "mine\n");
+        let folders: Vec<String> = (0..200).map(|i| format!("tests/{i}/")).collect();
+        for f in &folders {
+            write(top, &format!("{f}things/a.json"), "a\n");
+        }
+        let commit = |n: usize| {
+            write(top, "README", &format!("{n}\n"));
+            git(top, &["add", "-A"]);
+            git(top, &["commit", "-q", "-m", "more"]);
+        };
+        (0..10).for_each(commit);
+        git(top, &["mv", "old", "now"]);
+        (10..20).for_each(commit);
+        let repo = Repo::<Toy>::open(&top.join("now")).unwrap().unwrap();
+        let mine = |b: &[u8]| (b == b"mine\n").then_some(true);
+        let one = repo.past(&folders[..1], mine);
+        assert_eq!((&one.held[..], &one.came[..]), (&[][..], &[][..]));
+        // Twenty commits, their trees, `now`, `tests` and its one.
+        assert_eq!(one.read, 20 + 20 + 3);
+        let all = repo.past(&folders, mine);
+        assert_eq!(all.read, one.read + 199);
+        let mut asked = folders.clone();
+        asked.push("old/".to_owned());
+        assert_eq!(repo.past(&asked, mine).held, ["old/"]);
+        // A manifest that can't say whose it was: the commit that moved it.
+        let came = repo.past(&asked, |_| None).came;
+        assert_eq!(came.len(), 1, "{came:?}");
+        assert_eq!(came[0].gone, ["old/"]);
     }
 
     #[test]

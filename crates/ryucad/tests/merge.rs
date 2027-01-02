@@ -1540,6 +1540,196 @@ fn a_part_added_where_a_moved_project_was_is_a_warning() {
     }
 }
 
+/// `check`'s `files_left_behind` findings in the project `r`, which passes.
+fn left_behind(r: &Repo, args: &[&str]) -> Vec<Value> {
+    let v = r.ryucad(&[&["check"], args].concat());
+    assert_eq!(v["passed"], true, "{v}");
+    let all = v["findings"].as_array().unwrap();
+    let left = all.iter().filter(|f| f["code"] == "files_left_behind");
+    left.cloned().collect()
+}
+
+/// #2903: a part picked, or merged, onto a branch that moved the project
+/// lands where the project was, and Git commits it with no conflict. Only
+/// `check` can say so after that, by the project's ID or without one.
+#[test]
+fn a_part_picked_to_where_a_moved_project_was_is_warned_of() {
+    for (numbered, how) in [
+        (false, "cherry-pick"),
+        (true, "cherry-pick"),
+        (false, "merge"),
+    ] {
+        let r = Repo::new("cad");
+        r.ryucad(&["part", "create", "pin"]);
+        if numbered {
+            // Gives the project its ID.
+            r.ryucad(&["props", "set", "pin", "number=100-1"]);
+        }
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "move"]);
+        r.git(&["mv", "cad", "mech"]);
+        r.commit("move");
+        let mech = at(&r, "mech");
+        assert_eq!(left_behind(&mech, &[]), [] as [Value; 0]);
+        r.git(&["checkout", "-q", "main"]);
+        r.ryucad(&["part", "create", "bolt"]);
+        r.commit("a bolt");
+        r.git(&["checkout", "-q", "move"]);
+        match how {
+            "merge" => r.git(&["merge", "-q", "--no-edit", "main"]),
+            _ => r.git(&["cherry-pick", "main"]),
+        };
+        let bolt = "parts/bolt/part.json";
+        let found = left_behind(&mech, &[]);
+        assert_eq!(found.len(), 1, "{numbered} {how}: {found:?}");
+        assert_eq!(found[0]["severity"], "warning");
+        assert_eq!(found[0]["files"], json!([format!("../cad/{bolt}")]));
+        let was = if numbered {
+            "project was in"
+        } else {
+            "may have been in"
+        };
+        let message = found[0]["message"].as_str().unwrap();
+        assert!(message.contains(was), "{message}");
+        // Another part's check is not about it.
+        assert_eq!(left_behind(&mech, &["pin"]), [] as [Value; 0]);
+        // Put in the project, there is nothing to say.
+        fs::create_dir_all(mech.root.join("parts/bolt")).unwrap();
+        r.git(&["mv", &format!("cad/{bolt}"), &format!("mech/{bolt}")]);
+        assert_eq!(left_behind(&mech, &[]), [] as [Value; 0]);
+    }
+}
+
+/// Folders that are right to hold part files outside the project: test
+/// data, a library beside it, a part kept as the project has it, and what
+/// is left of another project.
+#[test]
+fn part_files_where_the_project_never_was_are_not_warned_of() {
+    let r = Repo::new("cad");
+    r.ryucad(&["part", "create", "pin"]);
+    r.ryucad(&["props", "set", "pin", "number=100-1"]);
+    let part = fs::read(r.root.join("parts/pin/part.json")).unwrap();
+    let put = |folder: &str| {
+        let at = r.top.join(folder).join("parts/pin");
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("part.json"), &part).unwrap();
+    };
+    put("tests/data");
+    put("cad/docs/example");
+    for other in ["library", "old"] {
+        put(other);
+        fs::write(
+            r.top.join(other).join("ryucad.json"),
+            r#"{"kind": "ryucad.project", "schema": 1, "project": "0123456789abcdef0123456789abcdef"}"#,
+        )
+        .unwrap();
+    }
+    r.commit("base");
+    r.git(&["mv", "cad", "mech"]);
+    r.commit("move");
+    // The part as the project has it, where the project was.
+    put("cad");
+    r.commit("a copy");
+    r.git(&["rm", "-q", "old/ryucad.json"]);
+    r.commit("the old project is test data now");
+    assert_eq!(left_behind(&at(&r, "mech"), &[]), [] as [Value; 0]);
+}
+
+/// Of two projects without IDs moved in one commit, each is warned only of
+/// what is left where it was itself, known by its files; and a part's
+/// check only of that part, though another's ID ends in `parts`.
+#[test]
+fn a_project_moved_with_another_is_warned_of_its_own_folder() {
+    let r = Repo::new("cad/a");
+    r.ryucad(&["part", "create", "pin"]);
+    let b = at(&r, "cad/b");
+    fs::create_dir_all(&b.root).unwrap();
+    b.ryucad(&["init"]);
+    b.ryucad(&["part", "create", "nut"]);
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "move"]);
+    r.git(&["mv", "cad", "mech"]);
+    r.commit("move both");
+    r.git(&["checkout", "-q", "main"]);
+    b.ryucad(&["part", "create", "spareparts"]);
+    r.commit("spare parts for b");
+    r.git(&["checkout", "-q", "move"]);
+    r.git(&["cherry-pick", "main"]);
+    let (a, b) = (at(&r, "mech/a"), at(&r, "mech/b"));
+    assert_eq!(left_behind(&a, &[]), [] as [Value; 0]);
+    let found = left_behind(&b, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let files = json!(["../../cad/b/parts/spareparts/part.json"]);
+    assert_eq!(found[0]["files"], files);
+    assert_eq!(left_behind(&b, &["nut"]), [] as [Value; 0]);
+}
+
+/// A merge whose other side made this project in one commit and ended a
+/// sample project in another is not a move from the sample, nor is one
+/// commit that does both and leaves the sample's parts where they are.
+#[test]
+fn a_project_made_as_another_ended_is_not_warned_of() {
+    for at_once in [false, true] {
+        let r = Repo::new("samples");
+        r.ryucad(&["part", "create", "pin"]);
+        r.ryucad(&["part", "create", "cup"]);
+        r.commit("samples");
+        r.git(&["checkout", "-q", "-b", "old"]);
+        fs::write(r.top.join("notes.txt"), "old\n").unwrap();
+        r.commit("on the old branch");
+        r.git(&["checkout", "-q", "main"]);
+        let mech = at(&r, "mech");
+        fs::create_dir_all(&mech.root).unwrap();
+        mech.ryucad(&["init"]);
+        mech.ryucad(&["part", "create", "pin"]);
+        mech.ryucad(&["part", "create", "bolt"]);
+        if !at_once {
+            r.commit("mech");
+        }
+        r.git(&["rm", "-q", "samples/ryucad.json"]);
+        r.commit("the samples are test data now");
+        assert_eq!(left_behind(&mech, &[]), [] as [Value; 0], "{at_once}");
+        r.git(&["checkout", "-q", "old"]);
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        assert_eq!(left_behind(&mech, &[]), [] as [Value; 0], "{at_once}");
+    }
+}
+
+/// A clone without old blobs (`--filter=blob:none`) can't say whose a
+/// folder was: nothing is said, and `check` passes as it does without.
+#[test]
+fn check_passes_in_a_clone_without_old_files() {
+    let r = Repo::new("cad");
+    r.ryucad(&["part", "create", "pin"]);
+    let sample = r.top.join("tests/one/parts/pin");
+    fs::create_dir_all(&sample).unwrap();
+    fs::copy(r.root.join("parts/pin/part.json"), sample.join("part.json")).unwrap();
+    let manifest = r.top.join("tests/one/ryucad.json");
+    for n in 0..2 {
+        let id = format!("{n}123456789abcdef0123456789abcdef");
+        let text = format!(r#"{{"kind": "ryucad.project", "schema": 1, "project": "{id}"}}"#);
+        fs::write(&manifest, text).unwrap();
+        r.commit("another project");
+    }
+    r.git(&["rm", "-q", "tests/one/ryucad.json"]);
+    r.commit("test data now");
+    r.git(&["config", "uploadpack.allowFilter", "true"]);
+    let top = r.top.display().to_string().replace('\\', "/");
+    let from = format!("file:///{}", top.trim_start_matches('/'));
+    r.git(&["clone", "-q", "--filter=blob:none", &from, "../partial"]);
+    let top = r.dir.path().join("partial");
+    let partial = Repo {
+        dir: r.dir.clone(),
+        root: top.join("cad"),
+        top,
+    };
+    // Git fetches nothing behind the test's back: the old file is not there.
+    partial.git(&["remote", "remove", "origin"]);
+    let (code, _) = partial.git_status(&["cat-file", "-e", "HEAD~1:tests/one/ryucad.json"]);
+    assert_ne!(code, 0, "the clone has the old file");
+    assert_eq!(left_behind(&partial, &[]), [] as [Value; 0]);
+}
+
 /// #2894: a file left unmerged where a moved project was (#2886), then
 /// staged there as it is, no longer unmerged: its change still isn't in
 /// the project, until someone makes it there.
