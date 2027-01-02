@@ -785,7 +785,10 @@ fn make_with(
     let mesh = made.map_err(|panic| {
         Error::new(
             Code::MeshFailed,
-            format!("can't mesh the body: internal error: {panic}"),
+            format!(
+                "can't mesh the body: internal error: {panic}; {}",
+                crate::work::REPORT
+            ),
         )
         .with("kernel", panic)
     });
