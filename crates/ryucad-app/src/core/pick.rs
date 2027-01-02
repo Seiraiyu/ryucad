@@ -17,7 +17,7 @@ use crate::core::compare::Compare;
 use crate::core::datums::Mark;
 use crate::core::glass::Glass;
 use crate::core::model::{BodyKey, Model, Pose};
-use crate::core::nav::{Projector, Sight};
+use crate::core::nav::{Cull, Projector, Sight};
 use crate::core::sketch::Drawing;
 use ryucad::entity::{EntityKind, Target};
 use ryucad::mesh::{WireBody, WireMesh, name_hex};
@@ -959,6 +959,12 @@ fn ray_enters(o: [f64; 3], d: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<f6
         t1 = t1.min(a.max(b));
     }
     (t0 <= t1 && t1 >= 0.0).then_some(t0.max(0.0))
+}
+
+/// Where a point in normalized device coordinates is on a viewport of
+/// `size`.
+fn on_screen(n: [f64; 2], size: [f64; 2]) -> [f64; 2] {
+    [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]]
 }
 
 /// The distance from `p` to the segment `a`..`b` on screen, and how far
@@ -1979,22 +1985,39 @@ impl Picker {
 
     /// How far on screen the mouse at `px` is at least from anything in the
     /// box `lo`, `hi` (in the frame `pose` places, if any): from the box
-    /// around its corners, projected, less a hair for rounding. Nothing for
-    /// a box partly behind the eye.
+    /// around its corners, projected, less a hair for rounding. A box
+    /// partly behind the eye has no such box: nothing, where what is in
+    /// front of the eye may show within `reach` of the mouse, and infinitely
+    /// far where it can't ([`Cull::misses`]). Within an assembly half the
+    /// bodies are behind the eye, and a pick went through every edge of
+    /// them (#2537).
     fn box_gap(
         (lo, hi): Aabb,
         pose: Option<&Pose>,
-        screen: impl Fn([f64; 3]) -> Option<[f64; 2]>,
+        view: &Cull,
+        size: [f64; 2],
         px: [f64; 2],
+        reach: f64,
     ) -> f64 {
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|c| {
+            let p = [0, 1, 2].map(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] });
+            pose.map_or(p, |pose| pose.apply(p))
+        });
         let mut slo = [f64::INFINITY; 2];
         let mut shi = [f64::NEG_INFINITY; 2];
-        for c in 0..8 {
-            let p = [0, 1, 2].map(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] });
-            let p = pose.map_or(p, |pose| pose.apply(p));
-            let Some(s) = screen(p) else {
-                return 0.0;
+        for p in &corners {
+            let Some(n) = view.ndc(*p) else {
+                let (a, b) = (
+                    to_ndc([px[0] - reach, px[1] + reach], size),
+                    to_ndc([px[0] + reach, px[1] - reach], size),
+                );
+                return if view.misses(&corners, a, b) {
+                    f64::INFINITY
+                } else {
+                    0.0
+                };
             };
+            let s = on_screen(n, size);
             for k in 0..2 {
                 slo[k] = slo[k].min(s[k]);
                 shi[k] = shi[k].max(s[k]);
@@ -2151,10 +2174,7 @@ impl Picker {
             most,
         };
         let view = pr.cull();
-        let screen = |p: [f64; 3]| {
-            view.ndc(p)
-                .map(|n| [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]])
-        };
+        let screen = |p: [f64; 3]| view.ndc(p).map(|n| on_screen(n, size));
         let (_, _, forward) = pr.camera.basis();
         let depth = |p: [f64; 3]| dot(sub(p, pr.camera.eye), forward);
         // A point within reach of the mouse.
@@ -2213,7 +2233,7 @@ impl Picker {
         // is in a box shows within what the box does. The nearest boxes
         // first, so that the reach soon closes in.
         let first = found.reach;
-        let gap = |b: Aabb, pose: Option<&Pose>| Picker::box_gap(b, pose, screen, px);
+        let gap = |b: Aabb, pose: Option<&Pose>| Picker::box_gap(b, pose, &view, size, px, first);
         let wanted = if curves {
             filter.edges
         } else {
@@ -4477,6 +4497,76 @@ mod tests {
                 }
             }
             assert!(more.iter().all(|m| *m > 20), "{more:?} held many more");
+        }
+    }
+
+    /// The view of the blocks from `eye` among them towards `target`.
+    fn seen_from(eye: [f64; 3], target: [f64; 3]) -> Projector {
+        let camera = view::Camera {
+            eye,
+            target,
+            up: [0.1, 0.2, 1.0],
+            projection: view::DEFAULT_PROJECTION,
+        };
+        Projector::new(&camera, 1.0, [0.03; 3], 0.2)
+    }
+
+    #[test]
+    fn what_is_behind_the_eye_is_left_out_and_changes_no_answer() {
+        // #2537: from among the blocks, looking every way, against every
+        // point and edge of every body, looked at one by one.
+        let fast = blocks(6);
+        let scan = blocks(6).scanning();
+        let mut r = seeded(2537);
+        let size = [300.0, 300.0];
+        let mut close = [0, 0];
+        for _ in 0..600 {
+            let [eye, target] = [0, 1].map(|_| [0; 3].map(|_| r() * 0.06));
+            let pr = seen_from(eye, target);
+            let px = [r() * size[0], r() * size[1]];
+            let of = |p: &Picker, among| {
+                let (p, c) = p.near(&pr, size, px, Filter::default(), among);
+                [p, c].map(|l| {
+                    (l.into_iter())
+                        .map(|(n, s)| (n.key, n.entity, n.point, s))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let mut want = [vec![], vec![]];
+            for i in 0..scan.bodies.len() {
+                let one = of(&scan, Among::Body(i));
+                want.iter_mut().zip(one).for_each(|(w, o)| w.extend(o));
+            }
+            close[0] += want[0].len();
+            close[1] += want[1].len();
+            assert_eq!(of(&fast, Among::Every), want, "{eye:?} {target:?} {px:?}");
+            let every = Filter::default();
+            assert_eq!(
+                fast.pick_with(&pr, size, px, every),
+                scan.pick_with(&pr, size, px, every)
+            );
+        }
+        assert!(close[0] > 80 && close[1] > 400, "{close:?}");
+    }
+
+    #[test]
+    fn a_pick_from_among_many_bodies_looks_at_few() {
+        // #2537: half of them are behind the eye.
+        let n = 22;
+        let picker = blocks(n);
+        let m = n as f64 * 0.005;
+        let size = [900.0, 900.0];
+        for (to, px) in [
+            ([1.0, 0.0, 0.0], [450.0, 450.0]),
+            ([0.0, 1.0, 0.0], [100.0, 700.0]),
+            ([0.3, 0.5, -0.8], [620.0, 333.0]),
+        ] {
+            let eye = [m + 0.001, m + 0.002, m + 0.003];
+            let pr = seen_from(eye, [0, 1, 2].map(|k| eye[k] + to[k] * 0.02));
+            let before = boxes_looked_at();
+            let found = picker.near(&pr, size, px, Filter::default(), Among::Every);
+            let looked = boxes_looked_at() - before;
+            assert!(looked < 3_000, "{looked} boxes, {}", found.1.len());
         }
     }
 
