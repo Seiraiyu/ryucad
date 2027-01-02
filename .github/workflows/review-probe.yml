@@ -1,0 +1,24 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    env: {CARGO_INCREMENTAL: 0, CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_DEV_OPT_LEVEL: 1, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_PROFILE_TEST_OPT_LEVEL: 2}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          mkdir -p /tmp/b; cargo build -p ryueda && cp target/debug/ryueda /tmp/b/new
+          cp -r rv /tmp/rvp; cp -r crates/ryueda/tests/data/kicad/project /tmp/src
+          git checkout -q f9d0b12b1d52a7b169650037f54c4af4c6bc0382 -- crates && cargo build -p ryueda && cp target/debug/ryueda /tmp/b/old; sha256sum /tmp/b/*
+      - run: |
+          export RV_SRC=/tmp/src; cd /tmp/rvp
+          for m in kill two two2; do for s in 1 2; do python3 p.py /tmp/b/new $m $s 400 > /tmp/o-$m-$s.txt 2>&1 & done; wait; done
+          for m in kill two two2; do python3 p.py /tmp/b/old $m 1 150 > /tmp/p-$m.txt 2>&1 & done; wait
+          python3 p.py /tmp/b/new full 1 60 > /tmp/o-fd.txt 2>&1 || true
+          cat /tmp/o-*.txt /tmp/p-*.txt
+      - if: always()
+        run: |
+          export RV_SRC=/tmp/src; cd /tmp/rvp; python3 full.py /tmp/b/new 1 250; python3 full.py /tmp/b/old 1 100
