@@ -95,6 +95,7 @@ pub mod query;
 pub mod querytext;
 pub mod refs;
 pub mod rekey;
+pub(crate) mod rerun;
 pub mod review;
 pub mod rulecmd;
 pub mod rulelang;

@@ -15,7 +15,8 @@
 //! [`component`] from where it started.
 
 use super::blocks::{Blocks, decompose};
-use super::linalg::{Mat, cholesky_solve};
+use super::cholesky::cholesky_solve;
+use super::linalg::Mat;
 use super::{Component, Equations};
 
 /// Steps tried per component, accepted or not.
@@ -114,16 +115,14 @@ pub fn component_within(
         for i in 0..a.rows {
             *a.at_mut(i, i) += damp;
         }
-        let Some(y) = cholesky_solve(&a, &r) else {
+        let Some(y) = cholesky_solve(a, &r) else {
             damp *= 10.0;
             if damp > DAMP_MAX {
                 return (false, step);
             }
             continue;
         };
-        let dx: Vec<f64> = (0..jac.cols)
-            .map(|j| (0..jac.rows).map(|i| jac.at(i, j) * y[i]).sum())
-            .collect();
+        let dx = jac.transposed_mul_vec(&y);
         // The whole step is cut so no variable moves further than it may.
         // With one limit for all, this is that limit over the longest
         // move, to the bit.

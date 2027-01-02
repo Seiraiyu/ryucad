@@ -1098,7 +1098,16 @@ fn a_label_is_a_revision_everywhere() {
         bom(&format!("label:{id}/A")).unwrap()["lines"],
         at_tag["lines"]
     );
-    assert_eq!(bom("label:B").unwrap_err().code, Code::LabelNotFound);
+    // A label nobody released: its details are all declared (a debug build
+    // panics on one that isn't as the answer is written).
+    let gone = bom("label:B").unwrap_err();
+    assert_eq!(gone.code, Code::LabelNotFound);
+    assert_eq!(
+        gone.details,
+        json!({"item": id, "label": "B", "rev": "label:B"})
+    );
+    let undeclared = ryu_doc::error::details::problems(gone.code, &gone.details);
+    assert!(undeclared.is_empty(), "{undeclared:?}");
     // bom diff, with and without the item.
     let bom_diff = |item: Option<&str>, from: &str| {
         ask(

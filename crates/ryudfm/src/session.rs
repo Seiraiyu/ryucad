@@ -166,6 +166,16 @@ impl Session {
         self.refresh_changes().map(drop)
     }
 
+    /// Reads the project again from the files as they are, every one
+    /// checked, though none changed: a write taken back left the session
+    /// holding what it would have made.
+    pub(crate) fn reread(&mut self) -> Result<()> {
+        let changes = self.fresh.check_all::<crate::Dfm>()?;
+        let loaded = load(&self.root, self.fresh.stamps());
+        self.project = self.fresh.loaded(loaded, &changes)?;
+        Ok(())
+    }
+
     /// Every file the project's state depends on, as last read.
     pub fn snapshot(&self) -> Files {
         Files::clone(&self.fresh.stamps().snapshot())

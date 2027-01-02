@@ -91,7 +91,9 @@ fn base32(bits: u64) -> String {
 /// the first of it `taken` doesn't refuse: the same files give the same
 /// IDs in any process, in a daemon or not.
 pub fn random(taken: impl Fn(&str) -> bool) -> Result<Id> {
-    random_from(std::env::var(SEED_VAR).ok().as_deref(), taken)
+    let id = random_from(std::env::var(SEED_VAR).ok().as_deref(), taken)?;
+    crate::rerun::made(id.as_str());
+    Ok(id)
 }
 
 /// [`random`], with the seed given.

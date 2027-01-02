@@ -6858,17 +6858,57 @@ const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/v11b0-0", "C2/1"),
 ];
 
-/// ryueda 15.F: the shipped skills hash the same on every platform (the
-/// tree is embedded with `eol=lf`); this moves with any skill's text, so
-/// regenerate it with the skills and review that only `skills` moved.
+/// ryueda 15.F: the shipped skills are the same bytes on every platform
+/// (the tree is embedded with `eol=lf`): one line for each of their files.
+/// An empty line lies between each two, so Git merges two branches that
+/// changed different files, even neighbours here. A hash is `sha256sum`'s.
 #[test]
 fn the_skills_hash_the_same_everywhere() {
-    let mut golden = Golden::new("tests/golden/skills.txt");
-    let s = ryueda::skills::shipped();
-    golden
-        .got
-        .insert("skills".to_owned(), format!("{} {}", s.files.len(), s.hash));
-    golden.finish();
+    use sha2::{Digest, Sha256};
+    let hex = |h: Sha256| -> String { h.finalize().iter().map(|b| format!("{b:02x}")).collect() };
+    let path = "tests/golden/skills.txt";
+    let shipped = ryueda::skills::shipped();
+    // What `skills install` marks a copy with is these files' own hash.
+    let mut whole = Sha256::new();
+    for (file, text) in shipped.files {
+        for part in [file.as_bytes(), &[0], text.as_bytes(), &[0]] {
+            whole.update(part);
+        }
+    }
+    assert_eq!(shipped.hash, &hex(whole)[..12]);
+    let got: BTreeMap<&str, String> = shipped
+        .files
+        .iter()
+        .map(|(file, text)| {
+            let mut h = Sha256::new();
+            h.update(text.as_bytes());
+            (*file, hex(h))
+        })
+        .collect();
+    if std::env::var("UPDATE_GOLDEN").is_ok_and(|v| v == "1") {
+        let head = "# A hash for each of ryueda's skill files: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism the_skills\n";
+        let lines = got.iter().map(|(file, hash)| format!("\n{file} {hash}\n"));
+        let text: String = std::iter::once(head.to_owned()).chain(lines).collect();
+        std::fs::write(path, text).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(path).unwrap();
+    let want: BTreeMap<&str, String> = want
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once(' '))
+        .map(|(file, hash)| (file, hash.to_owned()))
+        .collect();
+    // Added, removed or changed.
+    let files: BTreeSet<&str> = got.keys().chain(want.keys()).copied().collect();
+    let differ: Vec<&str> = files
+        .into_iter()
+        .filter(|f| got.get(f) != want.get(f))
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "skill files added, removed or changed: {differ:?}; write {path} again with UPDATE_GOLDEN=1 if that was meant"
+    );
 }
 
 /// What `board fanout` of every rail's pads did on each committed board,

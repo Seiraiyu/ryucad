@@ -79,7 +79,11 @@ pub fn reported(
     found.extend(of("review", &review));
     if let Some(bid) = board {
         let check = session.board_check(bid)?;
-        found.extend(of("drc", &check.findings));
+        // Those past DRC's cap too (#2853): one the cap cut is still
+        // reported, and can be adopted.
+        let all = check.uncapped();
+        let all: Vec<&crate::board::drc::Finding> = all.iter().map(|f| &**f).collect();
+        found.extend(of("drc", &all));
         found.extend(of("si", &crate::si::cmd::findings(session, bid)?));
         found.extend(of("pi", &crate::board::picmd::findings(session, bid)?));
     }

@@ -90,6 +90,8 @@ pub struct Session {
     /// it came from. Names are only added, so a reference whose name has
     /// gone can still say what it named.
     known: BTreeMap<(Id, Id), BTreeMap<ryukei::name::Name, Known>>,
+    /// How many names `known` holds, counted as they are learnt.
+    names: u64,
     /// What the session keeps only to answer faster (see [`Caches`]).
     caches: Caches,
     /// A revision's session: its files never change, and it never reads
@@ -123,11 +125,9 @@ pub struct Session {
     /// The work units each direct edit may spend: the user's
     /// `edit.budget`, read when the session opens and before each request.
     edit_budget: u64,
-    /// What the budget last counted the session holding besides parts'
-    /// rebuilds, by what it was counted from (the epoch, the names learnt,
-    /// the models and verdicts kept, the files kept open): counted again
-    /// only when one of them moves.
-    fixed_key: Option<[u64; 8]>,
+    /// The bytes of the project's files, outside `imports/` and in it, and
+    /// the epoch they were counted at: counted again once the files move.
+    file_bytes: Option<(u64, (u64, u64))>,
     /// Where this session's writes go (see [`Sink`]).
     sink: Sink,
 }
@@ -240,6 +240,7 @@ impl Session {
             synced: None,
             foreign_pins: BTreeMap::new(),
             known: BTreeMap::new(),
+            names: 0,
             caches: Caches::default(),
             frozen: false,
             revisions: Vec::new(),
@@ -248,7 +249,7 @@ impl Session {
             cycles: None,
             growing: None,
             worktrees: BTreeMap::new(),
-            fixed_key: None,
+            file_bytes: None,
             job: Job::default(),
             heal_budget: heal_budget(),
             edit_budget: edit_budget(),
@@ -330,41 +331,41 @@ impl Session {
         if !self.store.budget.on() {
             return;
         }
-        let key = [
-            self.epoch,
-            self.known.len() as u64,
-            self.known.values().map(|n| n.len() as u64).sum(),
-            self.store.models.len() as u64,
-            self.caches.verdicts(),
-            crate::import::opened_bytes(),
-            self.store.results.len() as u64,
-            self.caches.file_styles().looks(),
-        ];
-        if self.fixed_key == Some(key) {
-            return;
-        }
-        let (file_bytes, import_bytes) =
-            self.fresh
-                .stamps()
-                .snapshot()
-                .iter()
-                .fold((0, 0), |(f, i), (p, b)| {
-                    if p.starts_with("imports/") {
-                        (f, i + b.len() as u64)
-                    } else {
-                        (f + b.len() as u64, i)
-                    }
-                });
+        // Asked before each part a request rebuilds: nothing here walks the
+        // parts or the files, but for the files once they change (#2824).
+        let (file_bytes, import_bytes) = match self.file_bytes {
+            Some((epoch, bytes)) if epoch == self.epoch => bytes,
+            _ => {
+                let bytes = self
+                    .fresh
+                    .stamps()
+                    .snapshot()
+                    .iter()
+                    .fold((0, 0), |(f, i), (p, b)| {
+                        if p.starts_with("imports/") {
+                            (f, i + b.len() as u64)
+                        } else {
+                            (f + b.len() as u64, i)
+                        }
+                    });
+                self.file_bytes = Some((self.epoch, bytes));
+                bytes
+            }
+        };
+        debug_assert_eq!(
+            self.names,
+            self.known.values().map(|n| n.len() as u64).sum::<u64>(),
+            "counted as they were learnt"
+        );
         self.store.budget.fixed = crate::budget::Fixed {
             file_bytes,
             import_bytes,
-            names: key[2],
+            names: self.names,
             occurrences: self.store.assembly_occurrences(&self.project),
-            opened_bytes: key[5],
-            verdicts: key[4],
-            file_looks: key[7],
+            opened_bytes: crate::import::opened_bytes(),
+            verdicts: self.caches.verdicts(),
+            file_looks: self.caches.file_styles().looks(),
         };
-        self.fixed_key = Some(key);
     }
 
     /// The budget's state for `daemon status`: its bound, what it holds,
@@ -443,6 +444,7 @@ impl Session {
             synced: None,
             foreign_pins: from.foreign_pins.clone(),
             known: from.known.clone(),
+            names: from.names,
             caches: from.caches.for_revision(from.store.disk.clone()),
             frozen: true,
             revisions: Vec::new(),
@@ -451,7 +453,7 @@ impl Session {
             cycles: None,
             growing: None,
             worktrees: BTreeMap::new(),
-            fixed_key: None,
+            file_bytes: None,
             job: from.job.clone(),
             heal_budget: from.heal_budget,
             edit_budget: from.edit_budget,
@@ -1102,7 +1104,7 @@ impl Session {
             live.get(id)
                 .is_some_and(|p| key.split('+').next() == Some(p.revision.as_str()))
         };
-        self.store.models.retain(|id, (key, _)| current(id, key));
+        self.store.models.retain(current);
         self.store
             .summaries
             .retain(|id, (key, ..)| current(id, key));
@@ -2031,9 +2033,11 @@ impl Session {
         for (_, r) in &self.revisions {
             for (key, names) in &r.known {
                 let known = self.known.entry(key.clone()).or_default();
+                let had = known.len();
                 for (name, was) in names {
                     known.entry(*name).or_insert_with(|| was.clone());
                 }
+                self.names += (known.len() - had) as u64;
             }
         }
     }
@@ -2045,9 +2049,13 @@ impl Session {
         for (key, learnt) in names {
             match self.known.entry(key) {
                 Entry::Vacant(v) => {
-                    v.insert(learnt.into_iter().collect());
+                    self.names += v.insert(learnt.into_iter().collect()).len() as u64;
                 }
-                Entry::Occupied(mut o) => o.get_mut().extend(learnt),
+                Entry::Occupied(mut o) => {
+                    let had = o.get().len();
+                    o.get_mut().extend(learnt);
+                    self.names += (o.get().len() - had) as u64;
+                }
             }
         }
     }

@@ -233,6 +233,29 @@ fn meet(a: &Rect, b: &Rect) -> bool {
     a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
 }
 
+/// The IDs of the styles a via of this drill and diameter is of.
+fn held(
+    styles: &BTreeMap<&str, &ViaStyle>,
+    (drill, diameter): (i64, i64),
+    (from, to): (usize, usize),
+    n: usize,
+) -> Vec<String> {
+    (styles.values())
+        .filter(|st| st.holds(drill, diameter, from, to, n))
+        .map(|st| st.id.clone())
+        .collect()
+}
+
+/// [`held`], of one via by its size and its span.
+pub(crate) fn via_styles(
+    f: &super::rules::RulesFile,
+    size: (i64, i64),
+    span: (usize, usize),
+    n: usize,
+) -> Vec<String> {
+    held(&styles(f), size, span, n)
+}
+
 /// The facts the rules' scopes ask of the board's items.
 pub fn of(rules: &Rules, s: &BoardShapes, board: &str) -> ItemFacts {
     after(rules, s, board, None).0
@@ -263,11 +286,7 @@ pub(crate) fn after(
     if asks_via_style {
         let styles = styles(&rules.file);
         for v in &s.vias {
-            let ids: Vec<String> = styles
-                .values()
-                .filter(|st| st.holds(v.drill_nm, v.diameter_nm, v.from, v.to, n))
-                .map(|st| st.id.clone())
-                .collect();
+            let ids = held(&styles, (v.drill_nm, v.diameter_nm), (v.from, v.to), n);
             if !ids.is_empty() {
                 out.via_styles.insert(format!("{board}:via/{}", v.id), ids);
             }

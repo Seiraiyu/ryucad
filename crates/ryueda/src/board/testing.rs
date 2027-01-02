@@ -321,19 +321,33 @@ impl BoardShapes {
         width: i64,
         arc: [(i64, i64); 3],
     ) -> &mut Self {
-        let [start, mid, to] = arc;
+        let [start, mid, to] = arc.map(|p| [p.0, p.1]);
+        self.contour_track(
+            tid,
+            net,
+            layer,
+            width,
+            start,
+            vec![super::file::Op::Arc { mid, to }],
+        )
+    }
+
+    /// A track of lines and arcs from `start`.
+    pub fn contour_track(
+        &mut self,
+        tid: &str,
+        net: &str,
+        layer: CopperLayer,
+        width: i64,
+        start: [i64; 2],
+        edges: Vec<super::file::Op>,
+    ) -> &mut Self {
         let t = Track {
             net: net.into(),
             layer,
             width_nm: width,
             points: Vec::new(),
-            path: Some(super::file::Contour {
-                start: [start.0, start.1],
-                edges: vec![super::file::Op::Arc {
-                    mid: [mid.0, mid.1],
-                    to: [to.0, to.1],
-                }],
-            }),
+            path: Some(super::file::Contour { start, edges }),
             locked: false,
         };
         self.tracks.push(TrackInfo::new(
@@ -341,7 +355,7 @@ impl BoardShapes {
             net.into(),
             layer,
             width,
-            std::sync::Arc::new(shapes::track_shape(&t).expect("a test arc has an edge")),
+            std::sync::Arc::new(shapes::track_shape(&t).expect("a test track has edges")),
             false,
         ));
         self

@@ -105,7 +105,7 @@ pub(crate) fn self_union_in(key: OpKey, body: &Body, m: &Meter) -> Result<(Body,
     journal.append(resolved);
     // Never an inside-out body, in either build (a debug build's resolve
     // leaves that to its caller).
-    if crate::check::check(&out)
+    if crate::check::unsound_made(&out, body)
         .iter()
         .any(crate::check::inside_out)
     {
@@ -196,7 +196,7 @@ pub(crate) fn resolve_seamed(
     if cfg!(debug_assertions) {
         // An inside-out result is its caller's to refuse (#704: the
         // re-trim's offset past the opposite side); anything else is a bug.
-        let faults: Vec<_> = crate::check::check(&out)
+        let faults: Vec<_> = crate::check::unsound(&out)
             .into_iter()
             .filter(|f| !crate::check::inside_out(f))
             .collect();

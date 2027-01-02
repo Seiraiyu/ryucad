@@ -963,18 +963,25 @@ impl BoardFiles {
     }
 
     /// Whether a drawing of it holds a text's own outline, which
-    /// `outlined_texts` says (#2331).
-    pub fn outlined(&self) -> bool {
-        (self.drawings.values())
-            .filter_map(|d| d.item.as_ref().ok())
-            .any(|g| g.shape.has_outline())
+    /// `outlined_texts` says (#2331); `None` while none that can be read
+    /// does and one can't be (#2814).
+    pub fn outlined(&self) -> Option<bool> {
+        let mut unread = false;
+        for d in self.drawings.values() {
+            match &d.item {
+                Ok(g) if g.shape.has_outline() => return Some(true),
+                Ok(_) => {}
+                Err(_) => unread = true,
+            }
+        }
+        (!unread).then_some(false)
     }
 
     /// `board.json`'s mark of an outlined text, where a merge left it
     /// behind the drawings.
     fn mark_fault(&self) -> Option<Fault> {
         let file = self.board.item.as_ref().ok()?;
-        let outlined = self.outlined();
+        let outlined = self.outlined()?;
         if file.outlined_texts == outlined {
             return None;
         }

@@ -126,11 +126,11 @@ fn with_schema(mut a: Answer) -> Answer {
 
 /// The dates a title block reads (plan 18.A): the last commit's, only
 /// when something reads `{commit_date}`, and `output --date`'s.
-fn title_dates(session: &Session, output: Option<&str>) -> Result<crate::title_block::Dates> {
-    let p = session.project();
+fn title_dates(session: &mut Session, output: Option<&str>) -> Result<crate::title_block::Dates> {
     Ok(crate::title_block::Dates {
-        commit: if crate::title_block::wants(p, "commit_date") {
-            crate::git::commit_date(session.root(), &session.files())
+        commit: if crate::title_block::wants(session.project(), "commit_date") {
+            let (root, files) = (session.root().to_path_buf(), session.files());
+            crate::git::commit_date(&root, &files, &mut session.histories)
         } else {
             String::new()
         },
@@ -264,10 +264,21 @@ pub fn prepare(
             Box::new(move |s: &mut Session| s.fetched = Some(made))
         }));
     }
-    if let Request::HistoryLog { limit } = req {
+    let limit = match req {
+        Request::HistoryLog { limit } => Some(Some(limit.unwrap_or(crate::git::HISTORY))),
+        // What draws a title block at the files as they are (#2631).
+        Request::Render { rev: None, .. }
+        | Request::Output { rev: None, .. }
+        | Request::Scene { rev: None, .. }
+            if crate::title_block::wants(session.project(), "commit_date") =>
+        {
+            Some(None)
+        }
+        _ => None,
+    };
+    if let Some(limit) = limit {
         let (root, files) = (session.root().to_path_buf(), session.files());
         let known = session.histories.known();
-        let limit = limit.unwrap_or(crate::git::HISTORY);
         return Some(Box::new(move || {
             let made = crate::git::ahead(&root, files, known, limit);
             Box::new(move |s: &mut Session| {
@@ -373,16 +384,7 @@ pub fn answer(
         l.seen.comments = Some(crate::comment::hashes(session.project()));
     }
     if let Some(l) = live.as_deref_mut() {
-        if !external.is_empty() {
-            ryu_session::activity::record_external(l, external);
-            // What a change from outside took away leaves every
-            // selection, highlight and status before the request reads
-            // them (plan 3.B).
-            {
-                let mut kept = Kept::default();
-                l.prune(|r| kept.names(session, r));
-            }
-        }
+        changed_outside(l, session, external);
         if let Some(me) = me {
             l.touch(me);
         }
@@ -390,24 +392,22 @@ pub fn answer(
     // A daemon keeps what its writes change, for the log and for undo;
     // undo and redo log themselves.
     let (method, mut params) = (req.method(), req.params());
-    // Whether --allow-errors let an error through (ryueda 15.A): the
-    // activity entry's params then say so.
-    let mut allowed = false;
     // A dry run (ryueda 8.A) writes nothing, so it logs nothing and is
     // never undone: it is judged and answered like the write, then the
     // session is put back as it was before the answer is published.
-    let (dry, brief) = (preview.dry_run, preview.brief);
+    let dry = preview.dry_run;
     let writes = req.mutates() && !dry;
     let mutating = req.mutates_ignoring_dry();
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
-    let files_before = match (&live, writes && !logs_itself) {
-        (Some(_), true) => {
-            let _s = crate::profile::stage("files_before");
-            // What the disk holds as the request writes, kept (#1373).
-            ryu_session::activity::keep_found_under(session.root());
-            Some(session.files())
-        }
-        _ => None,
+    let ask = Ask {
+        method: method.clone(),
+        dry,
+        brief: preview.brief,
+        allow_errors: preview.allow_errors,
+        listed: method != "batch" && params["ops"].is_array(),
+        staged: dry || (mutating && !logs_itself && !DIRECT.contains(&method.as_str())),
+        logs_itself,
+        allowed: false.into(),
     };
     // An import into a library project writes that project's library:
     // its entry keeps exactly the files under it, so undo reverts them.
@@ -422,7 +422,183 @@ pub fn answer(
         _ => None,
     };
     let reads = ryu_session::activity::ReadsOnly::begin(session.root(), writes);
-    let result = match req.rev().map(str::to_owned) {
+    let mut check = crate::rerun::check(&method, mutating && !logs_itself);
+    let mut tries = 1;
+    let (result, files_before, found) = loop {
+        if !writes && !check.on() {
+            let result = answer_once(session, live.as_deref_mut(), me, req, &ask, job, &mut check);
+            break (result, None, Default::default());
+        }
+        let files_before = {
+            let _s = crate::profile::stage("files_before");
+            if writes {
+                // Each file is replaced only while it holds what is read
+                // here (#2747), and what it held is kept (#1373).
+                crate::rerun::expect(session);
+            }
+            session.files()
+        };
+        // What the try takes, for the next.
+        let given = (
+            req.clone(),
+            session.fetched.clone(),
+            session.prepared.clone(),
+        );
+        let result = answer_once(session, live.as_deref_mut(), me, req, &ask, job, &mut check);
+        let Some(met) = check.met(session, &files_before, &result) else {
+            let found = match writes {
+                true => ryu_session::activity::take_found(session.root()),
+                false => Default::default(),
+            };
+            break (result, Some(files_before), found);
+        };
+        // Somebody saved a file since it was read: theirs is kept, what
+        // this try wrote is taken back, and the request runs again on top.
+        match crate::rerun::take_back(session, &files_before, met.is_some()) {
+            Ok(external) => {
+                if let Some(l) = live.as_deref_mut() {
+                    changed_outside(l, session, external);
+                }
+            }
+            Err(e) => break (Err(e), None, Default::default()),
+        }
+        if let Some(path) = met {
+            if tries == crate::rerun::TRIES {
+                let e = crate::rerun::conflict(session.root(), &path);
+                break (Err(e), None, Default::default());
+            }
+            tries += 1;
+            // It has written nothing now, so a cancel stops it.
+            job.starts_again();
+            if let Err(e) = job.check() {
+                break (Err(e), None, Default::default());
+            }
+        }
+        (req, session.fetched, session.prepared) = given;
+        crate::refs::begin();
+    };
+    // An export's check from scratch that said otherwise than the kept one
+    // (ryueda 27.A): said beside whatever else its answer warns of.
+    let differed = std::mem::take(&mut session.differed);
+    let result = result.map(|mut a| {
+        if !differed.is_empty()
+            && let Some(o) = a.result.as_object_mut()
+            && let Some(list) = (o.entry("warnings").or_insert_with(|| json!([]))).as_array_mut()
+        {
+            list.extend(differed);
+        }
+        a
+    });
+    reads.end::<Eda>(&method);
+    // A write's phases (#1050), in the daemon's timings beside the method.
+    let phases = session.take_phases();
+    if let Some(l) = live.as_deref_mut() {
+        for (name, took) in phases {
+            l.timings.request(name, std::time::Duration::ZERO, took);
+        }
+    }
+    // A refused write wrote nothing, so its diff is empty; a write that
+    // failed part way (ryueda 15.B) is logged, so undo takes it back.
+    if let (Some(l), Some(files_before), true) =
+        (live.as_deref_mut(), files_before, writes && !logs_itself)
+    {
+        let _s = crate::profile::stage("record");
+        let after = session.files();
+        let files_before =
+            ryu_session::activity::as_found(files_before, &after, session.root(), found);
+        // Only this project's own files: an alias's library project comes
+        // into view when it is named, and undoing that must never delete
+        // it. Only an import into a library project writes another
+        // project's files, and its entry keeps those.
+        let files: Vec<_> = ryu_session::activity::diff(&files_before, &after)
+            .into_iter()
+            .filter(|f| {
+                !f.path.starts_with("../") || into.as_deref().is_some_and(|i| f.path.starts_with(i))
+            })
+            .collect();
+        if !files.is_empty() {
+            let who = l.caller(me);
+            if ask.allowed.get()
+                && let Some(o) = params.as_object_mut()
+            {
+                o.insert("allow_errors".into(), json!(true));
+            }
+            ryu_session::activity::record(l, EntryKind::Change, &who, &method, params, None, files);
+        }
+    }
+    if let (Some(l), Some(before)) = (live, before) {
+        // References a write took away drop out of every selection,
+        // highlight and status (plan 3.B).
+        if writes {
+            {
+                let mut kept = Kept::default();
+                l.prune(|r| kept.names(session, r));
+            }
+        }
+        let _s = crate::profile::stage("publish");
+        l.announce(&before);
+        publish(l, session);
+        publish_merge(l, session);
+        {
+            let _s = crate::profile::stage("publish.pdm");
+            publish_pdm(l, session);
+        }
+        {
+            let _s = crate::profile::stage("publish.boards");
+            publish_boards(l, session);
+        }
+        publish_comments(l, session);
+        publish_models(l, session);
+    }
+    crate::refs::answered(result)
+}
+
+/// How a request was asked, for each of its tries.
+struct Ask {
+    method: String,
+    dry: bool,
+    brief: bool,
+    allow_errors: bool,
+    /// A list of things to add, whose entries a refusal names (#2679).
+    listed: bool,
+    /// Whether it is judged as a dry run first.
+    staged: bool,
+    logs_itself: bool,
+    /// Whether --allow-errors let an error through (ryueda 15.A): the
+    /// activity entry's params then say so.
+    allowed: std::cell::Cell<bool>,
+}
+
+/// Logs what changed `external`ly. What it took away leaves every
+/// selection, highlight and status before the request reads them (plan
+/// 3.B).
+fn changed_outside(
+    l: &mut Live<Eda>,
+    session: &mut Session,
+    external: Vec<(String, &'static str)>,
+) {
+    if external.is_empty() {
+        return;
+    }
+    ryu_session::activity::record_external(l, external);
+    let mut kept = Kept::default();
+    l.prune(|r| kept.names(session, r));
+}
+
+/// One try of a request, its files up to date.
+fn answer_once(
+    session: &mut Session,
+    live: Option<&mut Live<Eda>>,
+    me: Option<&str>,
+    req: Request,
+    ask: &Ask,
+    job: &ryu_session::job::Job,
+    check: &mut crate::rerun::Check,
+) -> Result<Answer> {
+    let (dry, brief, staged, logs_itself) = (ask.dry, ask.brief, ask.staged, ask.logs_itself);
+    let method = ask.method.as_str();
+    ask.allowed.set(false);
+    match req.rev().map(str::to_owned) {
         Some(rev) => match session.at(&rev) {
             Ok((commit, p)) => read_at(session, &p, &commit, req)
                 .map(|a| with_commit(a, &commit))
@@ -435,13 +611,12 @@ pub fn answer(
             // kept (`write::keep`, 8.A's certificate: nothing is judged
             // twice) or, for --dry-run, put back. Undo and redo put files
             // back themselves.
-            let staged = dry || (mutating && !logs_itself && !DIRECT.contains(&method.as_str()));
             if staged {
                 session.begin_dry();
             }
             session.brief = brief;
-            session.allow_errors = preview.allow_errors;
-            let r = working(session, live.as_deref_mut(), me, req, job);
+            session.allow_errors = ask.allow_errors;
+            let r = working(session, live, me, req, job);
             let mut boards = Vec::new();
             let r = r.map(|mut a| {
                 // A dry undo previews its files as a write does (Task 9).
@@ -478,7 +653,10 @@ pub fn answer(
             session.brief = false;
             session.allow_errors = false;
             if dry {
-                let r = r.map(|a| batch_revision(session, &method, a));
+                let r = r.map(|a| batch_revision(session, method, a));
+                if check.on() {
+                    check.staged = session.dry_writes().to_vec();
+                }
                 session.end_dry();
                 r.map(|mut a| {
                     if let Some(o) = a.result.as_object_mut() {
@@ -490,7 +668,7 @@ pub fn answer(
                 // The request guard (ryueda 15.A): a write that adds a DRC
                 // error is refused, nothing kept, unless --allow-errors;
                 // with it, the answer lists what was let through.
-                let found = if crate::guard::judges(&method) {
+                let found = if crate::guard::judges(method) {
                     crate::guard::violations(&boards)
                 } else {
                     Vec::new()
@@ -498,16 +676,25 @@ pub fn answer(
                 let r = r.and_then(|mut a| {
                     if found.is_empty() {
                         Ok(a)
-                    } else if preview.allow_errors {
+                    } else if ask.allow_errors {
                         let let_through: Vec<&crate::board::drc::Finding> =
                             found.iter().map(|(_, f)| *f).collect();
                         if let Some(o) = a.result.as_object_mut() {
                             o.insert("allowed".into(), json!(let_through));
                         }
-                        allowed = true;
+                        ask.allowed.set(true);
                         Ok(a)
                     } else {
-                        let e = crate::guard::refusal(&method, &found);
+                        let e = crate::guard::refusal(method, &found);
+                        // Which of `--ops` it was (#2679).
+                        let e = if ask.listed {
+                            let refs: Vec<String> = (found.iter())
+                                .flat_map(|(_, f)| f.refs.iter().cloned())
+                                .collect();
+                            crate::guard::with_entries(e, &crate::guard::entries(&a.result, &refs))
+                        } else {
+                            e
+                        };
                         // A batch is judged on its end state: no one op.
                         Err(if method == "batch" {
                             e.with("op", Value::Null)
@@ -520,7 +707,7 @@ pub fn answer(
                     Ok(a) => {
                         // Every previewed write's files: a batch's too.
                         job.writing();
-                        crate::write::keep(session).map(|()| batch_revision(session, &method, a))
+                        crate::write::keep(session).map(|()| batch_revision(session, method, a))
                     }
                     Err(e) => {
                         session.end_dry();
@@ -531,84 +718,7 @@ pub fn answer(
                 r
             }
         }
-    };
-    // An export's check from scratch that said otherwise than the kept one
-    // (ryueda 27.A): said beside whatever else its answer warns of.
-    let differed = std::mem::take(&mut session.differed);
-    let result = result.map(|mut a| {
-        if !differed.is_empty()
-            && let Some(o) = a.result.as_object_mut()
-            && let Some(list) = (o.entry("warnings").or_insert_with(|| json!([]))).as_array_mut()
-        {
-            list.extend(differed);
-        }
-        a
-    });
-    reads.end::<Eda>(&method);
-    // A write's phases (#1050), in the daemon's timings beside the method.
-    let phases = session.take_phases();
-    if let Some(l) = live.as_deref_mut() {
-        for (name, took) in phases {
-            l.timings.request(name, std::time::Duration::ZERO, took);
-        }
     }
-    let found = files_before
-        .as_ref()
-        .map(|_| ryu_session::activity::take_found(session.root()));
-    // A refused write wrote nothing, so its diff is empty; a write that
-    // failed part way (ryueda 15.B) is logged, so undo takes it back.
-    if let (Some(l), Some(files_before)) = (live.as_deref_mut(), files_before) {
-        let _s = crate::profile::stage("record");
-        let after = session.files();
-        let files_before = ryu_session::activity::as_found(
-            files_before,
-            &after,
-            session.root(),
-            found.unwrap_or_default(),
-        );
-        // Only this project's own files: an alias's library project comes
-        // into view when it is named, and undoing that must never delete
-        // it. Only an import into a library project writes another
-        // project's files, and its entry keeps those.
-        let files: Vec<_> = ryu_session::activity::diff(&files_before, &after)
-            .into_iter()
-            .filter(|f| {
-                !f.path.starts_with("../") || into.as_deref().is_some_and(|i| f.path.starts_with(i))
-            })
-            .collect();
-        if !files.is_empty() {
-            let who = l.caller(me);
-            if allowed && let Some(o) = params.as_object_mut() {
-                o.insert("allow_errors".into(), json!(true));
-            }
-            ryu_session::activity::record(l, EntryKind::Change, &who, &method, params, None, files);
-        }
-    }
-    if let (Some(l), Some(before)) = (live, before) {
-        // References a write took away drop out of every selection,
-        // highlight and status (plan 3.B).
-        if writes {
-            {
-                let mut kept = Kept::default();
-                l.prune(|r| kept.names(session, r));
-            }
-        }
-        let _s = crate::profile::stage("publish");
-        l.announce(&before);
-        publish(l, session);
-        publish_merge(l, session);
-        {
-            let _s = crate::profile::stage("publish.pdm");
-            publish_pdm(l, session);
-        }
-        {
-            let _s = crate::profile::stage("publish.boards");
-            publish_boards(l, session);
-        }
-        publish_comments(l, session);
-        publish_models(l, session);
-    }
-    crate::refs::answered(result)
 }
 
 /// A batch's answer with the project's revision after it (ryueda 15.B),
@@ -913,12 +1023,12 @@ pub(crate) fn working(
             paper,
             ..
         } => {
+            let dates = title_dates(session, None)?;
             let at = frame_projects(session, &frame)?;
             let frames: Vec<&Project> = at
                 .iter()
                 .map(|p| p.as_deref().unwrap_or(session.project()))
                 .collect();
-            let dates = title_dates(session, None)?;
             crate::schemcmd::render(
                 session.project(),
                 design.as_deref(),
@@ -1012,13 +1122,16 @@ pub(crate) fn working(
             layers,
             date,
             ..
-        } => crate::output::output(
-            session.project(),
-            design.as_deref(),
-            layers.unwrap_or_default(),
-            &title_dates(session, date.as_deref())?,
-        )
-        .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes)),
+        } => {
+            let dates = title_dates(session, date.as_deref())?;
+            crate::output::output(
+                session.project(),
+                design.as_deref(),
+                layers.unwrap_or_default(),
+                &dates,
+            )
+            .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes))
+        }
         Request::Scene {
             design,
             block,
@@ -1027,18 +1140,21 @@ pub(crate) fn working(
             theme,
             compare: Some(rev),
             ..
-        } => crate::scene::answer_compare(
-            session,
-            &crate::scene::Ask {
-                design,
-                block,
-                sheet,
-                layer,
-                theme: theme.unwrap_or_default(),
-                dates: title_dates(session, None)?,
-            },
-            &rev,
-        ),
+        } => {
+            let dates = title_dates(session, None)?;
+            crate::scene::answer_compare(
+                session,
+                &crate::scene::Ask {
+                    design,
+                    block,
+                    sheet,
+                    layer,
+                    theme: theme.unwrap_or_default(),
+                    dates,
+                },
+                &rev,
+            )
+        }
         Request::Scene {
             design,
             block,
@@ -1046,17 +1162,20 @@ pub(crate) fn working(
             layer,
             theme,
             ..
-        } => crate::scene::answer(
-            session,
-            &crate::scene::Ask {
-                design,
-                block,
-                sheet,
-                layer,
-                theme: theme.unwrap_or_default(),
-                dates: title_dates(session, None)?,
-            },
-        ),
+        } => {
+            let dates = title_dates(session, None)?;
+            crate::scene::answer(
+                session,
+                &crate::scene::Ask {
+                    design,
+                    block,
+                    sheet,
+                    layer,
+                    theme: theme.unwrap_or_default(),
+                    dates,
+                },
+            )
+        }
         Request::ReleasePackage {
             part,
             label,
@@ -5341,6 +5460,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                 let moved = seen.is_none_or(|s| {
                     s.lint.as_ref().is_none_or(|w| !w.same(&lint))
                         || s.findings.len() != c.findings.len()
+                        || s.rounded != c.rounded.len()
                         || (s.findings.iter().zip(&c.findings)).any(|(a, b)| !same(a, b))
                 });
                 if !moved {
@@ -5360,7 +5480,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     .filter(|b| !c.findings.iter().any(|f| same(b, f)))
                     .map(|b| b.id.as_str())
                     .collect();
-                let params = json!({
+                let mut params = json!({
                     "board": board,
                     "revision": revision,
                     "delta": {"added": added, "removed": removed},
@@ -5369,12 +5489,16 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     "waived": c.waived(),
                     "lint": lint.since(seen.and_then(|s| s.lint.as_ref()), false),
                 });
+                if let Some(r) = c.import_rounding(&[], 0) {
+                    params["import_rounding"] = r;
+                }
                 live.hub.send(Topic::Boards, "board.checked", &params);
                 live.seen.boards.insert(
                     id.to_string(),
                     BoardTold {
                         revision,
                         findings: c.findings.clone(),
+                        rounded: c.rounded.len(),
                         lint: Some(lint),
                         from,
                     },
@@ -5394,6 +5518,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     BoardTold {
                         revision,
                         findings: Vec::new(),
+                        rounded: 0,
                         lint: None,
                         from: None,
                     },

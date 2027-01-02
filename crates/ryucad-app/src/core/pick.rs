@@ -4481,6 +4481,50 @@ mod tests {
     }
 
     #[test]
+    fn what_is_exactly_as_far_as_the_reach_is_near() {
+        // #2537: the edge of the reach is within it, for the boxes looked
+        // in as for the points and edges themselves.
+        let n = 2;
+        let picker = blocks(n);
+        let flat = ryucad::view::Projection::Orthographic { height: 0.05 };
+        let pr = blocks_seen(n, StandardView::Front, flat);
+        let size = [400.0, 400.0];
+        let view = pr.cull();
+        let screen = |p: [f64; 3]| {
+            let n = view.ndc(p).unwrap();
+            [(n[0] + 1.0) / 2.0 * 400.0, (1.0 - n[1]) / 2.0 * 400.0]
+        };
+        let mut met = [0, 0];
+        // The blocks' left side, with nothing further left of it, seen from
+        // the front; its corners, and half way up between them.
+        for (curves, reach, up) in [(false, VERTEX_REACH, 0.0), (true, EDGE_REACH, 0.005)] {
+            for k in 0..n {
+                let at = screen([0.0, 0.0, k as f64 * 0.01 + up]);
+                for nudge in 0..40 {
+                    // Not every place is a whole reach away in floats.
+                    let px = [at[0] - reach, at[1] + f64::from(nudge) * 1e-9];
+                    let away = |x: f64| {
+                        let d = [at[0] - x, at[1] - px[1]];
+                        (d[0] * d[0] + d[1] * d[1]).sqrt()
+                    };
+                    if (curves || nudge == 0) && at[0] - px[0] == reach && away(px[0]) == reach {
+                        let near = |px| {
+                            let every = Filter::default();
+                            picker
+                                .nearest_of(&pr, size, px, every, Among::Every, curves)
+                                .len()
+                        };
+                        met[usize::from(curves)] += 1;
+                        assert!(near(px) > 0, "at the reach: {curves} {at:?}");
+                        assert_eq!(near([px[0] - 1e-6, px[1]]), 0, "past it: {curves} {at:?}");
+                    }
+                }
+            }
+        }
+        assert!(met.iter().all(|m| *m > 0), "{met:?} were a reach away");
+    }
+
+    #[test]
     fn a_pick_among_many_bodies_looks_at_few() {
         let n = 22;
         let picker = blocks(n);

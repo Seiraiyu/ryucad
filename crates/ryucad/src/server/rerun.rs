@@ -8,13 +8,12 @@ use crate::activity::{self, FileChange, Files};
 use crate::doc::annotation::ANNOTATIONS;
 use crate::doc::measure::MEASURES;
 use crate::doc::project::{MANIFEST, RELEASES};
-use crate::error::{Code, Error, Result};
+use crate::error::Result;
 use crate::session::Session;
 use ryu_doc::source;
-use std::path::{Path, PathBuf};
-
-/// How many times a request is tried before it gives up.
-pub(super) const TRIES: u32 = 3;
+use ryu_session::rerun::{self, Did, Twice};
+pub(super) use ryu_session::rerun::{TRIES, conflict};
+use std::path::PathBuf;
 
 /// Runs every write twice, the first time taken back,
 /// and panics unless both do the same: what makes running one again safe
@@ -50,33 +49,9 @@ pub(super) fn expect(session: &Session) {
     source::expect_under(session.root(), session.files(), crate::session::tracks);
 }
 
-/// What the first of two tries did, where every write is run twice.
-pub(super) struct Check {
-    method: String,
-    twice: bool,
-    first: Option<Did>,
-}
-
-/// What a try answered, and the files it changed.
-struct Did {
-    code: Option<Code>,
-    files: Vec<FileChange>,
-}
-
-impl Did {
-    fn shown(&self) -> (Option<Code>, Vec<(String, String)>) {
-        (self.code, self.files.iter().map(shown).collect())
-    }
-}
-
-impl Check {
-    pub(super) fn new(method: &str, writes: bool) -> Check {
-        Check {
-            method: method.to_owned(),
-            twice: writes && twice(),
-            first: None,
-        }
-    }
+/// Runs `method` twice where that is asked for.
+pub(super) fn check(method: &str, writes: bool) -> Twice {
+    Twice::new(method, writes && twice())
 }
 
 fn twice() -> bool {
@@ -84,46 +59,36 @@ fn twice() -> bool {
     if tests::TWICE.get() {
         return true;
     }
-    std::env::var_os(CHECK_TWICE).is_some_and(|v| v == "1")
+    rerun::asked(CHECK_TWICE)
 }
 
 /// Whether the try is to be taken back: `Some` with the file it met
 /// changed, or with none for the first of two.
 pub(super) fn changed(
     session: &mut Session,
-    check: &mut Check,
+    check: &mut Twice,
+    method: &str,
     before: &Files,
     result: &Result<Answer>,
 ) -> Option<Option<PathBuf>> {
-    if let Some(path) = source::changed_under(session.root()) {
-        // The next try starts from other files.
-        check.first = None;
-        return Some(Some(path));
-    }
-    if !check.twice {
+    if check.on() && method == TAGS_ONLY {
+        let files = activity::diff(before, &session.files());
+        assert!(files.is_empty(), "{TAGS_ONLY} writes project files");
         return None;
     }
-    let did = Did {
+    let met = check.met(session.root(), || Did {
         code: result.as_ref().err().map(|e| e.code),
-        files: activity::diff(before, &session.files()),
-    };
-    if check.method == TAGS_ONLY {
-        assert!(did.files.is_empty(), "{TAGS_ONLY} writes project files");
-        return None;
+        files: activity::diff(before, &session.files())
+            .iter()
+            .map(shown)
+            .collect(),
+    });
+    #[cfg(test)]
+    if met == Some(None) {
+        let files = activity::diff(before, &session.files());
+        tests::ABANDONED.with_borrow_mut(|a| a.extend(files));
     }
-    let Some(first) = &check.first else {
-        #[cfg(test)]
-        tests::ABANDONED.with_borrow_mut(|a| a.extend(did.files.iter().cloned()));
-        check.first = Some(did);
-        return Some(None);
-    };
-    assert_eq!(
-        first.shown(),
-        did.shown(),
-        "{} run again doesn't do what it did (#2747)",
-        check.method
-    );
-    None
+    met
 }
 
 /// Takes back what the try wrote, reads the files again, and gives what
@@ -131,9 +96,10 @@ pub(super) fn changed(
 pub(super) fn take_back(
     session: &mut Session,
     before: &Files,
+    met: bool,
 ) -> Result<Vec<(String, &'static str)>> {
     let back = source::put_back(session.root());
-    session.rescan()?;
+    ryu_session::rerun::read_again(met, || session.rescan())?;
     // What the try had to say of its answer goes with it.
     let _ = session.caches_mut().take_rev_warnings();
     back?;
@@ -144,28 +110,17 @@ pub(super) fn take_back(
         .collect())
 }
 
-/// The answer once every try met a change.
-pub(super) fn conflict(root: &Path, path: &Path) -> Error {
-    let file = source::relative(root, path);
-    Error::new(
-        Code::Conflict,
-        format!(
-            "Changed since you read it: {file}. Each of {TRIES} tries found it, or another file, saved meanwhile, so what was saved is kept and nothing of this request is. Ask again once nobody is saving the project's files"
-        ),
-    )
-    .with("path", file)
-    .with("tries", TRIES)
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use crate::activity::EntryKind;
     use crate::annotation::propose::tests::{on_disk, proposable_requests, twin};
+    use crate::error::Code;
     use crate::live::Live;
     use crate::notify::Topic;
     use crate::testing::{call, call_live};
-    use ryu_doc::testing::save_before_writing;
+    use ryu_doc::testing::{save_anew_before_writing, save_before_writing};
+    use ryu_session::job::Job;
     use serde_json::{Value, json};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
@@ -236,6 +191,22 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(at(&s, SLAB)).unwrap(), theirs);
     }
 
+    /// Some tools save a file by deleting it and writing it again: gone
+    /// just as the request comes to write it, it is waited for, and the
+    /// request runs on top of it (#2779, #2747).
+    #[test]
+    fn a_file_deleted_and_written_again_meanwhile_is_waited_for() {
+        let (_dir, mut s) = twin();
+        let mut live = Live::new();
+        let theirs = edited(&s, SLAB, |v| v["params"]["z"] = json!("6 mm"));
+        save_anew_before_writing(&at(&s, SLAB), theirs);
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        call_live(&mut s, &mut live, None, "feature.edit", ask).unwrap();
+        let p = json_at(&s, SLAB)["params"].clone();
+        assert_eq!((&p["y"], &p["z"]), (&json!("25 mm"), &json!("6 mm")), "{p}");
+        assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
+    }
+
     /// The same with no daemon.
     #[test]
     fn a_request_in_process_keeps_the_edit_too() {
@@ -245,6 +216,32 @@ pub(super) mod tests {
         call(&mut s, "feature.edit", ask).unwrap();
         let p = json_at(&s, SLAB)["params"].clone();
         assert_eq!((&p["y"], &p["z"]), (&json!("25 mm"), &json!("7 mm")), "{p}");
+    }
+
+    /// A cancel that comes while the request writes doesn't stop it, but
+    /// once a save it met has it start over, it does: nothing of the
+    /// request is kept, and the save is.
+    #[test]
+    fn a_cancel_stops_a_request_before_it_runs_again() {
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        // Cancels itself at its `n`th boundary, or while it writes.
+        let run = |n: u64, saved: bool| {
+            let (dir, mut s) = twin();
+            let mut live = Live::new();
+            let root = s.root().to_path_buf();
+            let was = on_disk(&root);
+            let theirs = saved.then(|| saves(&s, 1));
+            s.set_job(Job::cancelled_at(n));
+            let out = call_live(&mut s, &mut live, None, "feature.edit", ask.clone());
+            (dir, out, was, on_disk(&root), theirs, kinds(&live))
+        };
+        // The first boundary it only reaches once it writes.
+        let n = (1..100).find(|n| run(*n, false).1.is_ok()).unwrap();
+        let (_dir, out, mut was, now, theirs, kinds) = run(n, true);
+        assert_eq!(out.unwrap_err().code, Code::Cancelled);
+        was.insert(SLAB.into(), theirs.unwrap());
+        assert!(was == now, "only the save is there");
+        assert_eq!(kinds, [EntryKind::External]);
     }
 
     /// Three tries that each meet a change: `conflict`, the last edit

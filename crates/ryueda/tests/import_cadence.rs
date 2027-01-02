@@ -509,6 +509,48 @@ fn plane_of(xml: &std::path::Path) -> (Vec<ryueda::board::pour::Pour>, Vec<Value
     (pours, said, b.checks_off.is_empty())
 }
 
+/// A plane of a board whose outline has an edge of no length is left out
+/// and named.
+/// The importer refuses such a file first, so the board is built by hand.
+#[test]
+fn a_negative_plane_without_an_outline_is_said() {
+    use ryueda::board::file::{Contour, Op};
+    let dir = tempfile::tempdir().unwrap();
+    let (xml, _) = negative_plane(dir.path(), &|n| n == "GND", &|_| String::new());
+    let doc = ryu_ipc2581::parse::parse(&std::fs::read_to_string(&xml).unwrap()).unwrap();
+    let layers = ryueda::ipc2581::board::layers(&doc, "b.xml", &mut Vec::new()).unwrap();
+    let to = |x: i64, y: i64| Op::Line {
+        to: [x * 1_000_000, y * 1_000_000],
+    };
+    let bad = Contour {
+        start: [0, 0],
+        edges: vec![to(0, 0), to(50, 0), to(50, 20), to(0, 0)],
+    };
+    let mut notes = Vec::new();
+    let b = ryueda::ipc2581::build_board(
+        &doc,
+        "b.xml",
+        "b",
+        &layers,
+        (bad, Vec::new()),
+        &Default::default(),
+        &[],
+        &[],
+        &Default::default(),
+        &mut notes,
+    );
+    assert!(b.pours.values().all(|(_, p)| p.layer.index(4) != Some(1)));
+    let said: Vec<&str> = (notes.iter())
+        .map(|n| n.0.error.message.as_str())
+        .filter(|m| m.contains("negative plane GND"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("outline or a cutout doesn't read"),
+        "{said:?}"
+    );
+}
+
 /// #2477: a plane whose flashes are all of one net is a pour of it inside
 /// the drawn frame, as close to other vias as the artwork is; its net is
 /// whole and the reference check stays on. With no net joined it is empty

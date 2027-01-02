@@ -179,7 +179,7 @@ pub fn blend_with(
     work: &Work,
 ) -> Result<(Body, Journal), Error> {
     if cfg!(debug_assertions) {
-        let faults = crate::check::check(body);
+        let faults = crate::check::unsound(body);
         assert!(faults.is_empty(), "a blend's input is invalid: {faults:?}");
     }
     crate::work::run(work, |m| neutral_in(key, body, blends, m))
@@ -436,7 +436,7 @@ fn once(
     let made = build::build(&mut out, key, specs, chains, &plans, &near, meter)?;
     let journal = names::name(&mut out, key, &made);
     if cfg!(debug_assertions) {
-        let faults = crate::check::check(&out);
+        let faults = crate::check::unsound_made(&out, body);
         assert!(faults.is_empty(), "a blend's result is invalid: {faults:?}");
     } else if !crate::check::check_topology(&out).is_empty() {
         return Err(Error::Topology(TopologyError::Inconsistent));

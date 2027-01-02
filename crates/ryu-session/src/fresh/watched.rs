@@ -421,10 +421,22 @@ impl Fresh {
 
     /// Checks every file, whatever events said, counting nothing: after a
     /// product had another tool write its folder (ryucad's `branch.switch`
-    /// through Git) before any event came. Returns what changed, sorted.
+    /// through Git) before any event came. Files gone are waited for within
+    /// [`before_request`]. Returns what changed, sorted.
     pub fn check_all<T: Tracked>(&mut self) -> Result<Vec<(String, &'static str)>> {
-        let found = self.every::<T>();
+        let found = self.waiting(Self::every::<T>);
         self.settled(found)
+    }
+
+    /// `check`, waiting for files gone if this is [`before_request`].
+    fn waiting<R>(&mut self, check: impl FnOnce(&mut Self) -> R) -> R {
+        self.stamps.left = match BEFORE.get() {
+            true => BACK,
+            false => Duration::ZERO,
+        };
+        let found = check(self);
+        self.stamps.left = Duration::ZERO;
+        found
     }
 
     /// Every file checked.
@@ -502,15 +514,10 @@ impl Fresh {
     /// Returns what changed, sorted.
     pub fn check<T: Tracked>(&mut self, outside: bool) -> Result<Vec<(String, &'static str)>> {
         let writes = WRITES_NEXT.with(|w| w.replace(false));
-        self.stamps.left = match BEFORE.get() {
-            true => BACK,
-            false => Duration::ZERO,
-        };
-        let found = match self.failed {
-            true => self.every::<T>(),
-            false => self.check_named::<T>(outside, writes),
-        };
-        self.stamps.left = Duration::ZERO;
+        let found = self.waiting(|f| match f.failed {
+            true => f.every::<T>(),
+            false => f.check_named::<T>(outside, writes),
+        });
         self.settled(found)
     }
 

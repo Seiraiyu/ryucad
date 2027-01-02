@@ -1101,6 +1101,8 @@ fn come_back(
         if gone.is_empty() || left.is_zero() {
             break;
         }
+        #[cfg(feature = "testing")]
+        ryu_doc::testing::write_anew(&gone);
         let waited = wait_for_it(started, (*left).min(BACK_WAIT));
         *left = left.saturating_sub(waited);
     }

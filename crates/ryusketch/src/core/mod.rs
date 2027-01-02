@@ -21,6 +21,7 @@
 //! system solves to the same bits on every platform.
 
 pub mod blocks;
+pub mod cholesky;
 pub mod diagnose;
 pub mod dual;
 pub mod hubs;

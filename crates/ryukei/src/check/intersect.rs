@@ -48,14 +48,17 @@ use crate::intersect::broad::BoxTree;
 use crate::intersect::coincide::coincident;
 use crate::intersect::{
     BESIDE_CELLS, Ball, CONE_PARTS, FaceMeet, OFF_PARTS, Place, box_off_face, face_beside,
-    face_beside_skipping, face_box, face_face_in, face_face_within, face_off_ball, faces_apart,
-    normal_cones, point_in_face, sine_apart, sine_most,
+    face_beside_skipping, face_box, face_face_in, face_face_within, face_off_ball, face_within,
+    faces_apart, normal_cones, point_in_face, sine_apart, sine_most,
 };
+use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
 
-/// Edges that meet themselves, in edge order, then faces that cross,
-/// overlap or can't be checked, by pair in face order.
+/// Edges that meet themselves, in edge order, flat faces whose outlines
+/// cross themselves, in face order, then faces that cross, overlap or
+/// can't be checked, by pair in face order, then faces that enclose no
+/// area.
 /// For a body that passes [`super::check`]. With none of these, also
 /// `NotOutward` for a solid with a curved face wound inside out, which
 /// `check` can't decide (#692).
@@ -75,16 +78,19 @@ pub fn check_intersections_with(body: &Body, work: &Work) -> Result<Vec<Fault>, 
 /// [`check_intersections`] with a meter.
 fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
     let mut faults = edges_meeting_themselves(body, m);
+    faults.extend(outlines_crossing_themselves(body, m));
     let folded = !faults.is_empty();
     faults.extend(if folded {
         check_pairs_in(body, m, |_, _| true)
     } else {
         check_faces_in(body, m)
     });
+    faults.extend(super::no_area::faces(body));
     faults
 }
 
-/// [`check_intersections_in`] but for the edges that meet themselves: for
+/// [`check_intersections_in`] but for the edges that meet themselves and
+/// the faces of no area: for
 /// the offsets, which ask whether they made one ([`super::newly_folded`]),
 /// and the self-union, which doesn't mend one.
 pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
@@ -97,7 +103,7 @@ pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
     faults
 }
 
-/// [`check_intersections_in`]'s first fault, for an operation that
+/// [`check_intersections_in`]'s first fault, but for the faces of no area, for an operation that
 /// refuses on the first (a loft, a sweep along a path): the same fault,
 /// found without checking the pairs after it. The pairs go in chunks of
 /// 4, 8, 16, … in pair order, each chunk in parallel, stopping after the
@@ -135,7 +141,7 @@ fn edges_meeting_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
     let edges: Vec<EdgeId> = body.edges().collect();
     m.par_map(&edges, |_, &e| {
         let x = body.edge(e)?;
-        let reach = x.tolerance.get().max(crate::tol::LINEAR_RESOLUTION);
+        let reach = x.tolerance.get().max(LINEAR_RESOLUTION);
         match super::meets_itself(body.curve(x.curve)?, x.interval, x.start == x.end, reach) {
             Ok(at) => at.map(|at| Fault::EdgeMeetsItself { edge: e, at }),
             Err(super::Unsettled) => {
@@ -143,6 +149,26 @@ fn edges_meeting_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
                 Some(Fault::CannotCheck { a, b })
             }
         }
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Flat faces whose outlines cross themselves, in face order, each by the
+/// first two edges that pass through each other
+/// ([`super::outline_passes_through`]): intersecting pairs of faces never
+/// compares one face's edges with each other (#2353). Only a crossing is a
+/// fault. An outline that comes within its tolerance of itself is sound,
+/// and one that can't be told is not reported.
+fn outlines_crossing_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
+    let flat: Vec<FaceId> = body
+        .faces()
+        .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
+        .collect();
+    m.par_map(&flat, |m, &f| {
+        let edges = super::outline_passes_through(body, f, m)?;
+        Some(Fault::OutlineCrossesItself { face: f, edges })
     })
     .into_iter()
     .flatten()
@@ -430,7 +456,7 @@ pub(super) fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault
         });
     match meet {
         Ok(meet @ FaceMeet::Coincident { .. }) => overlap(body, a, b, &meet),
-        Ok(meet) => fault(a, b, &prune(body, a, b, meet)),
+        Ok(meet) => fault(a, b, &prune(body, a, b, meet, m)),
         // Faces crossing at an edge they share where it can't be traced (a
         // pipe cut off at its spine's end), or touching at vertices they
         // share, apart beside them all the same.
@@ -453,7 +479,7 @@ pub(super) fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault
         // and covered where a box's trace fails (design 1454: a saddle
         // contact at the vertex, its branches beside tolerant edges).
         Err(_) if shared.is_empty() => match met_outside_vertices(body, a, b, m) {
-            Some(meet) => fault(a, b, &prune(body, a, b, meet)),
+            Some(meet) => fault(a, b, &prune(body, a, b, meet, m)),
             None => Some(Fault::CannotCheck { a, b }),
         },
         Err(_) => Some(Fault::CannotCheck { a, b }),
@@ -476,7 +502,7 @@ pub(super) fn pair_over(
         return None;
     }
     match crate::intersect::face_face_over((body, a), (body, b), region, m) {
-        Ok(meet @ FaceMeet::Meet { .. }) => Some(fault(a, b, &prune(body, a, b, meet))),
+        Ok(meet @ FaceMeet::Meet { .. }) => Some(fault(a, b, &prune(body, a, b, meet, m))),
         _ => None,
     }
 }
@@ -629,7 +655,7 @@ fn met_outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<
 /// at the vertices they share.
 fn clear_outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> bool {
     met_outside_vertices(body, a, b, m)
-        .is_some_and(|meet| fault(a, b, &prune(body, a, b, meet)).is_none())
+        .is_some_and(|meet| fault(a, b, &prune(body, a, b, meet, m)).is_none())
 }
 
 /// How faces sharing vertices but no edge meet outside cubes round those
@@ -869,7 +895,7 @@ fn crossing_beside(
     let region = Box3::new(x.min().max(y.min()), x.max().min(y.max()));
     let boxes = crate::intersect::region_outside_boxes(&region, &pieces);
     let meet = trace_boxes(body, a, b, boxes, m)?;
-    Some(fault(a, b, &prune(body, a, b, meet)))
+    Some(fault(a, b, &prune(body, a, b, meet, m)))
 }
 
 /// A piece's box grown by half its strip `w`, if the box grown by the
@@ -1371,7 +1397,7 @@ fn lines_plane(body: &Body, shared: &[EdgeId]) -> Option<Surface> {
 
 /// The largest tolerance on a face's boundary.
 pub(super) fn slack(body: &Body, f: FaceId) -> f64 {
-    let mut t = crate::tol::LINEAR_RESOLUTION;
+    let mut t = LINEAR_RESOLUTION;
     for l in body.face_loops(f) {
         for fin in body.loop_fins(l) {
             let e = &body.edges[body.fins[fin].edge];
@@ -1467,7 +1493,7 @@ const TRACED_PIECES: usize = 64;
 
 /// Drops the stretches and contacts that, by the touch rule, are only the
 /// faces touching at a vertex they share.
-fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
+fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet, m: &Meter) -> FaceMeet {
     let FaceMeet::Meet {
         stretches,
         contacts,
@@ -1538,28 +1564,37 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
         let bx = face_box(body, a).union(&face_box(body, b));
         (bx.max() - bx.min()).length()
     };
+    let kept = |s: &crate::intersect::Stretch| {
+        let reach = TOUCH * s.tolerance.max(tol);
+        let pts: Vec<_> = (0..=8)
+            .map(|k| {
+                s.curve
+                    .point(s.range[0] + (s.range[1] - s.range[0]) * f64::from(k) / 8.0)
+            })
+            .collect();
+        // Out of a tangent wedge's tip at a vertex the faces share: an
+        // edge of one lying on the other (or both edges running
+        // together) within the reach, for no longer than surfaces
+        // meeting tangentially stay that close.
+        let length: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let from_shared = !s.places.iter().all(|p| *p == Place::Inside)
+            && length <= (2.0 * size * reach).sqrt()
+            && shared
+                .iter()
+                .any(|q| pts[0].distance(*q) <= reach || pts[8].distance(*q) <= reach);
+        !at_shared(&pts, reach) && !along_shared(&pts, reach) && !from_shared
+    };
     let stretches = stretches
         .into_iter()
-        .flat_map(|s| left_where_it_leaves(body, [a, b], s))
-        .filter(|s| {
-            let reach = TOUCH * s.tolerance.max(tol);
-            let pts: Vec<_> = (0..=8)
-                .map(|k| {
-                    s.curve
-                        .point(s.range[0] + (s.range[1] - s.range[0]) * f64::from(k) / 8.0)
-                })
+        .flat_map(|s| {
+            let left: Vec<_> = left_where_it_leaves(body, [a, b], s.clone())
+                .into_iter()
+                .filter(&kept)
                 .collect();
-            // Out of a tangent wedge's tip at a vertex the faces share: an
-            // edge of one lying on the other (or both edges running
-            // together) within the reach, for no longer than surfaces
-            // meeting tangentially stay that close.
-            let length: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
-            let from_shared = !s.places.iter().all(|p| *p == Place::Inside)
-                && length <= (2.0 * size * reach).sqrt()
-                && shared
-                    .iter()
-                    .any(|q| pts[0].distance(*q) <= reach || pts[8].distance(*q) <= reach);
-            !at_shared(&pts, reach) && !along_shared(&pts, reach) && !from_shared
+            if !left.is_empty() && shallow_lens(body, (a, b), &s, m) {
+                return Vec::new();
+            }
+            left
         })
         .collect();
     let contacts = contacts
@@ -1571,6 +1606,86 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
         contacts,
     }
 }
+
+/// Whether a stretch and the faces' edges from its ends to a vertex they
+/// share bound an overlap certified shallower than the resolution, which
+/// no tolerance is under: a touch, whatever its length.
+/// Two rims that touch a nanometre across each other overlap so, in a lens
+/// a few micrometres wide: the touch rule's reach measures how far it
+/// goes, not how deep it is (#2942).
+///
+/// - Each end of the stretch lies by an edge of each face that ends at the
+///   vertex, within [`PAST_EDGE`] resolutions (a stretch is traced a
+///   little past the edge it leaves by), and the edge from there to the
+///   vertex lies in the stretch's box grown by the resolution. So the lens'
+///   outline does.
+/// - One of the faces bends too little for the lens to leave the box
+///   anywhere else: with `k` a bound on its bend near there
+///   ([`normal_cones`]) and `d` the box's diagonal, it rises from the
+///   outline by at most `k d² / 8`, asked to be half the resolution, where
+///   `k d` is at most a tenth, so that it runs on as one sheet.
+/// - All of that face in the box is within the resolution of the other's
+///   surface ([`face_within`]).
+///
+/// What any of these can't tell is not shallow.
+fn shallow_lens(
+    body: &Body,
+    (a, b): (FaceId, FaceId),
+    s: &crate::intersect::Stretch,
+    m: &Meter,
+) -> bool {
+    let lens = s.curve.piece_bounds(s.range);
+    let d = (lens.max() - lens.min()).length();
+    let near = lens.grow(LINEAR_RESOLUTION);
+    let holds = |p: crate::geom::Point3| {
+        let (lo, hi) = (near.min(), near.max());
+        (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y) && (lo.z..=hi.z).contains(&p.z)
+    };
+    // The face's edge by `p`, from the vertex to there, in the box.
+    let by_edge = |f: FaceId, v: VertexId, p: crate::geom::Point3| {
+        body.face_loops(f)
+            .flat_map(|l| body.loop_fins(l))
+            .map(|fin| &body.edges[body.fins[fin].edge])
+            .any(|e| {
+                let c = &body.curves[e.curve];
+                let foot = c.project(p);
+                let [t0, t1] = e.interval;
+                let mut t = foot.param;
+                if let Some(turn) = c.period() {
+                    t = t0 + (t - t0).rem_euclid(turn);
+                }
+                let inside = |r: [f64; 2]| {
+                    let x = c.piece_bounds(r);
+                    holds(x.min()) && holds(x.max())
+                };
+                foot.distance <= PAST_EDGE * LINEAR_RESOLUTION
+                    && t0 <= t
+                    && t <= t1
+                    && (e.start == v && inside([t0, t]) || e.end == v && inside([t, t1]))
+            })
+    };
+    let ends = s.range.map(|t| s.curve.point(t));
+    let bounded = |&v: &VertexId| {
+        holds(body.vertices[v].point)
+            && ends
+                .iter()
+                .all(|&p| [a, b].into_iter().all(|f| by_edge(f, v, p)))
+    };
+    if !shared_vertices(body, a, b).iter().any(bounded) {
+        return false;
+    }
+    [(a, b), (b, a)].into_iter().any(|(x, y)| {
+        let other = &body.surfaces[body.faces[y].surface];
+        let flat = |k: f64| k * d <= 0.1 && k * d * d <= 4.0 * LINEAR_RESOLUTION;
+        normal_cones(body, x, &[lens.grow(d)], CONE_PARTS, m)
+            .is_ok_and(|cones| cones[0].is_some_and(|c| flat(c.k)))
+            && face_within(body, x, other, &near, LINEAR_RESOLUTION, m)
+    })
+}
+
+/// How many resolutions past a face's edge a stretch leaving by it may be
+/// traced, for [`shallow_lens`].
+const PAST_EDGE: f64 = 4.0;
 
 /// How many places along a stretch [`left_where_it_leaves`] samples.
 const LEAVE_SAMPLES: u32 = 16;
@@ -1691,6 +1806,7 @@ fn fault(a: FaceId, b: FaceId, meet: &FaceMeet) -> Option<Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::marked;
     use crate::geom::{Point3, Rigid, Vector3};
     use crate::name::OpKey;
     use crate::primitive;
@@ -1831,6 +1947,102 @@ mod tests {
         );
     }
 
+    /// A post on a quadrilateral, its corners in turn.
+    /// A post over the outline `q`, counterclockwise, its first corner but
+    /// one convex.
+    fn post_on(q: &[[f64; 2]]) -> Body {
+        let n = q.len();
+        let at = |z: f64| q.iter().map(move |&[x, y]| Point3::new(x, y, z));
+        let pts: Vec<Point3> = at(0.0).chain(at(1.0)).collect();
+        let mut faces: Vec<Vec<usize>> = vec![
+            (0..n).map(|i| (n + 2 - i) % n).collect(),
+            (n..2 * n).collect(),
+        ];
+        faces.extend((0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]));
+        polyhedron(&pts, &faces.iter().map(Vec::as_slice).collect::<Vec<_>>())
+    }
+
+    /// Whether the wider rule booleans refuse by takes an outline.
+    fn met_caps(q: &[[f64; 2]]) -> bool {
+        let post = post_on(q);
+        // unmetered: a test, its fixture small and bounded
+        let m = Meter::free();
+        let flat = |f| marked::outline_crosses(&post, f, false, &|_| vec![], &m).is_some();
+        post.faces().take(2).all(flat)
+    }
+
+    fn crossed_caps(q: &[[f64; 2]]) -> usize {
+        check_intersections(&post_on(q))
+            .iter()
+            .filter(|f| matches!(f, Fault::OutlineCrossesItself { .. }))
+            .count()
+    }
+
+    /// An outline that only comes within its tolerance of itself, as one of
+    /// KiCad's models does: two tabs joined by a strip a nanometre wide. The
+    /// rule booleans refuse by takes it, but nothing of it crosses.
+    #[test]
+    fn an_outline_pinched_within_tolerance_does_not_cross() {
+        const NM: f64 = 1e-9;
+        let strip = [
+            [-1.2 * NM, 0.5],
+            [-0.2, 0.5],
+            [-0.2, 0.4],
+            [0.0, 0.4],
+            [0.0, 3.6],
+            [-0.2, 3.6],
+            [-0.2, 3.5],
+            [-1.2 * NM, 3.5],
+        ];
+        assert!(met_caps(&strip));
+        assert_eq!(crossed_caps(&strip), 0);
+        // The strip turned inside out by as little is within tolerance too.
+        let turned = strip.map(|[x, y]| [if x == -1.2 * NM { -x } else { x }, y]);
+        assert_eq!(crossed_caps(&turned), 0);
+    }
+
+    /// A corner through the side across from it: a crossing once it is
+    /// past it by more than the two edges' tolerances, 10 nm each.
+    #[test]
+    fn a_corner_through_a_side_crosses_past_the_tolerances() {
+        let through = |d: f64| crossed_caps(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [1.0, -d]]);
+        for d in [-1e-6, -5e-9, 0.0, 5e-9, 1.5e-8] {
+            assert_eq!(through(d), 0, "{d}");
+        }
+        for d in [2.5e-8, 1e-7, 1e-6, 1e-3] {
+            assert_eq!(through(d), 2, "{d}");
+        }
+    }
+
+    /// #2353: a flat face whose outline crosses itself, which no pair of
+    /// faces shows: here the walls cross too, and both caps are named with
+    /// the two edges that do.
+    #[test]
+    fn an_outline_that_crosses_itself_is_reported() {
+        let sound = post_on(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.5, 0.5]]);
+        assert_eq!(check_intersections(&sound), []);
+        let bow = post_on(&[[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]);
+        let faults = check_intersections(&bow);
+        let caps: Vec<_> = faults
+            .iter()
+            .filter_map(|f| match f {
+                Fault::OutlineCrossesItself { face, edges } => Some((*face, *edges)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(caps.len(), 2, "{faults:?}");
+        for (f, edges) in caps {
+            let mine: Vec<EdgeId> = bow
+                .face_loops(f)
+                .flat_map(|l| bow.loop_fins(l))
+                .map(|fin| bow.fins[fin].edge)
+                .collect();
+            assert!(edges[0] != edges[1] && edges.iter().all(|e| mine.contains(e)));
+            let ends = edges.map(|e| [bow.edges[e].start, bow.edges[e].end]);
+            assert!(ends[0].iter().all(|v| !ends[1].contains(v)), "{faults:?}");
+        }
+    }
+
     /// #934: a loft refused for faces crossing in its first pairs checked
     /// every pair after them too. The first fault alone is the whole
     /// check's first, found for fewer units: the chunks after the one
@@ -1966,6 +2178,7 @@ mod tests {
                 places: [Place::Inside; 2],
                 ends: [0.0; 2],
                 unsampled: false,
+                regained: false,
             }
         };
         let inside = stretch(0.2, 0.8);
@@ -2505,6 +2718,135 @@ mod tests {
             body.vertices[v].point = turn.apply_point(body.vertices[v].point);
         }
         (body, a, b)
+    }
+
+    /// A plate with half a torus sunk in its top, the groove 2 to 4 mm
+    /// from its axis, and a bore `r` mm in radius beside it whose rim goes
+    /// 1 nm over the groove's outer (or inner) rim at the groove's seam.
+    /// Then the bore's side, with its edges and every vertex of theirs but
+    /// the one the two rims touch at, moved by `turn` about that vertex and
+    /// `deeper` metres further into the groove. The body and both faces.
+    fn bore_by_groove(r: f64, outer: bool, turn: f64, deeper: f64) -> (Body, FaceId, FaceId) {
+        use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+        use crate::geom::{Rigid, UnitVector3};
+        let mm = 1e-3;
+        let at = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z) * mm);
+        let less = |body: &Body, tool: &Body| {
+            let tool = Tool {
+                key: ToolKey(1),
+                body: tool,
+                place: Rigid::IDENTITY,
+            };
+            let op = BooleanOp::Subtract;
+            boolean(OpKey(9), op, body, &[tool]).unwrap().0
+        };
+        let corner = at(-12.0, -12.0, 0.0);
+        let block = primitive::block(OpKey(1), 24.0 * mm, 24.0 * mm, 4.0 * mm, &corner);
+        let ring = primitive::torus(OpKey(2), 3.0 * mm, mm, &at(0.0, 0.0, 4.0)).unwrap();
+        let plate = less(&block.unwrap().0, &ring.0);
+        let (rim, out) = if outer { (4.0, 1.0) } else { (2.0, -1.0) };
+        let x = rim + out * (r - 1e-6);
+        let rod = primitive::cylinder(OpKey(3), r * mm, 3.0 * mm, &at(x, 0.0, 3.0)).unwrap();
+        let mut body = less(&plate, &rod.0);
+        let of = |body: &Body, want: fn(&Surface) -> bool| {
+            let mut all = body.faces();
+            all.find(|&f| want(&body.surfaces[body.faces[f].surface]))
+                .unwrap()
+        };
+        let side = of(&body, |s| matches!(s, Surface::Cylinder(_)));
+        let groove = of(&body, |s| matches!(s, Surface::Torus(_)));
+        let [v] = shared_vertices(&body, side, groove)[..] else {
+            panic!("the rims touch at one vertex");
+        };
+        let p = body.vertices[v].point.to_vector();
+        let tilt = Rigid::rotation(
+            UnitVector3::exact(Vector3::new(0.0, 1.0, 0.0)).unwrap(),
+            turn,
+        );
+        let moved = Rigid::translation(p + Vector3::new(-out * deeper, 0.0, 0.0))
+            .then_after(&tilt)
+            .then_after(&Rigid::translation(-p));
+        let s = body.faces[side].surface;
+        body.surfaces[s] = body.surfaces[s].transformed(&moved);
+        let edges: std::collections::BTreeSet<EdgeId> = body
+            .face_loops(side)
+            .flat_map(|l| body.loop_fins(l))
+            .map(|fin| body.fins[fin].edge)
+            .collect();
+        let mut vertices = std::collections::BTreeSet::new();
+        for e in edges {
+            let c = body.edges[e].curve;
+            body.curves[c] = body.curves[c].transformed(&moved);
+            vertices.extend([body.edges[e].start, body.edges[e].end]);
+        }
+        vertices.remove(&v);
+        for v in vertices {
+            body.vertices[v].point = moved.apply_point(body.vertices[v].point);
+        }
+        (body, side, groove)
+    }
+
+    /// Two rims touching a nanometre across each other overlap in a lens
+    /// that goes further than the touch rule's reach but no deeper than the
+    /// resolution: a touch (#2942). Moved deeper than the resolution, by as
+    /// little as 2 nm, or turned about the touching point, it is reported.
+    #[test]
+    fn a_lens_at_a_shared_vertex_is_a_touch_up_to_the_resolution() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let nm = 1e-9;
+        for (r, outer) in [
+            (0.3, true),
+            (0.5, true),
+            (1.0, true),
+            (0.3, false),
+            (0.5, false),
+        ] {
+            let fault = |turn: f64, deeper: f64| {
+                let (body, a, b) = bore_by_groove(r, outer, turn, deeper);
+                pair(&body, a, b, &m)
+            };
+            let case = format!("{r} {outer}");
+            for deeper in [0.0, 1.0 * nm, 2.0 * nm] {
+                assert_eq!(fault(0.0, deeper), None, "{case}: {deeper:e} deeper");
+            }
+            for deeper in [10.0, 12.0, 20.0, 50.0, 1000.0] {
+                let found = fault(0.0, deeper * nm);
+                assert!(found.is_some(), "{case}: {deeper} nm deeper is clean");
+            }
+            // Turned the way that takes the side across the groove's wall,
+            // which curves from the inner rim faster than a small turn.
+            let turns: &[f64] = if outer {
+                &[0.5, 2.0, 20.0]
+            } else {
+                &[-5.0, -20.0]
+            };
+            for deg in turns {
+                let found = fault(deg * core::f64::consts::PI / 180.0, 0.0);
+                assert!(found.is_some(), "{case}: turned {deg}° is clean");
+            }
+        }
+    }
+
+    /// The bound itself, either side of the resolution: a plate's top 9 nm
+    /// over another's plane is within it, 11 nm is not.
+    #[test]
+    fn a_face_is_within_a_surface_by_its_distance() {
+        use crate::geom::{Frame, Plane};
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let (block, _) = primitive::block(OpKey(1), 1e-2, 1e-2, 1e-2, &Rigid::IDENTITY).unwrap();
+        let mut faces = block.faces();
+        let top = faces.find(|&f| face_box(&block, f).min().z > 9e-3).unwrap();
+        let bx = face_box(&block, top);
+        let over = |h: f64| {
+            let (x, z) = (Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+            let frame = Frame::new(Point3::new(0.0, 0.0, 1e-2 + h), z, x).unwrap();
+            let plane = Surface::Plane(Plane::new(frame));
+            face_within(&block, top, &plane, &bx, LINEAR_RESOLUTION, &m)
+        };
+        assert!(over(9e-9) && over(-9e-9));
+        assert!(!over(1.1e-8) && !over(-1.1e-8));
     }
 
     /// #1697 (ryukei 38.A): a crossing inside both faces past the reach,

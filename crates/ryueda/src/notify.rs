@@ -57,6 +57,8 @@ impl ryu_session::notify::Topics for Topic {
 pub struct BoardTold {
     pub revision: String,
     pub findings: Vec<crate::board::drc::Finding>,
+    /// How many gaps its DRC leaves out for an import's rounding (#2501).
+    pub rounded: usize,
     /// Its lint; `None` where it didn't check.
     pub lint: Option<crate::board::lint::Sums>,
     /// The check last compared with the above

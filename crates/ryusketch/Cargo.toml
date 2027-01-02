@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 # Only for `ryukei::math`, so results match on every platform.
 ryukei = { path = "../ryukei" }
+rayon = "1"
 
 [dev-dependencies]
 divan = "0.1"

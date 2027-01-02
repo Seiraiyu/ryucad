@@ -6,6 +6,11 @@ edition.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# What a save by deleting waits on in the products' tests. Never in a build
+# that ships.
+testing = ["ryu-doc/testing"]
+
 [dependencies]
 schemars = "1.2"
 # Rust only: no C or assembly to build on any platform.

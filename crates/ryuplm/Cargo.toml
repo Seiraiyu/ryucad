@@ -53,6 +53,7 @@ testing = []
 [dev-dependencies]
 # Stand-in programs the tests write and run (`ryu_doc::testing`).
 ryu-doc = { path = "../ryu-doc", features = ["testing"] }
+ryu-session = { path = "../ryu-session", features = ["testing"] }
 assert_cmd = "2"
 # The decimals' oracle (design 1028's property tests); in the lock through ryukei.
 num-bigint = "0.4"

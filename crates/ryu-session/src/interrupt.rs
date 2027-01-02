@@ -23,9 +23,9 @@ pub const INTERRUPTED: i32 = 130;
 /// What stderr says when the first Ctrl+C finds the request writing, and
 /// waits for it: the daemon finishes what it began whatever this process
 /// does.
-const DAEMON_WRITES: &str = "the daemon is writing the request's files and will finish; waiting for its answer (Ctrl+C again stops only the waiting)";
+const DAEMON_WRITES: &str = "the daemon is writing the request's files; waiting for it to finish, or to stop if a file saved meanwhile makes it start again (Ctrl+C again stops only the waiting)";
 /// The same for a request run in this process, which ends with it.
-const WRITES_HERE: &str = "the request is writing its files; waiting for it to finish (Ctrl+C again stops it now, and may leave only some of them changed)";
+const WRITES_HERE: &str = "the request is writing its files; waiting for it to finish, or to stop if a file saved meanwhile makes it start again (Ctrl+C again stops it now, and may leave only some of them changed)";
 
 /// How long a Ctrl+C waits before it asks the daemon again to cancel a
 /// request that hadn't reached it.

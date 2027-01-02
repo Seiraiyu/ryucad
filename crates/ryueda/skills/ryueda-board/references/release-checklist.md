@@ -25,6 +25,7 @@ Work through it in order, and tell the person what you found at each step.
 
    - `export` writes Gerber X2 and Excellon with a `manifest.json` naming each file, and refuses a board with DRC errors unless `--allow-errors`.
    - `--format ipc2581` writes IPC-2581, for fabs that take it.
+   - **Part numbers, for an assembled board.** `export` warns (`bom_unidentified`) when BOM lines have no maker part number: give each part one (`ryueda libcomp edit <part> --mpn … --manufacturer …`), or tag one that isn't fitted (`ryueda tag R3 --add dnp`). A bare board can be ordered without them; say which it is.
    - `board mcad` writes the PCBA for ryucad (the enclosure).
    - `ryueda board model3d main` says what the 3D view draws: each part's models and poses, or a `placeholder` and why (`no_model`: give the footprint a model; `scaled`: ryucad places models rigidly; `no_mesher`: install ryucad; `mesher_too_old`: update ryucad, `mesher_error` names the version found and the one needed; `mesh_failed`: `error` is ryucad's). `--out DIR` waits for the meshes and writes them as `<key>.mesh` with their colours.
 7. **Review.** `ryueda review brief --board main --out brief` gathers everything for a reviewer (see `ryueda-review`).

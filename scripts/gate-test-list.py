@@ -5,6 +5,7 @@ loses no test and runs none twice (ryucad 58.A, design 1795).
 usage: python3 -I scripts/gate-test-list.py list <cargo selection ...>
        python3 -I scripts/gate-test-list.py compare <whole> <part> ...
        python3 -I scripts/gate-test-list.py features [full.yml]
+       python3 -I scripts/gate-test-list.py halves [ci.yml]
        python3 -I scripts/gate-test-list.py self-test
 
 `list` builds what `cargo test <selection>` would and prints every test,
@@ -18,6 +19,10 @@ A crate must have every feature it has in the whole workspace: a test
 gated on a feature that only another crate's dependencies turn on
 (ryucad's `bench`, on through ryucad-app's tests) otherwise drops out of
 the part without a word. ci.yml runs it.
+
+`halves` asks the same of ci.yml's two builds, each in two halves, of the
+crates a half only links too, and that on each system every crate is in
+exactly one half. The two systems may split differently.
 """
 
 import json
@@ -132,7 +137,9 @@ def lost(whole, part, chosen):
 def resolved(selection, crates):
     """Each workspace crate's features when `selection` is tested."""
     out = {}
-    text = cargo(["tree", "--locked", "-e", "normal,dev,build", "--prefix", "none", "-f", "{p}|{f}", *selection])
+    # CI colours cargo's output (CARGO_TERM_COLOR), its "(*)" too, which then
+    # read as a feature of its own.
+    text = cargo(["tree", "--color", "never", "--locked", "-e", "normal,dev,build", "--prefix", "none", "-f", "{p}|{f}", *selection])
     for line in text.splitlines():
         if "|" in line:
             package, features = line.replace(" (*)", "").split("|", 1)
@@ -160,6 +167,60 @@ def features(path):
     return wrong
 
 
+HALF = re.compile(r"- \{ half: (\w+), tests: \"([^\"]*)\" \}")
+
+
+def halves_of(workflow, crates):
+    """Each build's halves and their selections in ci.yml, and what is
+    wrong with either split."""
+    found, wrong = {}, []
+    for job in ("build-linux-x64", "build-windows"):
+        got = {}
+        for text in entries(workflow, job):
+            m = HALF.fullmatch(text)
+            if m:
+                got[m.group(1)] = m.group(2)
+            else:
+                wrong.append(f"{job}: can't read the half {text}")
+        if len(got) != 2:
+            wrong.append(f"{job} has {len(got)} halves, not 2")
+        for crate in sorted(crates):
+            where = [h for h, s in got.items() if crate in selected(s, crates)]
+            if len(where) != 1:
+                wrong.append(
+                    f"{job}: {crate} is in {' and '.join(where) or 'no half'}; name it with -p in the one half "
+                    "and with --exclude in the other, or in neither"
+                )
+        found[job] = got
+    return found, wrong
+
+
+def halves(path):
+    crates = {p["name"] for p in json.loads(cargo(["metadata", "--no-deps", "--format-version", "1"]))["packages"]}
+    split, wrong = halves_of(open(path, encoding="utf-8").read(), crates)
+    if wrong:
+        return wrong
+    whole = resolved(["--workspace"], crates)
+    wrong, parts = [], {}
+    for job, got in split.items():
+        for half, selection in got.items():
+            if selection not in parts:
+                parts[selection] = resolved(selection.split(), crates)
+            wrong += missing(path, job, half, whole, parts[selection])
+    return wrong
+
+
+def missing(path, job, half, whole, part):
+    """What to change for each feature `half` of `job` loses, a line each."""
+    return [
+        f"{path}: {job}'s {half} half builds {crate} without its feature {feature}, which another crate turns on in the "
+        f"whole workspace. In {job}'s line that begins `- {{ half: {half},`, "
+        f"add inside the quotes: --features {crate}/{feature}"
+        for crate in sorted(part)
+        for feature in sorted(whole.get(crate, set()) - part[crate])
+    ]
+
+
 def self_test():
     a, b, c = "x\tlib:x\ta", "x\ttest:cli\ta", "y\tlib:y\tc"
     assert compare([a, b, c], {"1": [a, b], "2": [c]}) == []
@@ -185,6 +246,26 @@ def self_test():
     assert selected("-p y --features y/f", {"x", "y"}) == {"y"}
     assert lost({"x": {"f", "g"}, "y": {"h"}}, {"x": {"g"}}, {"x"}) == ["x is built without f"]
     assert lost({"x": {"f"}}, {"x": {"f", "more"}}, {"x"}) == []
+    two = lambda a, b: "".join(
+        f"  {job}:\n      matrix:\n        include:\n          {a}\n          {b}\n"
+        for job in ("build-linux-x64", "build-windows")
+    )
+    a, b = '- { half: k, tests: "-p y" }', '- { half: r, tests: "--workspace --exclude y" }'
+    split = {"k": "-p y", "r": "--workspace --exclude y"}
+    assert halves_of(two(a, b), {"x", "y"}) == ({"build-linux-x64": split, "build-windows": split}, [])
+    both = halves_of(two(a, b.replace(" --exclude y", "")), {"x", "y"})[1]
+    assert [w.split(";")[0] for w in both] == ["build-linux-x64: y is in k and r", "build-windows: y is in k and r"], both
+    none = halves_of(two(a, b.replace("--workspace --exclude y", "-p z")), {"x", "y", "z"})[1]
+    assert [w.split(";")[0] for w in none] == ["build-linux-x64: x is in no half", "build-windows: x is in no half"], none
+    assert halves_of(two(a, "- { half: r }"), {"x", "y"})[1][0] == "build-linux-x64: can't read the half - { half: r }"
+    # Each system's halves are its own, and each is checked.
+    other = two(a, b).replace("-p y", "-p x", 1).replace("--exclude y", "--exclude x", 1)
+    linux = {"k": "-p x", "r": "--workspace --exclude x"}
+    assert halves_of(other, {"x", "y"}) == ({"build-linux-x64": linux, "build-windows": split}, [])
+    lone = halves_of(two(a, b).replace("-p y", "-p x", 1), {"x", "y"})[1]
+    assert [w.split(";")[0] for w in lone] == ["build-linux-x64: x is in k and r", "build-linux-x64: y is in no half"], lone
+    (line,) = missing("ci.yml", "build-windows", "k", {"x": {"f", "g"}, "z": {"h"}}, {"x": {"g"}})
+    assert "build-windows's line that begins `- { half: k,`" in line and line.endswith("--features x/f"), line
 
 
 def main(argv):
@@ -203,6 +284,10 @@ def main(argv):
     elif len(argv) in (2, 3) and argv[1] == "features":
         wrong = features(argv[2] if len(argv) == 3 else ".github/workflows/full.yml")
         print("\n".join(wrong) or "every part builds its crates with the features the whole workspace does")
+        return 1 if wrong else 0
+    elif len(argv) in (2, 3) and argv[1] == "halves":
+        wrong = halves(argv[2] if len(argv) == 3 else ".github/workflows/ci.yml")
+        print("\n".join(wrong) or "every crate is in one half, with the features it has in the whole workspace")
         return 1 if wrong else 0
     else:
         sys.exit(__doc__)
