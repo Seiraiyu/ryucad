@@ -552,6 +552,7 @@ import_id_taken exit 1 "Import ID taken"
   id str The ID derived.
   kind str The kind of object it would name (`net`, `component`).
   key str The source item's own identity the ID derives from.
+  files arr The files there that the import would write differently, a first import's.
 
 import_unsupported exit 1 "Import unsupported"
   format str The source format asked for or found.

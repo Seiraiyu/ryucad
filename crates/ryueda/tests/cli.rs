@@ -25708,9 +25708,8 @@ fn importing_a_kicad_project_from_the_cli() {
         "import_exists",
         1,
     );
-    // Forgotten, the files stay; imported again under another name they
-    // are refused (taken), and forgotten and deleted they come back the
-    // same. A dry run first writes nothing (ryueda 15.A).
+    // Forgotten, the files stay; imported again untouched they are the
+    // import's again (#2954). A dry run first writes nothing (ryueda 15.A).
     let before = ryueda_files(&p.direct.join("board"));
     let v = p.ok(&["import", "forget", "ryu_demo", "--dry-run"]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
@@ -25724,11 +25723,13 @@ fn importing_a_kicad_project_from_the_cli() {
     );
     p.ok(&["import", "forget", "ryu_demo"]);
     assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
-    p.fails(
-        &["import", "design", "../src/ryu_demo.kicad_pro"],
-        "import_id_taken",
-        1,
+    let again = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert!(
+        again["resumed"]["already_there"].as_u64().unwrap() > 0,
+        "{again}"
     );
+    assert_eq!(again["design"], a["design"]);
+    p.ok(&["import", "forget", "ryu_demo"]);
     // Fresh, into a new project made by --init (its own random project
     // ID, so each folder's answer is its own): the same nets.
     for top in [&p.direct, &p.daemon] {
