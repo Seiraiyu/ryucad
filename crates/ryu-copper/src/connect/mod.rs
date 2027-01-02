@@ -71,7 +71,7 @@ use graph::Graph;
 pub use holegap::HoleGap;
 pub use place::{Landing, Placement};
 pub use resolve::{group_touch, groups};
-pub use view::IslandView;
+pub use view::{IslandView, Moves};
 
 /// A node of the contact graph.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

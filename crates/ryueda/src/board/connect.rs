@@ -8,7 +8,7 @@ use super::pour::PourInfo;
 use super::shapes::{BoardShapes, Obj, ObjShapes, Pieces};
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
-use ryu_copper::connect::{Copper, IslandId, IslandView, Landing, Node, Placement};
+use ryu_copper::connect::{Copper, IslandId, IslandView, Landing, Moves, Node, Placement};
 use ryu_copper::layout::{Hole, Item, NetPoint};
 use ryu_copper::measure::{Body, BodyOptions, Distance};
 use ryu_copper::netlist::{self, Open, Report};
@@ -265,52 +265,6 @@ impl Connectivity {
             }
         };
         let mut keys: BTreeSet<Key> = items.keys().chain(holes.keys()).cloned().collect();
-        drop(stage);
-        // Every item and hole of an island holding a changed key, before
-        // and after, with that island's ID and claims: those that differ
-        // are changed too (a net joined or split, an island renamed).
-        let stage = crate::profile::stage("apply.diff");
-        let node = |l: &ryu_copper::layout::Layout<Key>, k: &Key| {
-            if l.holes.contains_key(k) {
-                Node::Hole(k.clone())
-            } else {
-                Node::Piece(k.clone(), 0)
-            }
-        };
-        type Seen = BTreeMap<Key, (IslandId<Key>, Vec<String>)>;
-        let read = |copper: &Copper<Key>,
-                    l: &ryu_copper::layout::Layout<Key>,
-                    ks: &mut dyn Iterator<Item = Key>|
-         -> Seen {
-            let mut seen = Seen::new();
-            let mut done: BTreeSet<IslandId<Key>> = BTreeSet::new();
-            for k in ks {
-                if seen.contains_key(&k) {
-                    continue;
-                }
-                let Some(isl) = copper.island(&node(l, &k)) else {
-                    continue;
-                };
-                if !done.insert(isl.id.clone()) {
-                    continue;
-                }
-                for x in isl.items.iter().chain(&isl.holes) {
-                    seen.insert(x.clone(), (isl.id.clone(), isl.claims.clone()));
-                }
-            }
-            seen
-        };
-        let before = {
-            let old = &self.built.layout;
-            read(
-                &self.copper,
-                old,
-                &mut keys
-                    .iter()
-                    .filter(|k| old.items.contains_key(*k) || old.holes.contains_key(*k))
-                    .cloned(),
-            )
-        };
         let mut refs: BTreeSet<String> = keys.iter().map(|k| self.built.reference(k)).collect();
         drop(stage);
         // The layout carried over: rebuilt whole, or edited by key.
@@ -450,33 +404,7 @@ impl Connectivity {
         let marks = self.copper.take_marks();
         let changed = self.copper.take_changed();
         drop(stage);
-        let stage = crate::profile::stage("apply.read");
         let new = &self.built.layout;
-        let mut again = keys
-            .iter()
-            .filter(|k| new.items.contains_key(*k) || new.holes.contains_key(*k))
-            .cloned()
-            .chain(before.keys().cloned())
-            .collect::<Vec<_>>()
-            .into_iter();
-        let after = read(&self.copper, new, &mut again);
-        for (k, was) in &before {
-            if after.get(k) != Some(was) {
-                refs.insert(self.built.reference(k));
-                keys.insert(k.clone());
-            }
-        }
-        for (k, now) in &after {
-            if before.get(k) != Some(now) {
-                keys.insert(k.clone());
-            }
-        }
-        // An item a hole now cuts, or no longer does, has other copper with
-        // no edit of its own: what names it is judged again (#2166). A
-        // pour's gaps are kept apart, by `resolved` below.
-        keys.extend(self.copper.take_recut(|k| !matches!(k, Key::Pour { .. })));
-        refs.extend(keys.iter().map(|k| self.built.reference(k)));
-        drop(stage);
         // A point lands again only when it moved or an edit marked a box
         // holding it; every landing is read as islands anew.
         let stage = crate::profile::stage("apply.places");
@@ -507,7 +435,7 @@ impl Connectivity {
                 .filter_map(|k| new.items.get(k).and_then(|it| it.shape.bounds())),
         );
         let stage = crate::profile::stage("apply.view");
-        let redone = if claimed.is_empty() {
+        let Moves { redone, moved } = if claimed.is_empty() {
             self.view.apply(&self.copper, &changed)
         } else {
             let mut redo = changed.clone();
@@ -515,6 +443,16 @@ impl Connectivity {
             self.view.apply(&self.copper, &redo)
         };
         self.measured.forget(&redone);
+        // Every item and hole now on an island of another ID or other
+        // claims is changed too: a net joined or split, an island renamed.
+        // The view says which, for each piece of an item a hole cuts
+        // (#2930).
+        keys.extend(moved);
+        // An item a hole now cuts, or no longer does, has other copper with
+        // no edit of its own: what names it is judged again (#2166). A
+        // pour's gaps are kept apart, by `resolved` below.
+        keys.extend(self.copper.take_recut(|k| !matches!(k, Key::Pour { .. })));
+        refs.extend(keys.iter().map(|k| self.built.reference(k)));
         drop(stage);
         let _stage = crate::profile::stage("apply.compare");
         self.report =
