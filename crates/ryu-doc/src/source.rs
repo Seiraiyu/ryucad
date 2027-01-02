@@ -428,6 +428,12 @@ pub fn defer_syncs() {
     });
 }
 
+/// Whether [`defer_syncs`] was called: [`write_atomic`] then waits on no
+/// disk, and many files are as well written each on its own.
+pub fn defers_syncs() -> bool {
+    SYNCER.get().is_some()
+}
+
 /// Waits until every sync queued so far is done (at once when syncs
 /// aren't deferred), a held batch's too.
 pub fn flush_syncs() {

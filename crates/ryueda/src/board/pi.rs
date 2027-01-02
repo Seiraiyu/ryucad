@@ -33,6 +33,7 @@ use super::stackup::{StackLayer, Stackup};
 use crate::error::Code;
 use crate::fault::Severity;
 use ryu_board::geom::{Edge, Point};
+use ryu_copper::layout::HoleShape;
 use ryu_copper::pi::{Barrel, PiError, Problem, Sheet, Solution, Strip, Tap};
 use ryu_doc::units::Dim;
 use serde_json::{Value, json};
@@ -148,6 +149,7 @@ pub fn rho(t_mc: i64) -> f64 {
 /// ID, layer and width), each barrel's via (its ID, drill and diameter)
 /// and each barrel's spans' lengths (nm).
 pub struct Copper {
+    /// Its barrels are `vias`', then the plated pads' and board holes'.
     pub problem: Problem,
     pub tracks: Vec<(String, usize, i64)>,
     pub vias: Vec<(String, i64, i64)>,
@@ -286,15 +288,10 @@ pub(crate) fn copper_in(
     let mut barrels = Vec::new();
     let mut vias = Vec::new();
     let mut spans = Vec::new();
-    for v in s.vias.iter().filter(|v| {
-        v.net == net
-            && meets(Some(ryu_board::geom::Rect {
-                min: Point::new(v.at.x - v.diameter_nm / 2, v.at.y - v.diameter_nm / 2),
-                max: Point::new(v.at.x + v.diameter_nm / 2, v.at.y + v.diameter_nm / 2),
-            }))
-    }) {
-        let layers: Vec<usize> = (v.from..=v.to).collect();
-        let annulus = std::f64::consts::PI * (v.drill_nm + PLATING_NM) as f64 * PLATING_NM as f64;
+    // A barrel drilled `drill` at `at`, through layers `from..=to`.
+    let mut barrel = |at: Point, drill: i64, land_nm: i64, (from, to): (usize, usize)| {
+        let layers: Vec<usize> = (from..=to).collect();
+        let annulus = std::f64::consts::PI * (drill + PLATING_NM) as f64 * PLATING_NM as f64;
         let lens: Vec<f64> = layers
             .windows(2)
             .map(|w| (z[w[1]] - z[w[0]]).abs())
@@ -303,13 +300,44 @@ pub(crate) fn copper_in(
             .iter()
             .map(|dz| annulus * 1e-9 / (r * dz.max(1.0)))
             .collect();
-        vias.push((v.id.to_string(), v.drill_nm, v.diameter_nm));
         spans.push(lens);
         barrels.push(Barrel {
-            at: v.at,
+            at,
+            land_nm,
             layers,
             g,
         });
+    };
+    for v in s.vias.iter().filter(|v| {
+        v.net == net
+            && meets(Some(ryu_board::geom::Rect {
+                min: Point::new(v.at.x - v.diameter_nm / 2, v.at.y - v.diameter_nm / 2),
+                max: Point::new(v.at.x + v.diameter_nm / 2, v.at.y + v.diameter_nm / 2),
+            }))
+    }) {
+        vias.push((v.id.to_string(), v.drill_nm, v.diameter_nm));
+        barrel(v.at, v.drill_nm, v.diameter_nm, (v.from, v.to));
+    }
+    // A plated pad's or board hole's drill joins its layers as a via's does
+    // (#2915): after the vias, which alone are reported.
+    let pads: std::collections::BTreeSet<&str> = s
+        .pads
+        .iter()
+        .filter(|p| p.net.as_deref() == Some(net) && meets(p.copper.bounds()))
+        .map(|p| p.reference.as_str())
+        .collect();
+    for h in s.holes.iter().filter(|h| {
+        h.plated
+            && !matches!(h.of, super::shapes::HoleOf::Via(_))
+            && pads.contains(h.owner.as_str())
+    }) {
+        let (at, d) = match h.shape {
+            HoleShape::Round { at, d } => (at, d),
+            HoleShape::Slot { a, b, d } => {
+                (Point::new(a.x + (b.x - a.x) / 2, a.y + (b.y - a.y) / 2), d)
+            }
+        };
+        barrel(at, d, d + 2 * PLATING_NM, h.span);
     }
     let p = Problem {
         sheets,

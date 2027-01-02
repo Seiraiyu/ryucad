@@ -958,6 +958,23 @@ pub(crate) fn build_capped(
             }
         }
     }
+    // A carrier takes a vertex up to four times its tolerance off, past
+    // what the vertex's own covers (#2935): `build` widens those it keeps.
+    for c in &carriers {
+        for &(t, g) in &c.points {
+            let v = &table.vertices[g];
+            if c.curve.point(t).distance(v.point) > v.tolerance {
+                let on = match c.member {
+                    Member::Edge(e) => self::edge_faces(&ops[e.op], e.edge)
+                        .into_iter()
+                        .map(|face| FaceRef { op: e.op, face })
+                        .collect(),
+                    Member::Stretch { pair, .. } => vec![pairs[pair].a, pairs[pair].b],
+                };
+                table.off.extend(on.into_iter().map(|f| (g, f)));
+            }
+        }
+    }
     let (piece_ge, gaps) = identify(&pieces, &carriers, &related, &wide, &table.vertices);
     let ge_count = piece_ge.iter().copied().max().map_or(0, |m| m + 1);
     let mut ges: Vec<Option<Ge>> = vec![None; ge_count];
