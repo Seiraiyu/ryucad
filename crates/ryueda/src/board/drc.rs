@@ -3682,6 +3682,131 @@ fn edge_rule_kind(source: &str) -> (&str, &str) {
     }
 }
 
+/// What two parts on one side are asked to keep: [`courtyards`] and
+/// `board measure` judge by the one function ([`PartRules::judge`],
+/// #2762).
+pub(crate) struct PartRules<'a> {
+    rules: &'a Rules,
+    labels: BTreeMap<&'a str, &'a super::rules::PartFacts>,
+    /// The courtyard clearance, and as far as any rule reaches.
+    gap: super::rules::Resolved,
+    reach: Nm,
+    /// Each part's pads' places, where some spacing needs its facing.
+    pads: HashMap<&'a str, Vec<ryu_board::geom::Point>>,
+}
+
+/// The component spacing two parts are asked, facing as they do (ryueda
+/// 16.E); `cleared` when one stands over the other by `vertical` or more,
+/// so it isn't asked.
+pub(crate) struct Spacing {
+    pub need: super::rules::Resolved,
+    pub facing: super::rules::Facing,
+    pub vertical: Option<Nm>,
+    pub cleared: bool,
+}
+
+/// How two parts stand to what they are asked.
+pub(crate) struct PartsJudged {
+    /// The courtyards are nearer than the courtyard clearance, or touch
+    /// where it is 0.
+    pub overlap: Verdict,
+    /// The spacing asked where it is more than the courtyard clearance,
+    /// with the distance and whether it is under. A pair that overlaps is
+    /// that alone, and has none.
+    pub spacing: Option<(Spacing, measure::Distance, Verdict)>,
+}
+
+impl<'a> PartRules<'a> {
+    pub fn new(s: &'a BoardShapes, rules: &'a Rules) -> PartRules<'a> {
+        let gap = rules.courtyard_clearance();
+        let reach = gap.value.max(rules.spacing_reach());
+        let mut pads: HashMap<&str, Vec<_>> = HashMap::new();
+        if reach > gap.value {
+            for p in &s.pads {
+                pads.entry(p.occurrence.as_str()).or_default().push(p.at);
+            }
+        }
+        PartRules {
+            rules,
+            labels: rules.labels(),
+            gap,
+            reach,
+            pads,
+        }
+    }
+
+    /// The courtyard clearance.
+    pub fn gap(&self) -> &super::rules::Resolved {
+        &self.gap
+    }
+
+    fn frame(&self, c: &super::shapes::CourtyardInfo) -> super::dfa::Frame {
+        let at = self.pads.get(c.occurrence.as_str());
+        super::dfa::frame_of(
+            &c.frame,
+            at.map(Vec::as_slice).unwrap_or(&[]),
+            super::dfa::turn_of(&c.frame),
+        )
+    }
+
+    /// The spacing two parts are asked, where it is more than the
+    /// courtyard clearance.
+    fn spacing(
+        &self,
+        a: &super::shapes::CourtyardInfo,
+        b: &super::shapes::CourtyardInfo,
+    ) -> Option<Spacing> {
+        let (sa, sb) = (
+            (self.rules).subject_placed(&a.owner, &self.labels, a.bottom),
+            (self.rules).subject_placed(&b.owner, &self.labels, b.bottom),
+        );
+        let facing = super::dfa::facing(&self.frame(a), &self.frame(b));
+        let need = self.rules.spacing_need(&sa, &sb, facing)?;
+        if need.value <= self.gap.value {
+            return None;
+        }
+        let vertical = self.rules.spacing_vertical(&sa, &sb);
+        let cleared = vertical
+            .is_some_and(|v| super::dfa::height_gap(a.span, b.span).is_some_and(|g| g >= v));
+        Some(Spacing {
+            need,
+            facing,
+            vertical,
+            cleared,
+        })
+    }
+
+    /// Judges two parts by their courtyards' bodies; `None` for two on
+    /// opposite sides, whose courtyards never meet.
+    pub fn judge(
+        &self,
+        (a, ba): (&super::shapes::CourtyardInfo, &Body),
+        (b, bb): (&super::shapes::CourtyardInfo, &Body),
+    ) -> Option<PartsJudged> {
+        if a.bottom != b.bottom {
+            return None;
+        }
+        let overlap = if self.gap.value == 0 {
+            measure::touches(ba, bb)
+        } else {
+            measure::closer(ba, bb, self.gap.value)
+        };
+        let spacing = (overlap == Verdict::No && self.reach > self.gap.value)
+            .then(|| {
+                let spacing = self.spacing(a, b)?;
+                let d = measure::distance(ba, bb)?;
+                let short = if spacing.cleared {
+                    Verdict::No
+                } else {
+                    under(&d, spacing.need.value)
+                };
+                Some((spacing, d, short))
+            })
+            .flatten();
+        Some(PartsJudged { overlap, spacing })
+    }
+}
+
 /// Courtyards touching, courtyards judged by their box, and parts nearer
 /// than their component spacing (ryueda 16.E).
 pub fn courtyards(
@@ -3691,26 +3816,9 @@ pub fn courtyards(
     rules: &Rules,
     scope: Scope,
 ) -> Vec<Finding> {
-    let gap = rules.courtyard_clearance().value;
+    let asked = PartRules::new(s, rules);
     // Pairs are sought as far as the widest component spacing (16.E).
-    let reach = gap.max(rules.spacing_reach());
-    let labels = rules.labels();
-    let pads: HashMap<&str, Vec<ryu_board::geom::Point>> = if reach > gap {
-        let mut m: HashMap<&str, Vec<_>> = HashMap::new();
-        for p in &s.pads {
-            m.entry(p.occurrence.as_str()).or_default().push(p.at);
-        }
-        m
-    } else {
-        HashMap::new()
-    };
-    let frame = |c: &super::shapes::CourtyardInfo| {
-        let at = pads
-            .get(c.occurrence.as_str())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        super::dfa::frame_of(&c.frame, at, super::dfa::turn_of(&c.frame))
-    };
+    let (gap, reach) = (asked.gap.value, asked.reach);
     let opts = BodyOptions::default();
     let mut out: Vec<Finding> = s
         .courtyards
@@ -3783,60 +3891,45 @@ pub fn courtyards(
     };
     // Two parts' bodies nearer than the spacing they need facing as they
     // do, unless a height gap clears them (ryueda 16.E).
-    let spacing = |na: &str,
-                   nb: &str,
-                   a: &super::shapes::CourtyardInfo,
-                   b: &super::shapes::CourtyardInfo,
-                   ba: &Body,
-                   bb: &Body| {
-        let (sa, sb) = (
-            rules.subject_placed(&a.owner, &labels, a.bottom),
-            rules.subject_placed(&b.owner, &labels, b.bottom),
-        );
-        let facing = super::dfa::facing(&frame(a), &frame(b));
-        let need = rules.spacing_need(&sa, &sb, facing)?;
-        if need.value <= gap {
-            return None;
-        }
-        let vertical = rules.spacing_vertical(&sa, &sb);
-        if let Some(v) = vertical
-            && super::dfa::height_gap(a.span, b.span).is_some_and(|g| g >= v)
-        {
-            return None;
-        }
-        let d = measure::distance(ba, bb)?;
-        let verdict = under(&d, need.value);
-        if verdict == Verdict::No {
-            return None;
-        }
-        let mut details = json!({
-            "parts": [na, nb],
-            "facing": facing,
-            "distance_nm": d.nm,
-            "rule_nm": need.value,
-            "rule": need.source,
-            "rule_kind": "component_spacing",
-            "uncertain": verdict == Verdict::Uncertain,
-        });
-        finer(&mut details, &d, need.value);
-        if let Some(v) = vertical {
-            details["vertical_nm"] = json!(v);
-        }
-        Some(finding(
-            Code::DrcComponentSpacing,
-            Severity::Error,
-            board,
-            vec![na.to_owned(), nb.to_owned()],
-            format!(
-                "{na} and {nb} are {} nm apart facing {}, under the {} nm spacing ({})",
-                figure(&d, need.value),
-                facing.as_str(),
-                need.value,
-                need.source
-            ),
-            details,
-        ))
-    };
+    let spacing =
+        |na: &str, nb: &str, (asked, d, verdict): (Spacing, measure::Distance, Verdict)| {
+            if verdict == Verdict::No {
+                return None;
+            }
+            let Spacing {
+                need,
+                facing,
+                vertical,
+                ..
+            } = asked;
+            let mut details = json!({
+                "parts": [na, nb],
+                "facing": facing,
+                "distance_nm": d.nm,
+                "rule_nm": need.value,
+                "rule": need.source,
+                "rule_kind": "component_spacing",
+                "uncertain": verdict == Verdict::Uncertain,
+            });
+            finer(&mut details, &d, need.value);
+            if let Some(v) = vertical {
+                details["vertical_nm"] = json!(v);
+            }
+            Some(finding(
+                Code::DrcComponentSpacing,
+                Severity::Error,
+                board,
+                vec![na.to_owned(), nb.to_owned()],
+                format!(
+                    "{na} and {nb} are {} nm apart facing {}, under the {} nm spacing ({})",
+                    figure(&d, need.value),
+                    facing.as_str(),
+                    need.value,
+                    need.source
+                ),
+                details,
+            ))
+        };
     let found: Vec<Finding> = pairs
         .into_par_iter()
         .filter_map(|(pa, pb)| {
@@ -3868,16 +3961,10 @@ pub fn courtyards(
             }
             scope.judging();
             let (ba, bb) = (body(p.a), body(p.b));
-            let v = if gap == 0 {
-                measure::touches(&ba, &bb)
-            } else {
-                measure::closer(&ba, &bb, gap)
-            };
+            let judged = asked.judge((a, &ba), (b, &bb))?;
+            let v = judged.overlap;
             if v == Verdict::No {
-                if reach <= gap {
-                    return None;
-                }
-                return spacing(&na, &nb, a, b, &ba, &bb);
+                return spacing(&na, &nb, judged.spacing?);
             }
             Some(finding(
                 Code::DrcCourtyardOverlap,

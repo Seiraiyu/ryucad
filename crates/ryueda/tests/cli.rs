@@ -19900,6 +19900,34 @@ fn board_measure_from_the_cli() {
     assert_eq!(p.stage_count("board", &args, "board.nets"), 1);
     let part = p.ok(&["board", "measure", id, "U1", "J1"]);
     assert_eq!(part["closest"]["layer"], Value::Null, "{part}");
+    // #2762: two parts by the courtyard clearance and the component
+    // spacing, as DRC judges them, never by copper's clearance.
+    let asked = |source: &str, value: i64| json!({"value": value, "source": source});
+    assert_eq!(part["closest"]["clearance"], asked("ryueda", 0), "{part}");
+    assert_eq!(
+        part["closest"]["rule_kind"], "courtyard_clearance",
+        "{part}"
+    );
+    assert_eq!(part["closest"]["under"], false, "{part}");
+    let d = part["closest"]["distance_nm"].as_i64().unwrap();
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "component_spacing=20mm",
+        "--allow-errors",
+    ]);
+    let part = p.ok(&["board", "measure", id, "U1", "J1"]);
+    println!("MEASURE {}", part["closest"]);
+    assert_eq!(part["closest"]["distance_nm"], d, "{part}");
+    assert_eq!(
+        part["closest"]["clearance"],
+        asked("board", 20_000_000),
+        "{part}"
+    );
+    assert_eq!(part["closest"]["rule_kind"], "component_spacing", "{part}");
+    assert_eq!(part["closest"]["under"], true, "{part}");
     p.fails(&["board", "measure", id, "R9/1", "R1/1"], "not_found", 1);
 }
 

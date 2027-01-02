@@ -254,6 +254,65 @@ fn nets(t: &Target) -> Vec<&str> {
     }
 }
 
+/// What two parts are asked and whether they are under it, as DRC judges
+/// them ([`super::drc::PartRules`], #2762): the component spacing they
+/// need facing as they do, else the courtyard clearance. Where DRC judges
+/// nothing the clearance is 0 and `no_clearance` says why.
+fn parts(
+    v: &mut Value,
+    s: &BoardShapes,
+    rules: &Rules,
+    (ra, ta): (&str, &Target),
+    (rb, tb): (&str, &Target),
+) {
+    use super::drc::PartRules;
+    if let Some(m) = v.as_object_mut() {
+        m.remove("distance_pm");
+    }
+    let none = |v: &mut Value, why: &str| {
+        v["clearance"] = json!({"value": 0, "source": "ryueda"});
+        v["under"] = json!(false);
+        v["no_clearance"] = json!(why);
+    };
+    let court = |r: &str, t: &Target| {
+        (t.by() == Some("courtyard"))
+            .then(|| s.courtyards.iter().find(|ct| ct.owner == r))
+            .flatten()
+    };
+    let (Some(a), Some(b)) = (court(ra, ta), court(rb, tb)) else {
+        return none(v, "no_courtyard");
+    };
+    if a.occurrence == b.occurrence {
+        return none(v, "one_part");
+    }
+    let (ba, bb) = (
+        ta.plane().expect("a part's body"),
+        tb.plane().expect("a part's body"),
+    );
+    let asked = PartRules::new(s, rules);
+    let Some(j) = asked.judge((a, ba), (b, bb)) else {
+        return none(v, "other_side");
+    };
+    let (need, kind, under) = match &j.spacing {
+        Some((x, _, short)) if !x.cleared => {
+            v["facing"] = json!(x.facing);
+            (&x.need, "component_spacing", *short)
+        }
+        _ => (asked.gap(), "courtyard_clearance", j.overlap),
+    };
+    if let Some((x, ..)) = j.spacing.as_ref().filter(|(x, ..)| x.cleared) {
+        // One stands over the other by enough: the spacing isn't asked.
+        v["cleared_by_height"] = json!({"clearance": x.need, "vertical_nm": x.vertical});
+    }
+    let under = under != Verdict::No;
+    v["clearance"] = json!(need);
+    v["rule_kind"] = json!(kind);
+    v["under"] = json!(under);
+    if under && let Some(d) = measure::distance(ba, bb) {
+        super::drc::finer(v, &d, need.value);
+    }
+}
+
 /// `board.measure`'s core: per copper layer both items are on (or the
 /// one asked), the closest distance, and the clearance the pair needs.
 pub fn measure(
@@ -349,10 +408,14 @@ pub fn measure(
         }
         (o, t) => {
             let (p, q) = (o.plane().expect("a plane"), t.plane().expect("a plane"));
-            if let Some(v) = with(
+            if let Some(mut v) = with(
                 closest(c, None, &[(p.clone(), None)], &[(q.clone(), None)], None),
                 None,
             ) {
+                if let (Target::Part(..), Target::Part(..)) = (o, t) {
+                    let board = c.built.board.as_str();
+                    parts(&mut v, s, rules, (&full(board, a), o), (&full(board, b), t));
+                }
                 layers.push(v);
             }
         }
@@ -574,5 +637,130 @@ mod tests {
             let e = super::target(&c, &s, r).err().expect(r);
             assert_eq!(e.code, Code::NotFound, "{r}");
         }
+    }
+
+    /// #2762: two parts' clearance and `under` are DRC's, for every place
+    /// of one beside the other, by the courtyard clearance and by the
+    /// component spacing, facing any way, one over the other or not.
+    #[test]
+    fn two_parts_are_judged_as_drc_judges_them() {
+        use crate::board::drc::{Scope, courtyards};
+        let spacing = |v: Value| json!({"side_nm": 300_000, "end_nm": 500_000, "side_end_nm": 400_000, "vertical_nm": v});
+        let files = [
+            json!({}),
+            json!({"defaults": {"courtyard_clearance_nm": 150_000}}),
+            json!({"defaults": {"component_spacing": spacing(Value::Null)}}),
+            json!({"defaults": {"component_spacing": spacing(json!(MM)), "courtyard_clearance_nm": 350_000}}),
+            json!({"scoped": {"tall": {"priority": 1, "scope": {"part": "r1"},
+                "set": {"component_spacing": spacing(Value::Null)}}}}),
+        ];
+        let size = (1600 * UM, 800 * UM);
+        let (mut found, mut clear) = (BTreeMap::new(), 0);
+        for (i, file) in files.iter().enumerate() {
+            let rules = Rules::from_parts(
+                std::sync::Arc::new(super::super::preset::JLC_2L),
+                Some(serde_json::from_value(file.clone()).unwrap()),
+                Default::default(),
+            );
+            let gap = rules.courtyard_clearance().value;
+            for (dx, dy, raised) in
+                (0..12).flat_map(|x| (0..12).flat_map(move |y| [(x, y, false), (x, y, true)]))
+            {
+                let at = (5 * MM + dx * 200 * UM, 5 * MM + dy * 100 * UM);
+                let mut s = board(20 * MM, 20 * MM);
+                s.courtyard("r1", (5 * MM, 5 * MM), size, false);
+                s.span(if raised { 3 * MM } else { 0 }, 5 * MM);
+                s.courtyard("r2", at, size, false).span(0, 500 * UM);
+                let c = crate::board::connect::connect("b", &s);
+                let m = measure(&c, &s, &rules, "r1", "r2", None).unwrap();
+                let m = &m["closest"];
+                let f = courtyards(&c, &s, "b", &rules, Scope::All);
+                let why = format!("{i} {dx} {dy} {raised}: {m} {f:?}");
+                assert_eq!(m["under"], json!(!f.is_empty()), "{why}");
+                let Some(f) = f.first() else {
+                    clear += 1;
+                    continue;
+                };
+                let d = &f.details;
+                *found
+                    .entry((i, f.code == Code::DrcComponentSpacing))
+                    .or_insert(0) += 1;
+                if f.code == Code::DrcComponentSpacing {
+                    assert_eq!(m["clearance"]["value"], d["rule_nm"], "{why}");
+                    assert_eq!(m["clearance"]["source"], d["rule"], "{why}");
+                    for k in ["facing", "rule_kind", "distance_nm", "distance_pm"] {
+                        assert_eq!(m[k], d[k], "{why}");
+                    }
+                } else {
+                    assert_eq!(f.code, Code::DrcCourtyardOverlap);
+                    assert_eq!(m["clearance"]["value"], gap, "{why}");
+                    assert_eq!(m["rule_kind"], "courtyard_clearance", "{why}");
+                }
+            }
+        }
+        // Each file's findings of each kind it can give, and clear pairs.
+        let kinds: Vec<(usize, bool)> = found.keys().copied().collect();
+        let all = [
+            (0, false),
+            (1, false),
+            (2, false),
+            (2, true),
+            (3, false),
+            (3, true),
+        ];
+        assert_eq!(
+            kinds,
+            [&all[..], &[(4, false), (4, true)]].concat(),
+            "{found:?}"
+        );
+        assert!(clear > 100, "{clear}");
+    }
+
+    /// #2762: where DRC judges no clearance of two parts, `measure` names
+    /// none of copper's, and says why; and one part standing over another.
+    #[test]
+    fn two_parts_drc_never_judges_say_so() {
+        let file = json!({"defaults": {"component_spacing":
+            {"side_nm": MM, "end_nm": MM, "side_end_nm": MM, "vertical_nm": MM}}});
+        let rules = Rules::from_parts(
+            std::sync::Arc::new(super::super::preset::JLC_2L),
+            Some(serde_json::from_value(file).unwrap()),
+            Default::default(),
+        );
+        let size = (2 * MM, 2 * MM);
+        let mut s = board(20 * MM, 10 * MM);
+        s.courtyard("U1", (3 * MM, 3 * MM), size, false)
+            .span(2 * MM, 4 * MM);
+        s.courtyard("U2", (5100 * UM, 3 * MM), size, false)
+            .span(0, MM);
+        s.courtyard("U3", (3 * MM, 3 * MM), size, false);
+        s.courtyards.last_mut().unwrap().bottom = true;
+        s.smd("C8", "1", (3 * MM, 3 * MM), (MM, MM), Some("a"))
+            .relayer();
+        let c = crate::board::connect::connect("b", &s);
+        let m = |a: &str, b: &str| measure(&c, &s, &rules, a, b, None).unwrap()["closest"].clone();
+        for (a, b, why) in [
+            ("U1", "U3", "other_side"),
+            ("U1", "C8", "no_courtyard"),
+            ("U1", "U1", "one_part"),
+        ] {
+            let v = m(a, b);
+            assert_eq!(
+                v["clearance"],
+                json!({"value": 0, "source": "ryueda"}),
+                "{v}"
+            );
+            assert_eq!(v["no_clearance"], why, "{v}");
+            assert_eq!(v["under"], false, "{v}");
+        }
+        let v = m("U1", "U2");
+        assert_eq!(v["distance_nm"], 100 * UM, "{v}");
+        assert_eq!(v["under"], false, "{v}");
+        assert_eq!(v["rule_kind"], "courtyard_clearance", "{v}");
+        assert_eq!(
+            v["cleared_by_height"],
+            json!({"clearance": {"value": MM, "source": "board"}, "vertical_nm": MM}),
+            "{v}"
+        );
     }
 }
