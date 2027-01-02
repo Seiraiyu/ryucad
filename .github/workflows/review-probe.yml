@@ -1,0 +1,17 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  lens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: {fail-fast: false, matrix: {s: [1, 2, 3, 4, 5, 6]}}
+    env: {CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release -p ryukei --lib --no-run
+      - run: |
+          RV_SECS=1200 RV_FROM=${{ matrix.s }}0000000 cargo test --release -p ryukei --lib rv_lens -- --nocapture > out.txt; tail -4 out.txt
+          grep -c '^L EXCUSED' out.txt || true; grep -c '^L fault' out.txt || true; grep -c PANIC out.txt || true
+          echo "modes"; awk '$2=="EXCUSED"{print $5}' out.txt | sort | uniq -c; echo kinds; awk '$2=="EXCUSED"{print $4}' out.txt | sort | uniq -c
+          echo "deepest excused"; awk '$2=="EXCUSED"{for(i=1;i<=NF;i++){if($i=="deep")d=$(i+1);if($i=="far")f=$(i+1)} print (d>f?d:f), $0}' out.txt | sort -rn | head -15

@@ -1592,6 +1592,8 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet, m: &Meter) -> FaceMe
                 .filter(&kept)
                 .collect();
             if !left.is_empty() && shallow_lens(body, (a, b), &s, m) {
+                #[cfg(test)]
+                RV_HIT.with(|h| h.borrow_mut().push((a, b, (s.curve.point(s.range[0]), s.curve.point(s.range[1])))));
                 return Vec::new();
             }
             left
@@ -1606,6 +1608,9 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet, m: &Meter) -> FaceMe
         contacts,
     }
 }
+
+#[cfg(test)]
+thread_local!(static RV_HIT: std::cell::RefCell<Vec<(FaceId, FaceId, (crate::geom::Point3, crate::geom::Point3))>> = const { std::cell::RefCell::new(Vec::new()) });
 
 /// Whether a stretch and the faces' edges from its ends to a vertex they
 /// share bound an overlap certified shallower than the resolution, which
@@ -1806,6 +1811,88 @@ fn fault(a: FaceId, b: FaceId, meet: &FaceMeet) -> Option<Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Rv(u64);
+    impl Rv {
+        fn n(&mut self, m: u64) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 20) % m }
+        fn u(&mut self, a: f64, b: f64) -> f64 { a + (b - a) * self.n(1 << 40) as f64 / (1u64 << 40) as f64 }
+        fn log(&mut self, a: f64, b: f64) -> f64 { crate::math::exp(self.u(crate::math::ln(a), crate::math::ln(b))) }
+        fn dir(&mut self) -> Vector3 { loop { let v = Vector3::new(self.u(-1.0, 1.0), self.u(-1.0, 1.0), self.u(-1.0, 1.0)); let l = v.length(); if l < 1.0 && l > 0.1 { return v * (1.0 / l); } } }
+    }
+    /// The deepest sampled point of `x` under `y`'s outside, its foot inside `y`, near `v`: (within 20 um, within 1 mm).
+    fn rv_depth(body: &Body, x: FaceId, y: FaceId, v: Point3, lens: f64, g: &mut Rv) -> [f64; 2] {
+        let (sx, sy) = (&body.surfaces[body.faces[x].surface], &body.surfaces[body.faces[y].surface]);
+        let mut deep = [0.0f64; 2];
+        for i in 0..3000 {
+            let r = if i % 3 == 0 { g.log(2e-5, 1e-3) } else { g.log(lens * 0.03, lens * 4.0) };
+            let q = sx.project(v + g.dir() * r);
+            let uv = |q: (f64, f64)| crate::geom::Point2::new(q.0, q.1);
+            if point_in_face(body, x, uv(q.param)) != Ok(Place::Inside) { continue; }
+            let f = sy.project(q.point);
+            if f.distance > 0.2 * r.max(lens) { continue; }
+            if point_in_face(body, y, uv(f.param)) != Ok(Place::Inside) { continue; }
+            let Some(n) = sy.normal(f.param.0, f.param.1) else { continue };
+            let side = (q.point - f.point).dot(n.get()) * if body.faces[y].sense == crate::topo::Sense::Forward { 1.0 } else { -1.0 };
+            if side > 0.0 { let k = usize::from(i % 3 == 0); deep[k] = deep[k].max(side); }
+        }
+        deep
+    }
+    fn rv_one(seed: u64) -> Option<String> {
+        use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+        use crate::geom::UnitVector3;
+        let mut g = Rv(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1); for _ in 0..4 { g.n(2); }
+        let mm = 1e-3; let z = UnitVector3::exact(Vector3::new(0.0, 0.0, 1.0)).unwrap();
+        let at = |x: f64, y: f64, zz: f64, s: f64| Rigid::translation(Vector3::new(x, y, zz)).then_after(&Rigid::rotation(z, s));
+        let less = |body: &Body, tool: &Body, k: u128| boolean(OpKey(k), BooleanOp::Subtract, body, &[Tool { key: ToolKey(1), body: tool, place: Rigid::IDENTITY }]).ok().map(|b| b.0);
+        let pi = core::f64::consts::PI;
+        // A pocket whose rim on the top (z = 0) has radius `rim`, the seam toward `s`.
+        let pocket = |g: &mut Rv, key: u128, x: f64, rim: f64, s: f64| -> Option<(Body, &'static str)> {
+            let k = OpKey(key);
+            Some(match g.n(4) {
+                0 => (primitive::cylinder(k, rim, 3.0 * mm, &at(x, 0.0, -1.0 * mm, s)).ok()?.0, "cyl"),
+                1 => { let c = *[0.25, -0.25, 1.0, -1.0, 3.0].get(g.n(5) as usize)?; let (lo, hi) = (rim - c * mm, rim + c * mm); if lo < 0.05 * mm || hi < 0.05 * mm { return None; } (primitive::frustum(k, lo, hi, 2.0 * mm, &at(x, 0.0, -1.0 * mm, s)).ok()?.0, "cone") }
+                2 => { let h = g.u(-0.9, 0.9) * rim; (primitive::sphere(k, crate::math::sqrt(rim * rim + h * h), &at(x, 0.0, h, s)).ok()?.0, "ball") }
+                _ => { let b = g.u(0.1, 0.6) * rim; (primitive::torus(k, rim - b, b, &at(x, 0.0, 0.0, s)).ok()?.0, "ring") }
+            })
+        };
+        let slab = primitive::block(OpKey(1), 40.0 * mm, 40.0 * mm, 6.0 * mm, &at(-20.0 * mm, -20.0 * mm, -6.0 * mm, 0.0)).ok()?.0;
+        let (r1, r2) = (g.log(0.2, 6.0) * mm, g.log(0.1, 6.0) * mm); let gap = g.log(2e-10, 9e-9);
+        let (p1, n1) = pocket(&mut g, 2, 0.0, r1, 0.0)?; let turn = if g.n(2) == 0 { pi } else { 0.0 }; let (p2, n2) = pocket(&mut g, 3, r1 + r2 - gap, r2, turn)?;
+        let mut body = less(&less(&slab, &p1, 8)?, &p2, 9)?;
+        let near = Point3::new(r1, 0.0, 0.0);
+        let v = body.vertices().min_by(|a, b| body.vertices[*a].point.distance(near).total_cmp(&body.vertices[*b].point.distance(near)))?;
+        if body.vertices[v].point.distance(near) > 2e-6 { return None; }
+        let round: Vec<FaceId> = body.faces().filter(|&f| !matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_))).collect();
+        let (mut a, mut b) = (None, None);
+        for (i, &x) in round.iter().enumerate() { for &y in &round[i + 1..] { if shared_vertices(&body, x, y).contains(&v) { (a, b) = (Some(x), Some(y)); } } }
+        let (mut a, mut b) = (a?, b?); if g.n(2) == 0 { core::mem::swap(&mut a, &mut b); }
+        let mode = g.n(5); let (turn, shift) = match mode { 0 => (0.0, 0.0), 1 => (g.log(1e-6, 0.3), 0.0), 2 => (0.0, g.log(5e-10, 4e-8)), _ => (g.log(1e-5, 0.3), g.log(5e-10, 4e-8)) };
+        if mode > 0 {
+            let p = body.vertices[v].point.to_vector(); let axis = if g.n(3) == 0 { Vector3::new(0.0, if g.n(2) == 0 { 1.0 } else { -1.0 }, 0.0) } else { g.dir() };
+            let moved = Rigid::translation(p + g.dir() * shift).then_after(&Rigid::rotation(axis.normalize()?, turn)).then_after(&Rigid::translation(-p));
+            let s = body.faces[a].surface; body.surfaces[s] = body.surfaces[s].transformed(&moved);
+            let edges: std::collections::BTreeSet<EdgeId> = body.face_loops(a).flat_map(|l| body.loop_fins(l)).map(|f| body.fins[f].edge).collect();
+            let mut vs = std::collections::BTreeSet::new(); for e in edges { let c = body.edges[e].curve; body.curves[c] = body.curves[c].transformed(&moved); vs.extend([body.edges[e].start, body.edges[e].end]); }
+            vs.remove(&v); for w in vs { body.vertices[w].point = moved.apply_point(body.vertices[w].point); }
+        }
+        RV_HIT.with(|h| h.borrow_mut().clear());
+        // unmetered: a probe
+        let m = Meter::free(); let found = pair(&body, a, b, &m); let hits = RV_HIT.with(|h| core::mem::take(&mut *h.borrow_mut()));
+        let q = body.vertices[v].point; let excused = found.is_none() && !hits.is_empty();
+        let lens = hits.first().map_or(2e-6, |h| h.2.0.distance(q).max(h.2.1.distance(q)).max(1e-7));
+        let d = if excused || g.n(3) == 0 { let (x, y) = (rv_depth(&body, a, b, q, lens, &mut g), rv_depth(&body, b, a, q, lens, &mut g)); [x[0].max(y[0]), x[1].max(y[1])] } else { [-1e-9; 2] };
+        let all = if excused { check_intersections(&body).len().to_string() } else { "-".into() };
+        Some(format!("{} {seed} {n1}/{n2} mode{mode} r {:.2} {:.2} gap {:.1} turn {turn:.1e} shift {:.0} vtol {:.0} lens {:.2}um deep {:.1} far {:.1} all {all}", if excused { "EXCUSED" } else if found.is_none() { "clean" } else { "fault" }, r1 * 1e3, r2 * 1e3, gap * 1e9, shift * 1e9, body.vertices[v].tolerance.get() * 1e9, lens * 1e6, d[0] * 1e9, d[1] * 1e9))
+    }
+    #[test]
+    fn rv_lens() {
+        use rayon::prelude::*;
+        std::panic::set_hook(Box::new(|_| {}));
+        let v = |k: &str, d: u64| std::env::var(k).map_or(d, |v| v.parse().unwrap()); let (from, secs, t0) = (v("RV_FROM", 1), v("RV_SECS", 20), std::time::Instant::now()); let mut n = 0;
+        for c in 0..100_000u64 { let r: Vec<String> = (0..400).into_par_iter().filter_map(|i| std::panic::catch_unwind(|| rv_one(from + c * 400 + i)).unwrap_or_else(|_| Some(format!("PANIC {}", from + c * 400 + i)))).collect(); n += r.len(); for l in r { if !l.starts_with("clean") || l.contains("PANIC") { println!("L {l}") }; } if t0.elapsed().as_secs() > secs { break; } }
+        println!("{n} bodies");
+    }
+
     use crate::check::marked;
     use crate::geom::{Point3, Rigid, Vector3};
     use crate::name::OpKey;
