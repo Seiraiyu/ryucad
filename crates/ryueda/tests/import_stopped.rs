@@ -1,7 +1,7 @@
 //! An import stopped while it writes (#2933): killed at any moment, each
 //! file is whole, its record is there only with all it speaks of, and
-//! importing again finishes it with nothing left over, unless the kill
-//! came in the last moments, its design or a board already in place.
+//! importing again finishes it with nothing left over (#2954), unless a
+//! file it wrote was edited since.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -70,6 +70,169 @@ fn begun(root: &Path) -> bool {
     std::fs::read_dir(root.join("boards")).is_ok_and(|mut d| d.next().is_some())
 }
 
+/// The project an import stopped after `keep`'s files leaves, by their
+/// paths, over `empty`'s.
+fn stopped_with(
+    root: &Path,
+    empty: &BTreeMap<PathBuf, Vec<u8>>,
+    whole: &BTreeMap<PathBuf, Vec<u8>>,
+    keep: impl Fn(&Path) -> bool,
+) -> usize {
+    let mut kept = 0;
+    for (p, bytes) in empty.iter().chain(whole) {
+        if empty.contains_key(p) && empty[p] != *bytes || !empty.contains_key(p) && !keep(p) {
+            continue;
+        }
+        kept += usize::from(!empty.contains_key(p));
+        let at = root.join(p);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    kept
+}
+
+/// #2954: stopped with its blocks, its design or all but its record there,
+/// no command finished an import or cleared it.
+#[test]
+fn a_stopped_import_is_picked_up_and_an_edited_file_refuses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("kicad");
+    std::fs::create_dir(&src).unwrap();
+    let pro = source(&src).to_string_lossy().into_owned();
+    let root = dir.path().join("whole");
+    std::fs::create_dir(&root).unwrap();
+    assert!(ryueda(&root, &["init"]).wait().unwrap().success());
+    let empty = files(&root);
+    let import = |root: &Path, more: &[&str]| -> (bool, serde_json::Value) {
+        let args = [&["import", "design", pro.as_str()], more].concat();
+        let out = ryueda(root, &args).wait_with_output().unwrap();
+        let mut said: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
+        if out.status.success() {
+            said = said["result"].take();
+        }
+        (out.status.success(), said)
+    };
+    let (ok, said) = import(&root, &[]);
+    assert!(ok, "{said}");
+    assert!(said.get("resumed").is_none(), "{said}");
+    let whole = files(&root);
+    let record = Path::new("imports/ryu_demo.json");
+    let recorded = |f: &BTreeMap<PathBuf, Vec<u8>>| -> serde_json::Value {
+        serde_json::from_slice(&f[record]).unwrap()
+    };
+    let in_library = |p: &Path| p.starts_with("library");
+
+    // The step it was stopped after: some of its blocks' files, its first
+    // step's, its second's, and its library left out.
+    type Keep<'a> = (&'a str, Box<dyn Fn(&Path) -> bool + 'a>);
+    let half: BTreeSet<&PathBuf> = whole.keys().step_by(2).collect();
+    let last = |p: &Path| p.starts_with("imports") || p.components().count() == 1;
+    let lists = |p: &Path| p.starts_with("designs") || p.starts_with("presets");
+    let stops: [Keep; 4] = [
+        (
+            "half",
+            Box::new(|p| half.contains(&p.to_path_buf()) && !last(p)),
+        ),
+        ("content", Box::new(|p| !last(p) && !lists(p))),
+        ("design", Box::new(|p| !last(p))),
+        ("no-library", Box::new(|p| !last(p) && !in_library(p))),
+    ];
+    for (name, keep) in &stops {
+        let root = dir.path().join(name);
+        stopped_with(&root, &empty, &whole, keep);
+        let before = files(&root);
+        // Asked first: nothing is written.
+        let (ok, said) = import(&root, &["--dry-run"]);
+        assert!(ok, "{name}: {said}");
+        assert_eq!(files(&root), before, "{name}");
+        let (ok, said) = import(&root, &[]);
+        assert!(ok, "{name}: {said}");
+        // Library items there are reused, and said so beside.
+        let there = (before.keys()).filter(|p| !empty.contains_key(*p) && !in_library(p));
+        assert_eq!(said["resumed"]["already_there"], there.count(), "{name}");
+        let now = files(&root);
+        for p in now.keys().chain(whole.keys()) {
+            if p != record {
+                assert!(now.get(p) == whole.get(p), "{name}: {p:?}");
+            }
+        }
+        // The record is the whole import's, but for the library items.
+        let strip = |mut r: serde_json::Value| {
+            let written = r["written"].as_object_mut().unwrap();
+            written.retain(|p, _| !in_library(Path::new(p)));
+            r
+        };
+        assert_eq!(strip(recorded(&now)), strip(recorded(&whole)), "{name}");
+    }
+
+    // Edited since the stop: refused, each such file named, and nothing
+    // written, whether it is the design, a block's part or a drawing. The
+    // last was written over before.
+    let one = |folder: &str, inside: &str| -> PathBuf {
+        let mut found = whole
+            .keys()
+            .filter(|p| p.starts_with(folder) && p.components().any(|c| c.as_os_str() == inside));
+        found.next().expect("one").clone()
+    };
+    let design = (whole.keys())
+        .find(|p| p.starts_with("designs"))
+        .unwrap()
+        .clone();
+    let part = one("blocks", "components");
+    let drawing = one("boards", "drawings");
+    let block = (whole.keys())
+        .find(|p| p.ends_with("block.json"))
+        .unwrap()
+        .clone();
+    let cases: [(&str, Vec<&PathBuf>); 5] = [
+        ("e-design", vec![&design]),
+        ("e-part", vec![&part]),
+        ("e-drawing", vec![&drawing]),
+        ("e-block", vec![&block]),
+        ("e-two", vec![&drawing, &part]),
+    ];
+    for (name, edited) in &cases {
+        let root = dir.path().join(name);
+        stopped_with(&root, &empty, &whole, |p| !last(p));
+        for p in edited {
+            let text = std::fs::read_to_string(root.join(p)).unwrap();
+            std::fs::write(root.join(p), format!("{text}\n")).unwrap();
+        }
+        let before = files(&root);
+        let (ok, said) = import(&root, &[]);
+        assert!(!ok, "{name}: {said}");
+        assert_eq!(said["error"]["code"], "import_id_taken", "{name}: {said}");
+        let mut want: Vec<String> = (edited.iter())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+        want.sort();
+        assert_eq!(
+            said["error"]["details"]["files"],
+            serde_json::json!(want),
+            "{name}"
+        );
+        assert_eq!(files(&root), before, "{name}");
+    }
+
+    // A library item edited since: kept, and named with what reads it.
+    let root = dir.path().join("e-library");
+    stopped_with(&root, &empty, &whole, |p| !last(p));
+    let symbol = (whole.keys())
+        .find(|p| p.starts_with("library/symbols"))
+        .unwrap();
+    let mut v: serde_json::Value = serde_json::from_slice(&whole[symbol]).unwrap();
+    v["description"] = "edited".into();
+    std::fs::write(root.join(symbol), v.to_string()).unwrap();
+    let before = files(&root);
+    let (ok, said) = import(&root, &[]);
+    assert!(!ok, "{said}");
+    let named = said["error"]["details"]["files"].as_array().unwrap();
+    let symbol = symbol.to_string_lossy().replace('\\', "/");
+    assert!(named.iter().any(|f| *f == symbol.as_str()), "{said}");
+    assert_eq!(files(&root), before);
+}
+
 #[test]
 fn an_import_killed_as_it_writes_never_looks_whole_and_runs_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -128,18 +291,10 @@ fn an_import_killed_as_it_writes_never_looks_whole_and_runs_again() {
             stopped += 1;
             let again = ryueda(&root, &import).wait_with_output().unwrap();
             let said = String::from_utf8_lossy(&again.stdout);
-            // Stopped in the last moments, its design or boards are there:
-            // refused, as any import whose IDs are taken.
-            let taken = |p: &PathBuf| {
-                !empty.contains_key(p)
-                    && (["designs", "presets", "imports"].iter()).any(|d| p.starts_with(d))
-                    || p.ends_with("board.json")
-                    || p.ends_with("block.json")
-            };
-            if left.keys().any(taken) {
-                let codes = ["import_id_taken", "import_exists"];
-                let refused = codes.iter().any(|c| said.contains(c));
-                assert!(again.status.success() || refused, "round {round}: {said}");
+            // Only a record there already refuses it: what the record
+            // speaks of is then all there.
+            if left.contains_key(record) {
+                assert!(said.contains("import_exists"), "round {round}: {said}");
                 continue;
             }
             assert!(again.status.success(), "round {round}: {said}");

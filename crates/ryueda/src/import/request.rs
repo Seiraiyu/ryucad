@@ -323,9 +323,9 @@ pub fn design_with(
     // A cancel is taken between every phase before the write (#2113):
     // the plan, via-in-pad and findings can outlast the read.
     job.check()?;
-    let mut planned = {
+    let (mut planned, already) = {
         let _s = crate::profile::stage("import.plan");
-        super::write::plan(session, &name, &model, &opts)?
+        super::write::plan_first(session, &name, &model, &opts)?
     };
     job.check()?;
     let built = {
@@ -433,7 +433,7 @@ pub fn design_with(
     notes
         .notes
         .extend(super::areas::texts_said(&planned.texts, &BTreeMap::new()));
-    Ok(json!({
+    let mut answer = json!({
         "name": name,
         "source": model.kind,
         "dry_run": ask.dry_run,
@@ -452,7 +452,12 @@ pub fn design_with(
         },
         "notes": notes.notes_json(),
         "faults": crate::fault::list(&faults),
-    }))
+    });
+    // A stopped import picked up (#2954): its files that were there.
+    if already > 0 {
+        answer["resumed"] = json!({"already_there": already});
+    }
+    Ok(answer)
 }
 
 /// `import.design`: the reader its format's.

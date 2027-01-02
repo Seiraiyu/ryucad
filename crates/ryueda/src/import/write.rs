@@ -45,6 +45,12 @@ pub struct Planned {
     /// The planned drawings in the outlines of their own nets' pours,
     /// till `import::areas::add_nothing` judges them.
     pub(crate) in_pours: Vec<super::areas::InPour>,
+    /// Each derived ID something holds already (`import_id_taken`): the
+    /// caller refuses them, or finds them this import's own ([`plan_first`]).
+    taken: Vec<Error>,
+    /// Library files an item was drawn differently from, and so was
+    /// placed beside.
+    beside: Vec<String>,
     /// The planned copper texts whose outline here isn't the source's, and
     /// what `import::areas::clear_texts` made of each.
     pub(crate) texts: Vec<super::areas::Text>,
@@ -112,6 +118,87 @@ pub fn plan_over(
     opts: &Options,
     base: &Writes,
 ) -> Result<Planned> {
+    let mut out = plan_taking(session, name, m, opts, base)?;
+    if out.taken.is_empty() {
+        Ok(out)
+    } else {
+        Err(out.taken.swap_remove(0))
+    }
+}
+
+/// [`plan`] for a first import, with how many of its files are there
+/// already. An import stopped before its record (#2933) leaves files that
+/// no command finished or cleared (#2954). Without a record, a file that is
+/// byte for byte what this import writes is its own; one that isn't refuses
+/// it all, every such file named, so a file edited since is never written
+/// over or taken into the record.
+pub fn plan_first(
+    session: &Session,
+    name: &Id,
+    m: &Import,
+    opts: &Options,
+) -> Result<(Planned, usize)> {
+    let mut out = plan_taking(session, name, m, opts, &Writes::default())?;
+    let files = session.files();
+    let mut own = 0;
+    let mut differ: BTreeSet<String> = BTreeSet::new();
+    for (path, text) in final_state(&out.writes) {
+        match (files.get(&path), text) {
+            (Some(now), Some(text)) if now[..] == *text.as_bytes() => own += 1,
+            (Some(_), Some(_)) => {
+                differ.insert(path);
+            }
+            _ => {}
+        }
+    }
+    if differ.is_empty() {
+        return Ok((out, own));
+    }
+    // A library item edited since the stop: what names it differs by it.
+    differ.extend(std::mem::take(&mut out.beside));
+    // The object whose own file differs, if one's does.
+    let named = out.taken.into_iter().find(|e| {
+        let path = e.details.get("path").and_then(|p| p.as_str());
+        path.is_some_and(|p| differ.contains(p))
+    });
+    let first = named.unwrap_or_else(|| {
+        let path = differ.first().expect("one differs");
+        Error::new(
+            Code::ImportIdTaken,
+            format!("{path} exists and isn't this import's: the source would write it"),
+        )
+        .with("path", path)
+    });
+    Err(first.with("files", differ.into_iter().collect::<Vec<_>>()))
+}
+
+/// [`plan_over`], the IDs taken kept in the plan instead of refused.
+fn plan_taking(
+    session: &Session,
+    name: &Id,
+    m: &Import,
+    opts: &Options,
+    base: &Writes,
+) -> Result<Planned> {
+    let mut out = Planned {
+        writes: base.clone(),
+        ..Planned::default()
+    };
+    match plan_into(session, name, m, opts, base, &mut out) {
+        Ok(()) => Ok(out),
+        // What is taken comes before what followed from it.
+        Err(e) => Err(out.taken.into_iter().next().unwrap_or(e)),
+    }
+}
+
+fn plan_into(
+    session: &Session,
+    name: &Id,
+    m: &Import,
+    opts: &Options,
+    base: &Writes,
+    out: &mut Planned,
+) -> Result<()> {
     let base_project;
     let p = if base.0.is_empty() {
         session.project()
@@ -120,39 +207,27 @@ pub fn plan_over(
         &base_project
     };
     let lib = p.library(SELF)?;
-    let mut out = Planned {
-        writes: base.clone(),
-        ..Planned::default()
-    };
     {
         let _s = crate::profile::stage("import.plan.library");
-        plan_library(lib, m, &mut out)?;
+        plan_library(lib, m, out)?;
     }
     if let Some(d) = &m.design {
         {
             let _s = crate::profile::stage("import.plan.design");
-            plan_design(
-                p,
-                session.project(),
-                name,
-                d,
-                &m.footprint_names,
-                opts,
-                &mut out,
-            )?;
+            plan_design(p, session.project(), name, d, &m.footprint_names, opts, out)?;
         }
         {
             let _s = crate::profile::stage("import.plan.layouts");
-            plan_layouts(session, name, d, opts, &mut out)?;
+            plan_layouts(session, name, d, opts, out)?;
         }
         if !m.boards.is_empty() {
             let _s = crate::profile::stage("import.plan.boards");
-            plan_boards(session, name, d, m, opts, &mut out)?;
-            super::areas::clear_texts(session, &mut out)?;
-            super::areas::add_nothing(session, &mut out)?;
+            plan_boards(session, name, d, m, opts, out)?;
+            super::areas::clear_texts(session, out)?;
+            super::areas::add_nothing(session, out)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// A plan's writes folded to the last per path (`None` deletes).
@@ -314,7 +389,7 @@ fn plan_boards(
         // an update kept as ours (a track whose source changed key, as
         // Altium's content-keyed tracks do) is still this import's board.
         if after.boards.get(&bid).is_some_and(|b| b.board.item.is_ok()) {
-            return Err(taken(&bid, bk, &bf::board_path(&bid)));
+            out.taken.push(taken(&bid, bk, &bf::board_path(&bid)));
         }
         let preset_name = if n == 0 {
             name.to_string()
@@ -323,13 +398,18 @@ fn plan_boards(
         };
         let preset_id = Id::parse(&preset_name, "preset")?;
         if after.presets.contains_key(&preset_id) || preset::by_name(&preset_name).is_some() {
-            return Err(Error::new(
+            let e = Error::new(
                 Code::ImportIdTaken,
                 format!("the project has a preset {preset_name} already"),
             )
             .with("id", &preset_name)
             .with("kind", "preset")
-            .with("key", &bk.key));
+            .with("key", &bk.key);
+            // A built-in one has no file that could be this import's.
+            if preset::by_name(&preset_name).is_some() {
+                return Err(e);
+            }
+            out.taken.push(e);
         }
         let mut pr = b.preset.clone();
         pr.name = std::borrow::Cow::Owned(preset_name.clone());
@@ -669,27 +749,28 @@ fn plan_design(
             .rails
             .iter()
             .find(|(_, l)| l.item.as_ref().is_ok_and(|x| x.name == *r));
+        let key = Key::new("rail", r.clone());
+        let fresh = conn::Rail {
+            name: r.clone(),
+            class: None,
+            voltage: None,
+            current: None,
+            impedance: None,
+            tags: BTreeSet::new(),
+        };
+        // Unchanged since this import wrote it and was stopped: its own
+        // (#2954), not joined.
+        let own = (p.conn.rails.get(&id_of(name, &key)))
+            .is_some_and(|l| l.item.as_ref().is_ok_and(|x| *x == fresh));
         let id = match held {
-            Some((id, _)) => id.clone(),
-            None => {
-                let key = Key::new("rail", r.clone());
+            Some((id, _)) if !own => id.clone(),
+            _ => {
                 let id = id_for(&key);
                 let path = top_path(conn::RAILS, &id);
-                if p.conn.rails.contains_key(&id) {
-                    return Err(taken(&id, &key, &path));
+                if !own && p.conn.rails.contains_key(&id) {
+                    out.taken.push(taken(&id, &key, &path));
                 }
-                out.writes.put(
-                    path,
-                    &conn::Rail {
-                        name: r.clone(),
-                        class: None,
-                        voltage: None,
-                        current: None,
-                        impedance: None,
-                        tags: BTreeSet::new(),
-                    },
-                    conn::RAIL_KIND,
-                );
+                out.writes.put(path, &fresh, conn::RAIL_KIND);
                 id
             }
         };
@@ -702,23 +783,23 @@ fn plan_design(
             .classes
             .iter()
             .find(|(_, l)| l.item.as_ref().is_ok_and(|x| x.name == *c));
+        let key = Key::new("class", c.clone());
+        let fresh = conn::Class {
+            name: c.clone(),
+            description: description.clone(),
+        };
+        // As a rail's.
+        let own = (p.conn.classes.get(&id_of(name, &key)))
+            .is_some_and(|l| l.item.as_ref().is_ok_and(|x| *x == fresh));
         let id = match held {
-            Some((id, _)) => id.clone(),
-            None => {
-                let key = Key::new("class", c.clone());
+            Some((id, _)) if !own => id.clone(),
+            _ => {
                 let id = id_for(&key);
                 let path = top_path(conn::CLASSES, &id);
-                if p.conn.classes.contains_key(&id) {
-                    return Err(taken(&id, &key, &path));
+                if !own && p.conn.classes.contains_key(&id) {
+                    out.taken.push(taken(&id, &key, &path));
                 }
-                out.writes.put(
-                    path,
-                    &conn::Class {
-                        name: c.clone(),
-                        description: description.clone(),
-                    },
-                    conn::CLASS_KIND,
-                );
+                out.writes.put(path, &fresh, conn::CLASS_KIND);
                 id
             }
         };
@@ -779,7 +860,7 @@ fn plan_design(
         let id = of(k);
         let path = format!("library/{}/{id}.json", crate::harness::FOLDER);
         if p.library(SELF).is_ok_and(|l| l.harnesses.contains_key(&id)) {
-            return Err(taken(&id, k, &path));
+            out.taken.push(taken(&id, k, &path));
         }
         out.writes.put(
             path,
@@ -805,7 +886,7 @@ fn plan_design(
     out.objects.insert(design_key.clone(), design_id.clone());
     let path = top_path(conn::DESIGNS, &design_id);
     if p.conn.designs.contains_key(&design_id) {
-        return Err(taken(&design_id, &design_key, &path));
+        out.taken.push(taken(&design_id, &design_key, &path));
     }
     out.writes.put(
         path,
@@ -829,7 +910,7 @@ fn plan_design(
             .get(&bid)
             .is_some_and(|b| b.block.item.is_ok())
         {
-            return Err(taken(&bid, bk, &block_path(&bid)));
+            out.taken.push(taken(&bid, bk, &block_path(&bid)));
         }
         out.writes.put(
             block_path(&bid),
@@ -1058,6 +1139,10 @@ fn place_items<T>(
         }
         let (id, write) = found.expect("some ID is free");
         if differs {
+            if write {
+                let first = Id::parse(&base, "library object").expect("readable IDs are IDs");
+                out.beside.push(lib.path(kind, &first));
+            }
             out.notes.push(
                 Note::warning(
                     Code::ImportSymbolDiffers,
