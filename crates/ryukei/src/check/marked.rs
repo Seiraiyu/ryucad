@@ -42,11 +42,14 @@ pub(crate) type Had<'a> = dyn Fn(EdgeId) -> Vec<(usize, FaceId)> + Sync + 'a;
 
 /// The first two faces found at fault beside `edges` (see the module), or
 /// that can't be checked. For a body that passes
-/// [`super::check_topology`]. A halted meter answers a fault: its caller
-/// is refused either way.
+/// [`super::check_topology`]. An outline that only comes within its
+/// tolerance of itself is a fault where `strict`, and so is a pair found
+/// crossing near `edges` alone; otherwise, what the whole check finds. A
+/// halted meter answers a fault: its caller is refused either way.
 pub(crate) fn first_fault_beside(
     body: &Body,
     edges: &[EdgeId],
+    strict: bool,
     had: &Had,
     m: &Meter,
 ) -> Option<(FaceId, FaceId)> {
@@ -68,8 +71,15 @@ pub(crate) fn first_fault_beside(
         .map(|&(_, j)| faces[j])
         .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
         .collect();
-    if let Some(at) = first_crossed(body, &flat, true, had, m) {
-        return Some(at);
+    let outline = first_crossed(body, &flat, m, |m, f| {
+        if strict {
+            outline_crosses(body, f, true, had, m)
+        } else {
+            outline_passes_through(body, f, m).map(|[_, e]| e)
+        }
+    });
+    if outline.is_some() {
+        return outline;
     }
     let index = |f: FaceId| faces.binary_search(&f).ok();
     let pairs: BTreeSet<(usize, usize)> = near
@@ -90,8 +100,12 @@ pub(crate) fn first_fault_beside(
         .collect();
     let check = |m: &Meter, i: usize, j: usize| {
         let region = common(&boxes[i], &boxes[j]);
-        pair_over(body, faces[i], faces[j], &region, m)
-            .unwrap_or_else(|| pair(body, faces[i], faces[j], m))
+        match pair_over(body, faces[i], faces[j], &region, m) {
+            // Cut short by the region, a curve at a touch may look a
+            // crossing where the whole check sees none (#2939).
+            Some(verdict) if strict || verdict.is_none() => verdict,
+            _ => pair(body, faces[i], faces[j], m),
+        }
     };
     let fault = m
         .par_map(&pairs, |m, &(i, j)| check(m, i, j))
@@ -121,22 +135,22 @@ pub(crate) fn first_outline_fault(
         .flat_map(|&e| faces_of(body, e))
         .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
         .collect();
-    first_crossed(body, &flat, false, had, m)
+    first_crossed(body, &flat, m, |m, f| {
+        outline_crosses(body, f, false, had, m)
+    })
 }
 
-/// The first of the flat faces `flat` whose outline crosses itself.
+/// The first of the flat faces `flat` whose outline crosses itself at an
+/// edge, as `crossed` has it, and the face over that edge.
 fn first_crossed(
     body: &Body,
     flat: &BTreeSet<FaceId>,
-    pinches: bool,
-    had: &Had,
     m: &Meter,
+    crossed: impl Fn(&Meter, FaceId) -> Option<EdgeId> + Sync,
 ) -> Option<(FaceId, FaceId)> {
     let flat: Vec<FaceId> = flat.iter().copied().collect();
     let (f, e) = m
-        .par_map(&flat, |m, &f| {
-            outline_crosses(body, f, pinches, had, m).map(|e| (f, e))
-        })
+        .par_map(&flat, |m, &f| crossed(m, f).map(|e| (f, e)))
         .into_iter()
         .flatten()
         .next()?;
