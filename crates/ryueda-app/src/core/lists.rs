@@ -1088,6 +1088,7 @@ mod tests {
         let mut linted = b.clone();
         linted.lint = Some(crate::core::board::Lint {
             score: 90,
+            leaves_out: Vec::new(),
             findings: vec![finding("l1", "pcb_jog", &["b:track/t1"], false)].into(),
         });
         let (_, rows) = group(&linted);

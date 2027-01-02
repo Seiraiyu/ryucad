@@ -765,6 +765,7 @@ mod tests {
         let board = w.board.as_mut().unwrap().scene.as_mut().unwrap();
         board.lint = Some(crate::core::board::Lint {
             score: 90,
+            leaves_out: Vec::new(),
             findings: vec![lint].into(),
         });
         w.findings.check(&json!({"files": (0..400).map(|i| json!({

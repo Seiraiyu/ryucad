@@ -22593,6 +22593,8 @@ fn pours_from_the_cli() {
         p.ok(&args);
     }
     let id = breakout_board::BOARD;
+    let d = p.ok(&["--dry-run", "board", "rules", "set", id, "clearance=0.2mm"]);
+    assert!(d["lint"].get("leaves_out").is_none(), "no pour: {d}");
     let a = p.ok(&[
         "board", "pour", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--whole", "--id",
         "gnd",
@@ -22600,6 +22602,9 @@ fn pours_from_the_cli() {
     assert_eq!(a["pours"][0]["reference"], format!("{id}:pour/gnd"), "{a}");
     let errors = a["drc"]["errors"].as_u64().unwrap();
     assert_eq!(errors, 0, "the plane is DRC clean: {a}");
+    // Its score says it doesn't count the pour's necks (#2793).
+    let left = a["lint"]["leaves_out"][0].as_str().unwrap();
+    assert!(left.starts_with("pcb_plane_fragmented: "), "{a}");
     let s = p.ok(&["board", "show", id, "--pours"]);
     let gnd = &s["pours"][0];
     assert!(

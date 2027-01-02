@@ -735,6 +735,7 @@ pub(crate) fn with_lint(
         })
         .collect();
     a.result["lint"] = json!({"score": sums.score.value, "findings": findings});
+    sums.say_left_out(&mut a.result["lint"]);
     a
 }
 

@@ -60,6 +60,8 @@ pub struct Finding {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Lint {
     pub score: i64,
+    /// What the score doesn't count that `board lint`'s does (#2793).
+    pub leaves_out: Vec<String>,
     pub findings: Counted<Vec<Finding>>,
 }
 
@@ -73,6 +75,7 @@ impl Lint {
     fn checked(&mut self, v: &Value) {
         if let Some(n) = v["score"].as_i64() {
             self.score = n;
+            self.leaves_out = strings(&v["leaves_out"]);
         }
         moved(&mut self.findings, v);
         // As the scene lists them.
@@ -848,6 +851,7 @@ impl Board {
             import_rounding: rounding(v),
             lint: v["lint"].is_object().then(|| Lint {
                 score: v["lint"]["score"].as_i64().unwrap_or(0),
+                leaves_out: strings(&v["lint"]["leaves_out"]),
                 findings: each(&v["lint"]["findings"], parse_finding).into(),
             }),
             unplaced: strings(&v["unplaced"]),

@@ -1346,18 +1346,24 @@ pub(crate) fn mandatory(
     out
 }
 
+/// Whether no preference leaves rule `n` on anywhere.
+fn always_off(lints: &Lints, n: &str) -> bool {
+    (lints.severity(n).0.iter()).all(|o| o.value == Severity::Off)
+}
+
+/// What [`Sums`] don't count that [`lint`] does, each by its rule (#2793).
+fn left_out(c: &BoardCheck, lints: &Lints) -> Option<&'static str> {
+    (!always_off(lints, &name(Code::PcbPlaneFragmented)) && planes::looks_for_necks(c, lints))
+        .then_some("pcb_plane_fragmented: pours' narrow necks, which only `board lint` looks for")
+}
+
 /// Adds the fills' necks to `pcb_plane_fragmented`: each a unit of its
 /// pour's finding, which a pour in one piece gets for them.
 fn add_necks(c: &BoardCheck, lints: &Lints, prices: &Prices, all: &mut Vec<Finding>) {
     let board = prices.of.board();
     let code = Code::PcbPlaneFragmented;
     let n = name(code);
-    if lints
-        .severity(&n)
-        .0
-        .iter()
-        .all(|o| o.value == Severity::Off)
-    {
+    if always_off(lints, &n) {
         return;
     }
     let least = lints.param(&n, "neck_min_nm");
@@ -1536,10 +1542,12 @@ fn at_price(mut f: Finding, points: i64, severity: Severity) -> Finding {
 /// What a write's lint delta is judged from: a check's lint, held by
 /// pointer and only summed, without the fills' necks (too slow for every
 /// write, so a delta never counts them). Its score is therefore the
-/// board's as a write sees it; `board lint` answers the whole one.
+/// board's as a write sees it, and says what it leaves out; `board lint`
+/// answers the whole one.
 #[derive(Clone, Debug)]
 pub struct Sums {
     pub score: Score,
+    left_out: Option<&'static str>,
     /// Every finding priced, by ID, those a preference turns off too: they
     /// are left out of what is said, and needn't be priced again.
     found: std::sync::Arc<[Sum]>,
@@ -1665,6 +1673,10 @@ impl Sums {
         }
         assert_eq!(self.found.len(), fresh.found.len(), "kept lint sums");
         assert_eq!(self.score, fresh.score, "the kept lint sums' score");
+        assert_eq!(
+            self.left_out, fresh.left_out,
+            "what the kept sums leave out"
+        );
     }
 
     /// `c`'s findings summed: those in `was` by pointer, and about nothing
@@ -1744,6 +1756,7 @@ impl Sums {
             .collect();
         Sums {
             score: Score::of(points, parts.len(), lints.normalise_per()),
+            left_out: left_out(c, lints),
             found: found.into(),
         }
     }
@@ -1758,10 +1771,18 @@ impl Sums {
         self.on().map(Sum::priced).collect()
     }
 
+    /// Says in `v`, whose `score` is these sums', what that leaves out.
+    pub(crate) fn say_left_out(&self, v: &mut Value) {
+        if let Some(what) = self.left_out {
+            v["leaves_out"] = json!([what]);
+        }
+    }
+
     /// Whether `other` has the same findings and score.
     pub fn same(&self, other: &Sums) -> bool {
         let id = |s: &'_ Sum| s.finding.id.clone();
         self.score == other.score
+            && self.left_out == other.left_out
             && (std::sync::Arc::ptr_eq(&self.found, &other.found)
                 || self.on().map(id).eq(other.on().map(id)))
     }
@@ -1782,13 +1803,15 @@ impl Sums {
             }
         }
         removed.extend(was.map(|w| w.finding.id.as_str()));
-        moved(
+        let mut v = moved(
             &self.score,
             before.map(|b| &b.score),
             &added.iter().collect::<Vec<_>>(),
             &removed,
             cut,
-        )
+        );
+        self.say_left_out(&mut v);
+        v
     }
 }
 
