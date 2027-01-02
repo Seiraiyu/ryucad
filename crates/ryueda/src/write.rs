@@ -309,10 +309,10 @@ fn commit_judged(
         .collect();
     let writing = crate::profile::stage("write_files");
     crate::source::plan_writes(written.iter().map(|p| path_of(&root, p)));
-    for (path, bytes) in &blobs {
-        write_atomic(&path_of(&root, path), bytes)?;
-    }
-    put_files(&root, writes.0)?;
+    // A path's last write is the one made, a text's over a blob's.
+    let all = (blobs.into_iter().map(|(p, b)| (p, Some(Bytes::Blob(b)))))
+        .chain(writes.0.into_iter().map(|(p, t)| (p, t.map(Bytes::Text))));
+    put_files(&root, ordered(all))?;
     drop(writing);
     session.phase("write.files", t.elapsed());
     let t = std::time::Instant::now();
@@ -325,48 +325,93 @@ fn commit_judged(
     adopted.map(|_| laid)
 }
 
-/// Puts `writes` on disk: each path's last write (`None` deletes). Many
-/// at once are written in parallel (a design import's thousands: 6.5 s of
-/// osm-l-bmc-som's 12,000 files one after another, ryueda 11.B); the first
-/// error by path is the one given.
-fn put_files(root: &Path, writes: Vec<(String, Option<String>)>) -> Result<()> {
-    let last: BTreeMap<String, Option<String>> = writes.into_iter().collect();
-    let put = |(path, text): (&String, &Option<String>)| -> Result<()> {
+/// What a write puts in a file: a document's text, or a model's or
+/// image's bytes.
+enum Bytes {
+    Text(String),
+    Blob(Arc<[u8]>),
+}
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Bytes::Text(t) => t.as_bytes(),
+            Bytes::Blob(b) => b,
+        }
+    }
+}
+
+/// From how many files on a write's are put down together (a design
+/// import's thousands), not one after another.
+const TOGETHER: usize = 256;
+
+/// Puts `writes`, as [`ordered`] gives them, on disk (`None` deletes).
+///
+/// Many at once are written side by side, each step of the order done
+/// before the next begins: a write cut short leaves no file that lists
+/// others, nor an import's record, before all it speaks of. Where each
+/// file's write would wait on the disk, a step's wait together
+/// ([`crate::source::write_batch`], #2933: BeagleBone's 96,093 files took
+/// 103 s one wait each); under a daemon, which syncs behind, none waits.
+/// Either way a file somebody saves meanwhile is kept (#2747), and the
+/// first error by path of the first step that fails is the one given.
+fn put_files<B: AsRef<[u8]> + Sync>(root: &Path, writes: Vec<(String, Option<B>)>) -> Result<()> {
+    use rayon::prelude::*;
+    let put = |(path, bytes): &(String, Option<B>)| -> Result<()> {
         let at = path_of(root, path);
-        match text {
-            Some(t) => write_atomic(&at, t),
+        match bytes {
+            Some(b) => write_atomic(&at, b),
             None if at.exists() => crate::activity::remove_file(root, &at),
             None => Ok(()),
         }
     };
-    if last.len() < 256 {
-        return last.iter().try_for_each(put);
+    if writes.len() < TOGETHER {
+        return writes.iter().try_for_each(put);
     }
-    use rayon::prelude::*;
-    let done: Vec<Result<()>> = last.par_iter().map(put).collect();
-    done.into_iter().collect()
+    for step in writes.chunk_by(|a, b| rank(a) == rank(b)) {
+        if step[0].1.is_none() || crate::source::defers_syncs() {
+            let done: Vec<Result<()>> = step.par_iter().map(put).collect();
+            done.into_iter().collect::<Result<()>>()?;
+        } else {
+            let files: Vec<(std::path::PathBuf, &[u8])> = step
+                .iter()
+                .filter_map(|(p, b)| Some((path_of(root, p), b.as_ref()?.as_ref())))
+                .collect();
+            crate::source::write_batch(&files)?;
+        }
+    }
+    Ok(())
 }
 
-/// `writes` in the order `keep` puts them on disk (ryueda 15.B): each
-/// path's last write, then content files, index files
-/// (`activity::is_index`), the root's, and deletions last, each group by
-/// path. A crash part way leaves complete files: at worst content no
-/// index lists yet, which `doctor` reports and the write again finishes.
-pub(crate) fn ordered(writes: crate::session::DryWrites) -> crate::session::DryWrites {
-    let last: BTreeMap<String, Option<Arc<[u8]>>> = writes.into_iter().collect();
-    let rank = |p: &str, b: &Option<Arc<[u8]>>| -> u8 {
-        let index = crate::activity::is_index(p);
-        let root = !p.contains('/');
-        match (b.is_some(), index, root) {
-            (true, false, _) => 0,
-            (true, true, false) => 1,
-            (true, true, true) => 2,
-            (false, false, _) => 3,
-            (false, true, _) => 4,
-        }
-    };
+/// The step a file is written in (ryueda 15.B): content files; the files
+/// that list them (`activity::is_index`), and designs and presets, whose
+/// being there refuses an import its IDs; the root's and an import's
+/// record (#2933); then deletions, the files that list others last.
+fn rank<B>((p, b): &(String, Option<B>)) -> u8 {
+    let dir = p.split_once('/').map(|(d, _)| d);
+    let claims = [conn::DESIGNS, crate::board::preset::PRESETS];
+    let index = crate::activity::is_index(p);
+    let last = dir.is_none_or(|d| d == crate::import::record::IMPORTS);
+    let second = index || (b.is_some() && dir.is_some_and(|d| claims.contains(&d)));
+    match (b.is_some(), second, last) {
+        (true, _, true) => 2,
+        (true, false, false) => 0,
+        (true, true, false) => 1,
+        (false, false, _) => 3,
+        (false, true, _) => 4,
+    }
+}
+
+/// `writes` in the order they are put on disk (ryueda 15.B): each path's
+/// last write, by [`rank`], each step by path. A crash part way leaves
+/// complete files: at worst content no index lists yet, which `doctor`
+/// reports and the write again finishes.
+pub(crate) fn ordered<B>(
+    writes: impl IntoIterator<Item = (String, Option<B>)>,
+) -> Vec<(String, Option<B>)> {
+    let last: BTreeMap<String, Option<B>> = writes.into_iter().collect();
     let mut v: Vec<_> = last.into_iter().collect();
-    v.sort_by_key(|(p, b)| rank(p, b));
+    v.sort_by_key(rank);
     v
 }
 
@@ -383,17 +428,7 @@ pub fn keep(session: &mut Session) -> Result<()> {
     let written: Vec<String> = writes.iter().map(|(p, _)| p.clone()).collect();
     let writing = crate::profile::stage("write_files");
     crate::source::plan_writes(written.iter().map(|p| path_of(&root, p)));
-    let put = (|| -> Result<()> {
-        for (path, text) in ordered(writes) {
-            let at = path_of(&root, &path);
-            match text {
-                Some(b) => write_atomic(&at, &b[..])?,
-                None if at.exists() => crate::activity::remove_file(&root, &at)?,
-                None => {}
-            }
-        }
-        Ok(())
-    })();
+    let put = put_files(&root, ordered(writes));
     drop(writing);
     if let Err(e) = put {
         // Part way (ryueda 15.B): the session takes in what is on disk, so
@@ -825,6 +860,46 @@ mod tests {
     }
 
     use super::*;
+
+    /// A step of many files that fails part way (#2933) leaves the steps
+    /// after it unwritten: no file that lists others, no record, and no
+    /// temporary; what was there stays.
+    #[test]
+    fn a_step_that_fails_leaves_the_files_that_list_its_own_unwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let all = || {
+            let part = |k: usize| format!("blocks/b/components/c{k:03}.json");
+            let w = |p: String| (p, Some("{}".to_owned()));
+            let mut all: Vec<_> = (0..TOGETHER).map(|k| w(part(k))).collect();
+            all.push(w("blocks/b/block.json".into()));
+            all.push(w("imports/d.json".into()));
+            all.push(("blocks/old/block.json".into(), None));
+            ordered(all)
+        };
+        std::fs::create_dir_all(root.join("blocks/old")).unwrap();
+        std::fs::write(root.join("blocks/old/block.json"), "old").unwrap();
+        // A folder that isn't empty where a file goes: no rename replaces it.
+        let blocked = root.join("blocks/b/components/c100.json");
+        std::fs::create_dir_all(blocked.join("x")).unwrap();
+        let e = put_files(root, all()).unwrap_err();
+        assert!(e.details["path"].to_string().contains("c100"), "{e:?}");
+        assert!(!root.join("blocks/b/block.json").exists());
+        assert!(!root.join("imports").exists());
+        assert!(root.join("blocks/old/block.json").exists());
+        let left = std::fs::read_dir(root.join("blocks/b/components")).unwrap();
+        let temporary = |n: String| crate::source::is_temporary(&n);
+        assert!(
+            !left
+                .flatten()
+                .any(|e| temporary(e.file_name().to_string_lossy().into()))
+        );
+        // And done once it can be.
+        std::fs::remove_dir_all(&blocked).unwrap();
+        put_files(root, all()).unwrap();
+        assert!(root.join("imports/d.json").exists() && blocked.is_file());
+        assert!(!root.join("blocks/old").exists());
+    }
 
     /// A dry write of model files (bytes) is judged and previewed, and
     /// kept only by `keep` (ryueda 15.A): no refusal, nothing on disk.
