@@ -193,7 +193,7 @@ The design is document 551 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The rule.** `layout::Grower` places a closed edge by whether its end comes just before its start about the vertex or just after. The other rim's two ends can lie between them both ways while that rim isn't placed yet. Where the whole rotation answers neither, it is judged by the ends already placed. The whole rotation is still asked first, so everything built before has the bits it had.
 - **Still refused.** A pin inside the hole with its side on the wall: the two would meet along a line alone. `NonManifold`, with a place on that line.
 - **Tested.** `tests/touching_pins.rs`: one to three pins against a cylinder's, a cone's and a torus's wall, touching or a few nanometres either side, by volume, `check` and the self-intersection check. Against the kernel before, on 10,368 cuts, unites and intersections of pins in and beside a hole, 8,512 bodies were the same bit for bit, 108 refused unites now build, and every other refusal stayed.
-- **Left.** A pin leaning along a cone's wall and touching it is refused only after minutes (#2934).
+- **Left.** A pin leaning along a cone's wall and touching it exactly is refused (`Uncertain`), in under a second since #2934; one a hair off it either way is joined.
 
 ## Joined pieces keep the tolerance they need (#2935)
 
