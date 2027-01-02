@@ -843,6 +843,32 @@ mod tests {
                         );
                     } else {
                         s.track(&format!("t{id}"), net, layer, 200 * UM, &path);
+                        // Straight, an arc, straight.
+                        if pick(2) == 0 {
+                            let mut t = s.tracks.pop().unwrap();
+                            if let ryu_board::shape::Piece::Stroke(k) =
+                                &mut std::sync::Arc::make_mut(&mut t.shape).parts[0].piece
+                            {
+                                if let Some(Edge::Segment(g)) = k.path.last().cloned() {
+                                    let (a, c) = (g.a, g.b);
+                                    let m = Point::new((a.x + c.x) / 2, (a.y + c.y) / 2);
+                                    if k.path.len() == 1 {
+                                        let q = Point::new((a.x + m.x) / 2, (a.y + m.y) / 2);
+                                        let (mut u, mut w) = (g.clone(), g.clone());
+                                        u.b = q;
+                                        w.a = m;
+                                        k.path = vec![Edge::Segment(u), Edge::Arc(ryu_board::geom::Arc { start: q, end: m, centre: Point::new((q.x + m.x) / 2, (q.y + m.y) / 2), dir: ryu_board::geom::Dir::Ccw }), Edge::Segment(w)];
+                                    } else {
+                                        let mut w = g.clone();
+                                        w.a = m;
+                                        k.path.pop();
+                                        k.path.push(Edge::Arc(ryu_board::geom::Arc { start: a, end: m, centre: Point::new((a.x + m.x) / 2, (a.y + m.y) / 2), dir: ryu_board::geom::Dir::Ccw }));
+                                        k.path.push(Edge::Segment(w));
+                                    }
+                                }
+                            }
+                            s.tracks.push(TrackInfo::new(t.id, t.net, t.layer, t.width_nm, t.shape, t.locked));
+                        }
                     }
                     if pick(12) == 0 {
                         // A fork, or a track drawn twice.

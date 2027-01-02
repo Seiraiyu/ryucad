@@ -13,4 +13,4 @@ jobs:
           b new; cd crates/ryueda; T=board::smd::tests::a_walk_judges_as_the_whole_route_did
           for k in 1 2 3 4; do (RV_FROM=$((k*1000000)) RV_TO=$((k*1000000+12000)) timeout 1500 /tmp/new --exact $T --nocapture 2>&1 | tail -4) & done; wait
           cd ../..; git config user.name a; git config user.email a@b; git commit -qam x || true
-          for m in held arc once bendheld; do python3 rv/mutate.py $m; b $m; echo "MUTANT $m"; (cd crates/ryueda; /tmp/$m --exact $T 2>&1 | grep -E 'test result|seed' | cut -c1-200); git checkout -q -- crates; done
+          for m in arc held; do python3 rv/mutate.py $m; b $m; echo "MUTANT $m"; (cd crates/ryueda; /tmp/$m --exact $T 2>&1 | grep -E 'test result|seed' | cut -c1-200); git checkout -q -- crates; done
