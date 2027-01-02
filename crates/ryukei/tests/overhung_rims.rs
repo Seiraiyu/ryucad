@@ -7,7 +7,7 @@
 use rayon::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Rigid, Vector3};
+use ryukei::geom::{Rigid, UnitVector3, Vector3};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
@@ -90,4 +90,23 @@ fn a_pins_foot_a_hair_over_a_holes_rim_makes_a_sound_body() {
             "{case}: {got:e} {want:e}"
         );
     });
+}
+
+/// A second pin over the place on a cone's rim where a first one hangs
+/// (issue #2946): the rim's pieces there are tolerant, on circles of their
+/// own, and the one they are joined into must cover the widest.
+#[test]
+fn a_second_pin_over_the_same_place_on_a_rim_makes_a_sound_body() {
+    let (_, holed, _, rim) = plates().swap_remove(1);
+    for spin in [[0.0, 0.0], [1.0, PI]] {
+        let mut built = holed.clone();
+        for (k, (r, over)) in [(0.5 * MM, 2.5e-8), (MM, 4e-8)].into_iter().enumerate() {
+            let turn = Rigid::rotation(UnitVector3::Z, spin[k]);
+            let place = at(rim + r - over, 0.0, H).then_after(&turn);
+            let pin = primitive::cylinder(OpKey(3 + k as u128), r, 2.0 * MM, &place);
+            built = join(BooleanOp::Unite, &built, &pin.unwrap().0);
+            assert_eq!(check(&built), [], "{spin:?} pin {k}");
+            assert_eq!(check_intersections(&built), [], "{spin:?} pin {k}");
+        }
+    }
 }

@@ -398,14 +398,16 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
     // On e1's curve, e2 is as far from its faces as its own tolerance and
     // the curves' distance, and JEKV keeps e1's tolerance for both: where
     // the curves really differ, both take what covers them. Curves within
-    // the resolution (every exact body's) change nothing.
+    // the resolution (every exact body's) change nothing, unless e2 was
+    // itself wider than e1: two pins over one place on a rim (#2946).
     if apart > LINEAR_RESOLUTION {
         let needed = x.tolerance.get().max(y.tolerance.get() + apart);
         let t = Tolerance::new(needed).map_err(|_| Fail::Inconsistent)?;
         euler::set_edge_tolerance(body, e1, t).map_err(|_| Fail::Inconsistent)?;
         euler::set_edge_tolerance(body, e2, t).map_err(|_| Fail::Inconsistent)?;
+        return Ok(true);
     }
-    Ok(true)
+    cover_second(body, e1, e2)
 }
 
 /// Whether `range` is once round the closed `curve`: what an edge from a
