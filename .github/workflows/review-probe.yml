@@ -1,0 +1,27 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: {fail-fast: false, matrix: {side: [new, main], s: [1, 2, 3]}}
+    env: {CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          if [ ${{ matrix.side }} = main ]; then git checkout -q 2274ac05ae2c225435a89b7604808778742619b0 -- crates/ryukei/src; fi
+          python3 rv/p2959.py
+          cargo test --release -p ryukei --lib --no-run
+          RV_SECS=900 RV_FROM=${{ matrix.s }}0000000 cargo test --release -p ryukei --lib rv_trace -- --nocapture > out.txt; grep -c '^L' out.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.side }}-${{ matrix.s }}", path: out.txt}
+  compare:
+    needs: run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {path: o}
+      - run: python3 rv/cmp59.py
