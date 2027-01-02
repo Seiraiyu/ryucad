@@ -340,7 +340,7 @@ jobs:
       - if: matrix.part == 2
         run: cargo test -p ryucad --release --test sheet_metal_flat_bar -- --nocapture
       - if: matrix.part == 2
-        run: cargo test -p ryucad --release --no-fail-fast --test forms --test form_drawings
+        run: cargo test -p ryucad --release --no-fail-fast --test forms --test form_drawings --test moved
       - if: matrix.part == 2
         run: cargo test -p ryucad --release --test forms_bar -- --nocapture
       - if: matrix.part == 2

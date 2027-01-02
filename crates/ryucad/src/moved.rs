@@ -272,7 +272,7 @@ impl Place {
                     let (mut rest, mut d) = (a, gone.dot(a));
                     for &(u, by) in &fixed {
                         d -= by * a.dot(u);
-                        rest = rest - u * a.dot(u);
+                        rest -= u * a.dot(u);
                     }
                     let len = rest.length();
                     if len > 0.1 {
