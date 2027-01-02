@@ -808,6 +808,91 @@ fn a_blends_faces_are_kept_by_edge_and_a_holes_by_point() {
     assert_eq!(m.place_faces("p2"), ["p/base/w2"]);
 }
 
+/// #2403: what the strip asks for never goes ahead of what the window
+/// draws. The part list answered last leaves nothing waited for, but the
+/// report of the one assembly it shows is then to be asked for, and first.
+#[test]
+fn who_uses_what_is_asked_after_the_first_report() {
+    let (link, jobs, _aside) = Link::detached("me");
+    let daemon = Daemon {
+        exe: PathBuf::new(),
+        version: <ryucad::Cad as ryu_session::Serve>::version(),
+    };
+    let wake: Wake = Arc::new(|| {});
+    let mut ws = Workspace::with_link(Path::new("."), &daemon, "me", wake, link);
+    let sent = || jobs.try_iter().map(|(t, r, _)| (t, r)).collect::<Vec<_>>();
+    let said = |ws: &mut Workspace, ticket: u64, answer: Result<Answer>| {
+        ws.handle(Event::Answer { ticket, answer });
+    };
+    // More parts than are loaded whole, so only the root is asked for.
+    let parts: Vec<Value> = (0..=LOAD_WHOLE)
+        .map(|k| json!({"part": format!("p{k}"), "revision": "r"}))
+        .chain([json!({"part": "root", "kind": "assembly", "revision": "r"})])
+        .collect();
+    let mut list = None;
+    for _ in 0..5 {
+        for (ticket, req) in sent() {
+            match req {
+                Request::PartList {} => list = Some(ticket),
+                _ => said(&mut ws, ticket, Err(Error::new(Code::Usage, "no"))),
+            }
+        }
+        ws.pending.retain(|t, _| Some(*t) == list);
+        ws.flush_stale();
+    }
+    assert_eq!(ws.pending.len(), 1, "{}", ws.waiting_on());
+    let answer = answered(json!({"parts": parts, "model": ["root"]}));
+    said(&mut ws, list.expect("the list is asked for"), answer);
+    ws.flush_stale();
+    let asked: Vec<String> = sent().iter().map(|(_, r)| r.method()).collect();
+    assert_eq!(asked, ["rebuild"], "the report, and nothing before it");
+    // Once it is in, and nothing is waited for, who uses what is.
+    let rebuild = *ws.pending.keys().next().unwrap();
+    let report = json!({"part": "root", "kind": "assembly", "revision": "r", "features": []});
+    said(&mut ws, rebuild, answered(json!({"parts": [report]})));
+    for _ in 0..5 {
+        ws.flush_stale();
+        for (ticket, req) in sent() {
+            if req.method() == "part.uses" {
+                return;
+            }
+            said(&mut ws, ticket, Err(Error::new(Code::Usage, "no")));
+        }
+    }
+    panic!("part.uses was never asked for: {}", ws.waiting_on());
+}
+
+/// #2403: `part.uses` is asked after every change that may move it; an
+/// answer that says what was known draws nothing again, and one that
+/// doesn't, does.
+#[test]
+fn the_same_uses_again_draw_nothing_again() {
+    let (link, _jobs, _aside) = Link::detached("me");
+    let none = Daemon {
+        exe: PathBuf::new(),
+        version: <ryucad::Cad as ryu_session::Serve>::version(),
+    };
+    let mut ws = Workspace::with_link(Path::new("."), &none, "me", Arc::new(|| {}), link);
+    for (id, kind) in [("rig", "assembly"), ("pin", "part")] {
+        let listed = Listed::from_json(&json!({"part": id, "kind": kind, "revision": "r"}));
+        ws.model.listed.insert(id.to_owned(), listed);
+    }
+    let mut told = |uses: Value| {
+        let answer = Answer {
+            result: json!({"uses": uses}),
+            binary: None,
+            raw: None,
+        };
+        let before = ws.model.generation;
+        ws.answered(Route::Model(model::Asked::Uses), Ok(answer));
+        ws.flush_stale();
+        ws.model.generation != before
+    };
+    assert!(told(json!({"rig": {"pin": 1}})));
+    assert!(!told(json!({"rig": {"pin": 1}})), "the same again");
+    assert!(told(json!({"rig": {}})));
+}
+
 /// #2799: a window that only waits asks again for a mesh that failed in
 /// passing, as one that ticks does.
 #[test]

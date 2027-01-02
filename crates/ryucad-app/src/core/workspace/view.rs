@@ -16,10 +16,13 @@ pub struct View {
     /// A chosen annotation's camera waiting for its part (#776): shown
     /// first, the part is framed, then the view turns to this.
     pub looked_on: Option<(String, Camera)>,
-    /// What the window shows changed (View > Show, or an agent's
+    /// What the window shows changed (View > Open, or an agent's
     /// `ryucad focus`): the view frames it again, as it frames the first
     /// view (issue #211).
     pub refocused: bool,
+    /// The camera a refocus takes as it is, rather than framing: where
+    /// Back's part was left (#2403).
+    pub land_on: Option<Camera>,
     /// The Appearance window.
     pub appearance: crate::core::appearance::Editor,
     /// How the shown bodies look, as the daemon last said.

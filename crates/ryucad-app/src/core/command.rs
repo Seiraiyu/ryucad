@@ -315,7 +315,7 @@ pub const COMMANDS: &[Command] = &[
         .viewport()
         .toggle(),
     // The part a row is or places, or a body in the view is of, opened as
-    // View > Show opens it (#541).
+    // View > Open opens it (#541).
     cmd("view.show_row", "Open", View)
         .icon("eye")
         .context(&OPENABLE)
@@ -369,7 +369,13 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.nav_cube", "Navigation cube", View).toggle(),
     cmd("view.triad", "Axis triad", View).toggle(),
     cmd("view.origin", "Origin", View).toggle(),
-    cmd("view.show", "Show", View).choices(),
+    // What the strip over the model does (#2403).
+    cmd("view.show", "Open", View).choices(),
+    cmd("view.go_back", "Go back", View)
+        .icon("arrow-left")
+        .keys(&["Alt+Left"]),
+    cmd("view.recent", "Recent", View).choices(),
+    cmd("view.whole_project", "Whole project", View).icon("house"),
     cmd("view.orbit_axis", "Orbit axis", View).choices(),
     // Every row of the tree opened or closed by hand (#540): in the Edit
     // menu beside Search tree, listed here for the rows' menus' order.
@@ -737,6 +743,8 @@ pub struct State {
     /// The selection's instance and whether it can move: `None` when
     /// nothing selected is an instance's in the shown assembly.
     pub movable: Option<Result<(String, String), String>>,
+    /// Something was open before, for Go back.
+    pub back: bool,
     /// The Move tool is on.
     pub moving: bool,
     /// The Mate dialog is open.
@@ -748,7 +756,7 @@ pub struct State {
 /// What moves the camera, off while the Markup bar locks it (design 423:
 /// every view mark lies in its one view's plane), and what shows another
 /// model, which the marks aren't drawn on.
-const CAMERA: [&str; 27] = [
+const CAMERA: [&str; 30] = [
     "view.front",
     "view.back",
     "view.left",
@@ -766,6 +774,9 @@ const CAMERA: [&str; 27] = [
     "view.fit_selection",
     "view.show_row",
     "view.show",
+    "view.go_back",
+    "view.recent",
+    "view.whole_project",
     "view.orbit_left",
     "view.orbit_right",
     "view.orbit_up",
@@ -839,7 +850,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
         }
         "file.export" => need(
             s.one_shown,
-            "Show one part or assembly first (View > Show).",
+            "Show one part or assembly first (View > Open).",
         ),
         "edit.copy_reference" | "view.fit_selection" => {
             need(s.selected > 0, "Select something first.")
@@ -858,6 +869,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
             "Nothing is selected or chosen.",
         ),
         "view.all_solid" => need(s.see_through, "Nothing is see-through."),
+        "view.go_back" => need(s.back, "Nothing was open before this."),
         "view.normal_to" => need(s.planar_face, "Select a planar face first."),
         "view.flat" => need(
             s.flat || s.flattenable,
@@ -872,21 +884,21 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
         }
         "view.compare_stop" => need(s.comparing.is_some(), "Not comparing."),
         "section.clear" => need(s.sectioned, "The view isn't cut."),
-        "explode.edit" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
+        "explode.edit" => need(s.assembly_shown, "Show an assembly first (View > Open)."),
         "explode.collapse" => need(s.exploded, "No exploded view is shown."),
-        "motion.edit" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
+        "motion.edit" => need(s.assembly_shown, "Show an assembly first (View > Open)."),
         "motion.stop" => need(s.motion_shown, "No motion is shown."),
-        "drawing.show" => need(s.one_shown, "Show one part first (View > Show)."),
+        "drawing.show" => need(s.one_shown, "Show one part first (View > Open)."),
         "measure.points" => need(s.measuring, "Turn Measure on first (Tools > Measure)."),
         "measure.mass" => need(s.weighable, "Show one part or assembly, or select a solid."),
         "measure.clearance" | "tools.interference" => {
-            need(s.assembly_shown, "Show an assembly first (View > Show).")
+            need(s.assembly_shown, "Show an assembly first (View > Open).")
         }
-        "deps.place" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
+        "deps.place" => need(s.assembly_shown, "Show an assembly first (View > Open)."),
         "annotation.markup" if s.marking.is_some() => Ok(()),
         "annotation.markup" => need(
             s.one_shown,
-            "Show one part or assembly first (View > Show).",
+            "Show one part or assembly first (View > Open).",
         ),
         id if id.starts_with("markup.") => need(
             s.marking.is_some(),
@@ -898,7 +910,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
             Some(Err(_)) => Err("This instance can't move: the status line says why."),
             None => Err("Select one instance of the shown assembly."),
         },
-        "edit.mate" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
+        "edit.mate" => need(s.assembly_shown, "Show an assembly first (View > Open)."),
         "assumption.next" | "assumption.previous" => {
             need(s.open_assumptions > 0, "No open uncertainty marks.")
         }
@@ -1379,6 +1391,7 @@ mod tests {
             movable: Some(Ok(("frame".into(), "b2".into()))),
             measuring: true,
             open_assumptions: 1,
+            back: true,
             ..State::default()
         };
         // The Markup bar's own need it open, and are judged apart.

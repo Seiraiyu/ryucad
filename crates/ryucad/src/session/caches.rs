@@ -72,6 +72,8 @@ pub struct Caches {
     release_results: BTreeMap<String, ryupdm::check::Rebuilt>,
     /// Parts read at commits for BOMs and where-used, by commit and part.
     structure: ryupdm::structure::Cache,
+    /// What each part places, for `part.uses` and `model.changed`.
+    uses: crate::uses::Kept,
     /// How many project files each worktree's working files change from
     /// its head, by the head and a digest of the files.
     worktree_changes: BTreeMap<String, usize>,
@@ -112,6 +114,7 @@ impl Caches {
             states: None,
             release_results: BTreeMap::new(),
             structure: self.structure.clone(),
+            uses: Default::default(),
             worktree_changes: BTreeMap::new(),
             apart: Default::default(),
             walks: Default::default(),
@@ -308,6 +311,16 @@ impl Caches {
 
     pub(crate) fn put_structure(&mut self, c: ryupdm::structure::Cache) {
         self.structure = c;
+    }
+
+    /// What each part places, taken to be brought up to date;
+    /// [`Caches::put_uses`] gives it back.
+    pub(crate) fn take_uses(&mut self) -> crate::uses::Kept {
+        std::mem::take(&mut self.uses)
+    }
+
+    pub(crate) fn put_uses(&mut self, k: crate::uses::Kept) {
+        self.uses = k;
     }
 
     /// How many files a worktree's working files change, by its head and

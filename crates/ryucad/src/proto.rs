@@ -1085,6 +1085,13 @@ pub enum Request {
     },
     #[serde(rename = "part.list")]
     PartList {},
+    /// How many of each of this project's parts every part places itself,
+    /// counted as `bom.where_used` counts with `direct` and `working`:
+    /// `{uses: {<part>: {<part>: n}}}`, with every assembly and each part
+    /// that inserts another. `model.changed` says `uses_changed` when it
+    /// moved (design 1893).
+    #[serde(rename = "part.uses")]
+    PartUses {},
     #[serde(rename = "feature.add")]
     FeatureAdd {
         part: String,
@@ -2692,7 +2699,9 @@ pub enum Request {
     },
     /// What a participant's window shows: with `part`, that part or
     /// assembly; with `project`, the project's model; with neither, what it
-    /// shows now. `participant`, else the one human, else the caller.
+    /// shows now. `participant`, else the one human, else the caller. The
+    /// answer's `tops` are the project's top assemblies (those nothing
+    /// places), and `top` says whether what the window shows is one.
     #[serde(rename = "view.focus")]
     ViewFocus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3585,6 +3594,7 @@ impl Request {
             // These read.
             Request::ProjectInfo { .. }
             | Request::PartList { .. }
+            | Request::PartUses { .. }
             | Request::FeatureList { .. }
             | Request::FeatureShow { .. }
             | Request::FeatureTypes { .. }

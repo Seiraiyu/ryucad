@@ -106,6 +106,7 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("part.delete", "src/pdm.rs"),
     ("part.ensure", "src/client.rs"),
     ("part.list", "src/sweep_view/tests.rs"),
+    ("part.uses", "src/uses.rs"),
     ("feature.add", "src/feature/field.rs"),
     ("feature.edit", "src/feature/thread.rs"),
     ("feature.delete", "src/graph.rs"),

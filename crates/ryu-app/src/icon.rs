@@ -121,6 +121,9 @@ phosphor! {
     MINUS = "minus" '\u{e32a}',
     PLUS = "plus" '\u{e3d4}',
     ARROW_SQUARE_OUT = "arrow-square-out" '\u{e5de}',
+    // The path over the model (ryucad 60.A).
+    ARROW_LEFT = "arrow-left" '\u{e058}',
+    HOUSE = "house" '\u{e2c2}',
 }
 
 impl Icon {

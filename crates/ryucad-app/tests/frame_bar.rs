@@ -12,7 +12,8 @@
 //! thousand steps (design 1835), 11 a thousand annotations, 12 five
 //! thousand equations, 13 a BOM of a thousand lines and 14 a thousand
 //! branches, each scrolled; 15 is a scene too heavy on purpose, which must
-//! miss (#2607). A whole frame's worst is until the graphics card has drawn
+//! miss (#2607), and 16 opens one large assembly after another and goes
+//! Back (#2403). A whole frame's worst is until the graphics card has drawn
 //! it. The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
@@ -29,6 +30,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use ryucad::bench::scale::{self, Spec, Summary};
 use ryucad_app::core::clock::{self, Frame, PHASES};
+use ryucad_app::core::workspace::Workspace;
 use ryucad_app::ui::app::App;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -1370,4 +1372,74 @@ fn s14_a_thousand_branches() {
     assert!(h.query_by_label(first).is_none(), "the panel didn't scroll");
     panel_bar("the Branches panel at rest", &rest);
     panel_bar("the Branches panel scrolled", &scrolled);
+}
+
+/// Frames from opening something until ten after it shows, onto `run`.
+fn opening(h: &mut Harness<'static, App>, run: &mut Run, name: &str) {
+    let mut after = 0;
+    let t = Instant::now();
+    while after < 10 {
+        assert!(t.elapsed() < LOAD, "{name} never opened");
+        let (f, card) = stepped(h, &|| {});
+        let stall = f.total > STALL;
+        run.frames.push(f);
+        run.card.push(card);
+        if stall {
+            run.stalled = true;
+            return;
+        }
+        if h.state().opened().ws.model.shown() == [name] {
+            after += 1;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s16_one_assembly_after_another_and_back() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-opens");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let ws = |h: &mut Harness<'static, App>, f: &dyn Fn(&mut Workspace)| {
+        f(&mut h.state_mut().opened_mut().ws)
+    };
+    // The root places one module, which places everything: both 4,500.
+    let root = h.state().opened().ws.model.shown()[0].to_owned();
+    let module = {
+        let f = &h.state().opened().ws.model.parts[&root].features;
+        let placed = f.iter().find_map(|f| f.instance.as_ref());
+        placed.expect("the root's module").part.clone()
+    };
+    ws(&mut h, &|ws| ws.load_part(&module));
+    until(&mut h, "the module loaded", |a| {
+        (a.opened().ws.part(&module)).is_some_and(|m| m.occurrences.len() == 4500)
+    });
+    // Each opened once before the clock starts: their meshes are held.
+    for part in [&module, &root] {
+        ws(&mut h, &|ws| ws.open_part(Some(part.clone()), None));
+        until(&mut h, part, |a| a.opened().ws.model.shown() == [part]);
+    }
+    let mut run = Run::default();
+    for _ in 0..10 {
+        ws(&mut h, &|ws| ws.open_part(Some(module.clone()), None));
+        opening(&mut h, &mut run, &module);
+        ws(&mut h, &|ws| ws.open_part(Some(root.clone()), None));
+        opening(&mut h, &mut run, &root);
+        ws(&mut h, &|ws| ws.go_back());
+        opening(&mut h, &mut run, &module);
+    }
+    report("16. one 4,500 opened after another, and Back", &run);
+    let (median, _, worst) = stats(outside_viewport(&run));
+    eprintln!("   outside the viewport: median {median:.2} ms, worst {worst:.2} ms");
+    assert!(
+        !run.stalled && median <= bar(6.0) && worst <= bar(16.0),
+        "opening, outside the viewport: median {median:.2} ms (bar {}), worst {worst:.2} ms (bar {})",
+        bar(6.0),
+        bar(16.0)
+    );
 }

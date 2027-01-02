@@ -668,6 +668,8 @@ impl Workspace {
 pub(crate) enum Asked {
     Info,
     Parts,
+    /// Who uses what (`part.uses`).
+    Uses,
     /// A part's report, asked for at this revision (the draft, or the
     /// working files).
     Rebuild(String, Option<String>),
@@ -729,6 +731,12 @@ impl Model {
             (Asked::Info, Ok(a)) => {
                 self.default_unit = a.result["default_unit"].as_str().unwrap_or("mm").into();
             }
+            // An older daemon doesn't know it: the strip shows no path.
+            (Asked::Uses, Err(_)) => {}
+            (Asked::Uses, Ok(mut a)) => {
+                self.placing = serde_json::from_value(a.result["uses"].take()).ok();
+                self.uses_moved = true;
+            }
             (Asked::Parts, Ok(a)) => {
                 let listed: BTreeMap<String, Listed> = a.result["parts"]
                     .as_array()
@@ -744,6 +752,14 @@ impl Model {
                     .cloned()
                     .collect();
                 for id in gone {
+                    self.remove_part(&id);
+                }
+                // So does one that waits to open, unless it is so new that
+                // its own report is on its way.
+                let waits = self.opening.clone();
+                if let Some(id) =
+                    waits.filter(|o| !listed.contains_key(o) && !self.loading.contains(o))
+                {
                     self.remove_part(&id);
                 }
                 self.model_parts = a.result["model"]
@@ -772,7 +788,11 @@ impl Model {
                                 fx.then(Then::FetchLacking(id.clone()));
                             }
                         }
-                        None if whole || shown.contains(id) || self.parts.contains_key(id) => {
+                        None if whole
+                            || shown.contains(id)
+                            || self.opening.as_ref() == Some(id)
+                            || self.parts.contains_key(id) =>
+                        {
                             fx.then(Then::AskPart(id.clone()));
                         }
                         None => {}
@@ -780,6 +800,7 @@ impl Model {
                 }
                 self.lost_answers = false;
                 self.listed = listed;
+                self.uses_moved = true;
                 self.generation += 1;
             }
             // One rebuild of the project for several parts: each part's

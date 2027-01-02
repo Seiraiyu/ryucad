@@ -3698,14 +3698,16 @@ fn an_assembly_lists_its_instances_and_offers_what_to_show() {
     common::expand_all(&mut h);
     let under = h.get_all_by_label("left (bolt @ working)").count();
     assert_eq!(under, 2, "in the frame, and in the pair itself");
-    // View > Show offers the project's model and each part.
+    // View > Open offers the whole project and each part.
     h.get_by_label("View").click();
-    shown(&mut h, "Show");
+    shown(&mut h, "Open");
     // View flows into columns from its second frame (#728).
     h.run_steps(3);
-    h.get_by_label("Show").click();
-    shown(&mut h, "The project's model");
-    h.get_by_label("frame (assembly)");
+    // The strip's button and View's own command have the same name.
+    let whole = h.get_all_by_label("Whole project").count();
+    h.get_by_label("Open").click();
+    shown(&mut h, "frame (assembly)");
+    assert_eq!(h.get_all_by_label("Whole project").count(), whole + 1);
 }
 
 #[test]
@@ -5439,7 +5441,11 @@ fn the_bom_tab_chooses_a_line_and_goes_flat() {
         .hover();
     h.run_steps(2);
     assert_eq!(lit(&h), ["frame/b1", "frame/b2", "frame/n1"]);
-    // Choosing a line selects its occurrences and frames them.
+    // Choosing a line selects its occurrences and frames them (the bolts are
+    // all there is to draw, so from a view that isn't already framed).
+    let camera = &mut h.state_mut().opened_mut().view.nav.camera;
+    camera.eye[2] += 0.1;
+    camera.target[2] += 0.1;
     let before = h.state().opened().view.nav.camera.clone();
     h.get_by_label("BOM line 1: bolt").click();
     frames(&mut h, |a| {
@@ -6214,8 +6220,13 @@ fn view_show_scrolls_to_every_part() {
         h.query_all_by_label(id).map(|n| n.rect()).collect()
     };
     let (first, last) = (in_tree(&h, "p00"), in_tree(&h, "p79"));
-    menu(&mut h, "View", "Show");
-    shown(&mut h, "The project's model");
+    // The strip has the name of the list's first item, and so has one of
+    // View's own commands.
+    let whole = h.get_all_by_label("Whole project").count();
+    menu(&mut h, "View", "Open");
+    // The list opens over a frame or two.
+    h.run_steps(5);
+    assert_eq!(h.get_all_by_label("Whole project").count(), whole + 2);
     let in_menu = |h: &Harness<'static, App>, id: &str, tree: &[egui::Rect]| {
         h.query_all_by_label(id)
             .map(|n| n.rect())
@@ -6295,7 +6306,7 @@ fn showing_a_part_frames_it() {
     // The project's model is both parts: the camera looks between them.
     let t = target(&h);
     assert!(t[0] > 0.1 && t[0] < 0.9, "{t:?}");
-    // Shown as View > Show shows it (`view.focus` for this window), the
+    // Shown as View > Open shows it (`view.focus` for this window), the
     // far part is framed: the camera turns to it, not left where it was.
     p.ok(&["focus", "far"]);
     frames(&mut h, |a| {
@@ -7652,7 +7663,7 @@ fn the_motion_list_follows_the_shown_part() {
     });
     shown(
         &mut h,
-        "Show an assembly to play its motions (View > Show).",
+        "Open an assembly to play its motions (View > Open).",
     );
     assert!(!named(&h, "slam"));
     p.ok(&["focus", "frame"]);

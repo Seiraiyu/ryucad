@@ -10,6 +10,8 @@ pub(super) struct Stale {
     /// Parts whose reports to ask for again.
     pub(super) parts: BTreeSet<String>,
     pub(super) part_list: bool,
+    /// Who uses what (`part.uses`).
+    pub(super) uses: bool,
     pub(super) pdm_config: bool,
     pub(super) bom: bool,
     pub(super) where_used: bool,
