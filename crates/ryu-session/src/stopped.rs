@@ -29,7 +29,7 @@ pub struct Stopped {
 }
 
 /// The `internal` error of a panic.
-pub(crate) fn internal(panic: &(dyn std::any::Any + Send)) -> Error {
+pub fn internal(panic: &(dyn std::any::Any + Send)) -> Error {
     let msg = panic
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())

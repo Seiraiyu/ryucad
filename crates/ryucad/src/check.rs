@@ -260,6 +260,29 @@ fn thin_report(
     Ok((r, false))
 }
 
+/// The `cannot_check` of a check of one body (`intersections` or `thin`)
+/// that stopped on an internal error, `panic` its message (#2972): the
+/// other checks still run. A warning, as every `cannot_check` is.
+fn check_stopped(part: &Id, feature: &Id, check: &str, panic: &str) -> Value {
+    let what = match check {
+        "thin" => "this body was not checked for thin walls",
+        _ => "this body's faces were not checked for crossing each other",
+    };
+    let mut f = finding(
+        "cannot_check",
+        part,
+        feature,
+        format!(
+            "{part}/{feature}: {what}, as the check stopped on an internal error ({panic}); {}",
+            crate::work::REPORT
+        ),
+    );
+    f["check"] = json!(check);
+    f["reason"] = json!("internal");
+    f["panic"] = json!(panic);
+    f
+}
+
 /// What ryukei finds wrong with one built body: faces that meet where they
 /// shouldn't (or can't be checked), and its mesh at normal quality.
 fn body_findings(
@@ -281,11 +304,20 @@ fn body_findings(
     let (mut folded, mut outlines, mut flat) = (Vec::new(), Vec::new(), Vec::new());
     // A cancel stops the check inside the kernel: the request answers
     // `cancelled` (plan 15.A).
-    let found =
-        ryukei::check::check_intersections_with(&b.body, &crate::work::work(job)).map_err(|e| {
+    let found = crate::work::caught("check", feature.as_str(), || {
+        ryukei::check::check_intersections_with(&b.body, &crate::work::work(job))
+    });
+    let mut out = Vec::new();
+    let found = match found {
+        Ok(r) => r.map_err(|e| {
             crate::work::stopped(&e, job)
                 .unwrap_or_else(|| Error::new(Code::Internal, format!("check: {e}")))
-        })?;
+        })?,
+        Err(panic) => {
+            out.push(check_stopped(part, feature, "intersections", &panic));
+            Vec::new()
+        }
+    };
     for fault in found {
         match fault {
             Fault::FacesCross { a, b } => {
@@ -305,7 +337,6 @@ fn body_findings(
             other => crossing.push(json!({"kind": format!("{other:?}")})),
         }
     }
-    let mut out = Vec::new();
     if !crossing.is_empty() {
         let mut f = finding(
             "faces_intersect",
@@ -397,7 +428,16 @@ fn body_findings(
     if thin > 0.0 && b.body.kind() != ryukei::topo::BodyKind::Sheet {
         let work = crate::work::work(job);
         let started = std::time::Instant::now();
-        let (r, reused) = thin_report(b, thin, memo, &work, job)?;
+        let r = crate::work::caught("thin", feature.as_str(), || {
+            thin_report(b, thin, memo, &work, job)
+        });
+        let (r, reused) = match r {
+            Ok(r) => r?,
+            Err(panic) => {
+                out.push(check_stopped(part, feature, "thin", &panic));
+                return Ok(out);
+            }
+        };
         // The census the thin pass's cap comes from (#1496): each solid's
         // units and time, on stderr.
         if std::env::var_os("RYUCAD_THIN_UNITS").is_some() {
@@ -1246,6 +1286,132 @@ mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "feature").unwrap()
+    }
+
+    /// #2972: a feature whose build, or whose check, panics says so itself,
+    /// and the request answers for every other.
+    #[test]
+    fn a_step_that_panics_is_its_features_own_finding() {
+        let boxed = |id: &str| json!({"id": id, "type": "box", "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}});
+        let (_d, mut s) = fresh();
+        for (part, feature) in [
+            ("a", "panics-in-build"),
+            ("b", "panics-in-check"),
+            ("c", "panics-in-thin"),
+            ("d", "sound"),
+        ] {
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+            let made = call(
+                &mut s,
+                "part.ensure",
+                json!({"part": part, "features": [boxed(feature)]}),
+            );
+            assert!(made.is_ok(), "{made:?}");
+        }
+        let v = call(&mut s, "check", json!({})).unwrap_err().details;
+        let of = |part: &str| -> Vec<&Value> {
+            v["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["part"] == part)
+                .collect()
+        };
+        let [f] = of("a")[..] else { panic!("{v}") };
+        assert_eq!(f["code"], "feature_failed", "{f}");
+        assert_eq!(f["feature"], "panics-in-build");
+        let why = f.to_string();
+        assert!(
+            why.contains("internal error while it was built: a panic for the tests"),
+            "{why}"
+        );
+        for (part, check) in [("b", "intersections"), ("c", "thin")] {
+            let [f] = of(part)[..] else { panic!("{v}") };
+            assert_eq!(
+                [&f["code"], &f["check"], &f["reason"]],
+                ["cannot_check", check, "internal"],
+                "{f}"
+            );
+            assert_eq!(f["panic"], "a panic for the tests");
+        }
+        assert!(of("d").is_empty(), "{v}");
+        for (part, said) in [
+            ("a", "internal error while it was built"),
+            (
+                "b",
+                "this body's faces were not checked for crossing each other",
+            ),
+            ("c", "this body was not checked for thin walls"),
+        ] {
+            let m = of(part)[0]["message"].as_str().unwrap();
+            assert!(m.contains(said) && m.contains("please report it"), "{m}");
+        }
+        // And the others' requests still answer.
+        call(&mut s, "inspect", json!({"part": "a"})).unwrap();
+    }
+
+    /// A check that panicked counts as any other `cannot_check`: a warning
+    /// that fails neither `check` nor `release.check`, and stops neither a
+    /// release nor an export.
+    #[test]
+    fn a_check_that_panics_stops_no_more_than_any_cannot_check() {
+        let git = |root: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let (dir, mut s) = fresh();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        for (part, feature) in [("b", "panics-in-check"), ("c", "panics-in-thin")] {
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+            call(
+                &mut s,
+                "part.ensure",
+                json!({"part": part, "features": [
+                    {"id": feature, "type": "box",
+                     "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}}]}),
+            )
+            .unwrap();
+        }
+        let v = call(&mut s, "check", json!({})).unwrap();
+        assert_eq!(
+            [&v["passed"], &v["errors"]],
+            [&json!(true), &json!(0)],
+            "{v}"
+        );
+        let found: Vec<&Value> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "cannot_check")
+            .collect();
+        assert_eq!(found.len(), 2, "{v}");
+        for f in found {
+            assert_eq!(f["reason"], "internal");
+            assert_eq!(f["severity"], severity("cannot_check"));
+        }
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-q", "-m", "start"]);
+        for (part, number) in [("b", "100-0001"), ("c", "100-0002")] {
+            call(
+                &mut s,
+                "props.set",
+                json!({"part": part, "properties": {"number": number}}),
+            )
+            .unwrap();
+            call(&mut s, "release.propose", json!({"part": part})).unwrap();
+            for ty in ["step", "stl"] {
+                let out = dir.path().join(format!("{part}.{ty}"));
+                call(&mut s, "export", json!({"part": part, "out": out})).unwrap();
+                assert!(out.exists());
+            }
+        }
+        let v = call(&mut s, "release.check", json!({"results": true})).unwrap();
+        assert_eq!(v["errors"], 0, "{v}");
     }
 
     /// #1293's plate: a cut started at `z` (3 µm under the top: a skin).
