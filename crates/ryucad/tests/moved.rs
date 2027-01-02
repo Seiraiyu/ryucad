@@ -410,6 +410,80 @@ fn a_fillet_that_fails_and_comes_back_elsewhere_is_told() {
     assert_eq!(moved(&recut(&mut s, 10.0, -30.0, 30.0)).len(), 1);
 }
 
+#[test]
+fn an_undo_that_makes_it_jump_is_told_and_one_that_ends_it_is_not() {
+    let (_d, mut s) = project();
+    let mut live = ryucad::live::Live::new();
+    let mut ask = |s: &mut Session, m: &str, p: Value| {
+        let r = ryucad::proto::Request::from_rpc(m, Some(p)).unwrap();
+        ryucad::server::handle_live(s, Some(&mut live), None, r)
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let reach = |y: f64| json!({"part": "p", "id": "k", "params": {"x": 60, "y": y, "z": 20}});
+    cut(&mut s, 10.0, -30.0, 30.0);
+    // Cut short, then rounded: undoing the first puts the other crossing
+    // back under the fillet.
+    ask(&mut s, "feature.edit", reach(30.0));
+    let low = uprights(&mut s, 10.0)[&false].clone();
+    ask(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "fillet", "id": "f", "radius": 1, "edges": [format!("p/c/{low}")]}),
+    );
+    let log = ask(&mut s, "activity.log", json!({}));
+    let seq = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "feature.edit")
+        .unwrap()["seq"]
+        .clone();
+    let mut w = moved(&ask(&mut s, "undo", json!({"entry": seq})));
+    w.extend(moved(&ask(&mut s, "inspect", json!({"part": "p"}))));
+    assert_eq!(w.len(), 1, "{w:?}");
+    // Put back, made to jump by an edit, and that edit undone: the fillet
+    // is back where it was.
+    assert!(moved(&ask(&mut s, "feature.edit", reach(30.0))).is_empty());
+    let told = ask(&mut s, "feature.edit", reach(60.0));
+    assert_eq!(moved(&told).len(), 1, "{told}");
+    let mut w = moved(&ask(&mut s, "undo", json!({})));
+    w.extend(moved(&ask(&mut s, "inspect", json!({"part": "p"}))));
+    assert_eq!(uprights(&mut s, 10.0)[&false], low);
+    assert!(w.is_empty(), "{w:?}");
+}
+
+#[test]
+fn a_branch_that_makes_it_jump_is_told() {
+    let (d, mut s, _) = jumpy();
+    let git = |args: &[&str]| {
+        let out = ryupdm::git_env::isolated()
+            .args(["-c", "user.name=Test", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(d.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {err}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "short"]);
+    git(&["switch", "-q", "-c", "wide"]);
+    // The branch is written by another session, so this one hasn't seen it.
+    recut(&mut Session::open(d.path()).unwrap(), 10.0, -30.0, 30.0);
+    git(&["commit", "-q", "-am", "wide"]);
+    git(&["switch", "-q", "main"]);
+    must(&mut s, "inspect", json!({"part": "p"}));
+    let mut to = |branch: &str| {
+        let mut w = moved(&must(&mut s, "branch.switch", json!({"branch": branch})));
+        w.extend(moved(&must(&mut s, "inspect", json!({"part": "p"}))));
+        w
+    };
+    assert_eq!(to("wide").len(), 1);
+    assert!(to("main").is_empty());
+}
+
 /// A seeded whole number below `n`.
 struct Seeds(u64);
 
