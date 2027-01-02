@@ -644,3 +644,53 @@ fn a_hex_nuts_and_a_washers_dimensions_edited_rename_nothing() {
         assert_eq!(names(&mut s), before, "{family}");
     }
 }
+
+/// A block's corner cut by two cylinders and a second block, whose wall
+/// stands `y` millimetres inside the first's: #2592's layout MT74190.
+fn beside_a_wall(y: f64) -> (tempfile::TempDir, Session) {
+    let (dir, mut s) = project();
+    for f in [
+        json!({"type": "box", "id": "b", "params": {"x": 25, "y": 25, "z": 25}}),
+        json!({"type": "cylinder", "id": "c", "params": {"radius": 9.375, "height": 2.34375},
+               "placement": {"origin": [3.515625, 20.312493, 17.1875], "z": [1, 0, 0], "x": [0, 0, -1]}}),
+        json!({"type": "cylinder", "id": "d", "params": {"radius": 15, "height": 20.3125},
+               "placement": {"origin": [17.1875, 21.8751, -5.46875], "z": [0, 0, 1], "x": [-1, 0, 0]}}),
+        json!({"type": "box", "id": "k", "params": {"x": 12.5, "y": 25, "z": 7.8125},
+               "placement": {"origin": [9.375, y, -3.90625]}}),
+        json!({"type": "boolean", "id": "i", "op": "intersect", "target": "b", "tools": ["c", "d", "k"]}),
+    ] {
+        add(&mut s, f);
+    }
+    (dir, s)
+}
+
+/// Within a micrometre of an edge a cut was once left out of the names made
+/// from it (#2592). They are now the names the same layout has with the tool
+/// farther off, and a reference to the name such a face had is refused: it
+/// never lands on another face.
+#[test]
+fn a_reference_to_a_name_from_before_a_cut_was_found_is_refused() {
+    let (_far, mut s) = beside_a_wall(0.005);
+    let far = names(&mut s);
+    let (_dir, mut s) = beside_a_wall(0.00005);
+    let near = names(&mut s);
+    assert_eq!(changed(&far, &near), (vec![], vec![]));
+    // The name that face had at c71fe93dc4, and the one it has now.
+    let (was, now) = (
+        "c095d1906b98c29283dcc1c503e4d1b5",
+        "305ea132bab42f8f9328a8d63681c6b6",
+    );
+    assert!(near.contains_key(now) && !near.contains_key(was));
+    let mut plane = |id: &str, name: &str| {
+        common::call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "plane", "id": id, "by": "offset",
+                   "from": format!("p/b/{name}"), "distance": 1}),
+        )
+    };
+    let e = plane("old", was).unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::ReferenceUnresolved, "{e}");
+    assert_eq!(e.details["reference"], format!("p/b/{was}"));
+    plane("new", now).unwrap();
+}
