@@ -1,0 +1,30 @@
+name: An idea
+description: Something small that would make ryucad, ryueda or ryuplm better. For bigger ones, open a discussion.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you're trying to do
+      description: The job, not the feature. "Send a bracket to a laser cutter", not "add format X".
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What happens today
+      description: What you or your agent tried, and where it stopped.
+    validations:
+      required: true
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What would help
+      description: If you have a command or an answer in mind, write it as you'd like to use it.
+  - type: checkboxes
+    id: share
+    attributes:
+      label: Before you send it
+      options:
+        - label: Everything here, attachments included, is mine to make public.
+          required: true

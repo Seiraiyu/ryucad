@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A bigger idea, or a question
+    url: https://github.com/Seiraiyu/ryucad/discussions
+    about: Talk it over before writing code. New features and file formats start here.

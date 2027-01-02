@@ -1,0 +1,53 @@
+name: Something went wrong
+description: A wrong result, a crash, a refusal that makes no sense, or a confusing message.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Your agent can write this for you: the prompt is in [CONTRIBUTING.md](https://github.com/Seiraiyu/ryucad/blob/main/CONTRIBUTING.md#1-report-a-problem).
+
+        **Issues are public.** Don't attach files or paste names you can't share.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: One or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: The shortest list of commands that shows it, from an empty folder if you can, with the real output of the last one.
+      placeholder: |
+        ryucad init --unit mm
+        ryucad part create plate
+        ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Version and system
+      description: What `ryucad version`, `ryueda version` or `ryuplm version` prints, and your operating system.
+    validations:
+      required: true
+  - type: textarea
+    id: unchecked
+    attributes:
+      label: What you didn't check
+      description: For example, that it happens again, or on another version. "Nothing" is fine.
+  - type: checkboxes
+    id: share
+    attributes:
+      label: Before you send it
+      options:
+        - label: Everything here, attachments included, is mine to make public.
+          required: true

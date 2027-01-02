@@ -1,0 +1,14 @@
+name: scratch-kicad-text-variables
+on: push
+permissions: {contents: read}
+jobs:
+  vars:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run --rm -v "$PWD:/w" -w /w debian:trixie bash -ec '
+            echo "deb http://deb.debian.org/debian trixie-backports main" > /etc/apt/sources.list.d/b.list
+            apt-get -qq update; DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends -t trixie-backports kicad python3 >/dev/null 2>&1
+            kicad-cli version; python3 vars.py'
