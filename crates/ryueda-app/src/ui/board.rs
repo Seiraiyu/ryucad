@@ -828,6 +828,100 @@ mod tests {
         assert_eq!(at(&px, 50, 50), board.background, "the hole");
     }
 
+    /// #2951: a large layer is drawn thinned where that is within an eighth
+    /// of a pixel. Pads a pixel apart stay apart, a small hole stays open,
+    /// and the picture is the whole outlines' but for a shade at edges;
+    /// zoomed in past that, it is theirs exactly.
+    #[test]
+    fn a_large_layer_thinned_keeps_its_gaps_and_holes() {
+        use crate::core::outline;
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = gpu() else {
+            return;
+        };
+        // 2,025 pads of 160 points each, half a millimetre wide and a
+        // pixel apart at the closest zoom thinned, each with a hole.
+        let zoom = outline::PIXEL / f64::from(outline::WITHIN) * 0.99;
+        let pitch = 0.5 + 1.0 / zoom;
+        let side = 45;
+        let mut fans = Fans::default();
+        let ring = |at: [f64; 2], radius: f64, turned: bool, v: &mut Vec<[f32; 2]>| {
+            let p = |i: u32| {
+                let t = f64::from(i) / 160.0 * std::f64::consts::TAU;
+                let (x, y) = (ryu_math::cos(t), ryu_math::sin(t));
+                [(at[0] + radius * x) as f32, (at[1] + radius * y) as f32]
+            };
+            for i in 1..159 {
+                let (a, b) = if turned { (i + 1, i) } else { (i, i + 1) };
+                v.extend([p(0), p(a), p(b)]);
+            }
+        };
+        let middle = |i: usize| (i as f64 - (side - 1) as f64 / 2.0) * pitch;
+        for i in 0..side * side {
+            let start = fans.vertices.len();
+            let at = [middle(i % side), middle(i / side)];
+            ring(at, 0.25, false, &mut fans.vertices);
+            ring(at, 0.08, true, &mut fans.vertices);
+            let range = start..fans.vertices.len();
+            fans.owners.insert(format!("p{i:04}"), range);
+        }
+        let fans = Arc::new(fans);
+        let thinned = outline::Coarse::of(&fans).expect("large");
+        assert!(thinned.vertices.len() * 2 < fans.len());
+        let cut = Cut {
+            layers: BTreeMap::from([("copper.top".to_owned(), Arc::clone(&fans))]),
+            ..Cut::default()
+        };
+        // The same fans among the strokes, which are never thinned.
+        let size = [700u32, 700];
+        let mut g = Gpu::new(&device, &adapter);
+        let mut draw = |layer: &str, zoom: f64| {
+            let frame = Frame {
+                cut: &cut,
+                background: [0, 0, 0],
+                layers: vec![(layer.to_owned(), [255, 255, 255], 255, false)],
+                camera: Camera {
+                    centre: [0.0, 0.0],
+                    zoom,
+                },
+                screen: [700.0, 700.0],
+                mirror: false,
+                marks: Vec::new(),
+                tints: Vec::new(),
+                compare: Vec::new(),
+                extra: vec![("whole".to_owned(), Arc::clone(&fans))],
+                only: BTreeMap::new(),
+            };
+            g.render_and_read(&device, &queue, size, &frame)
+        };
+        let (now, whole) = (draw("copper.top", zoom), draw("whole", zoom));
+        assert_ne!(now, whole, "drawn thinned");
+        // Coverage, from sRGB.
+        let lit = |px: &[u8], at: [f64; 2]| {
+            let x = (350.0 + at[0] * zoom) as usize;
+            let y = (350.0 - at[1] * zoom) as usize;
+            linear([px[(y * 700 + x) * 4]; 3], 255)[0]
+        };
+        for i in 0..14 {
+            for j in 0..14 {
+                let at = [middle(16 + i), middle(16 + j)];
+                let gap = [at[0] + pitch / 2.0, at[1]];
+                assert_eq!(lit(&now, at), 0.0, "a hole closed at {at:?}");
+                assert!(
+                    lit(&now, gap) <= lit(&whole, gap) + 0.01,
+                    "two pads nearer at {gap:?}"
+                );
+            }
+        }
+        let differ = (now.as_chunks::<4>().0.iter())
+            .zip(whole.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(differ * 50 < 700 * 700, "{differ} pixels");
+        let past = zoom * 1.02;
+        assert_eq!(draw("copper.top", past), draw("whole", past));
+    }
+
     #[test]
     fn a_hole_stays_background_and_layers_compose_bottom_first() {
         let _one = crate::ui::smoke::one_at_a_time();

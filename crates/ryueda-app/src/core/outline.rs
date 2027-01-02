@@ -188,8 +188,11 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    /// Rings fanned as the cut fans them, `turned` ones backwards.
-    fn fans(owners: &[(&str, &[(Vec<[f32; 2]>, bool)])]) -> Fans {
+    /// A ring, and whether it is fanned backwards.
+    type Ring = (Vec<[f32; 2]>, bool);
+
+    /// Rings fanned as the cut fans them.
+    fn fans(owners: &[(&str, &[Ring])]) -> Fans {
         let mut f = Fans {
             vertices: Vec::new(),
             owners: BTreeMap::new(),
