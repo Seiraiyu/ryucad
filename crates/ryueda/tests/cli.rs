@@ -36875,6 +36875,26 @@ fn board_lint_finds_decoupling_and_idioms_apart() {
     assert_eq!(c5(&lint), Vec::<Value>::new(), "{lint}");
 }
 
+/// PI finds the way to a capacitor standing on a track its pin's own meets
+/// part-way (the breakout's C1), and to one whose ground goes through a
+/// plated pad and the plane under it (C2) (#2915): both had no loop.
+#[test]
+fn pi_finds_a_loop_through_a_tracks_middle_and_a_plated_pad() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let pi = p.ok(&["board", "pi", "run", breakout_board::BOARD]);
+    let about = |cap: &str, half: &str, want: i64| {
+        let caps = pi["decoupling"].as_array().unwrap();
+        let c = caps.iter().find(|c| c["capacitor"] == cap).unwrap();
+        let way = c[half].as_i64().unwrap_or_else(|| panic!("{c}"));
+        assert!((way - want).abs() < 50_000, "{half}: {c}");
+    };
+    about("C1", "supply_nm", 2_465_000);
+    about("C2", "return_nm", 11_555_000);
+}
+
 /// `board lint` on the buck (ryueda 16.H Task 11): its score is its
 /// formula over its findings' points; `--code` narrows the findings and
 /// not the score, `--brief` cuts them to counts and the first five,
