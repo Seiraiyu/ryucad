@@ -23966,6 +23966,14 @@ fn a_kicad_design_imports_colliding_model_file_is_renamed_once() {
     let name = a["name"].as_str().unwrap();
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
     assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+    // Forgotten and imported again, the file is found under that name
+    // (#2954): no third, and the components are as they were.
+    let before = ryueda_files(&p.direct.join("board"));
+    p.ok(&["import", "forget", name]);
+    p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let after = ryueda_files(&p.direct.join("board"));
+    assert!(before.keys().eq(after.keys()), "{:?}", after.keys());
+    assert!(!p.direct.join("board/library/spice/diodes-3.lib").exists());
 }
 
 /// A pair of projects at `board`, the Altium fixture project copied into
