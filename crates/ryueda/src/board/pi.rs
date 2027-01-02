@@ -337,7 +337,7 @@ pub(crate) fn copper_in(
                 (Point::new(a.x + (b.x - a.x) / 2, a.y + (b.y - a.y) / 2), d)
             }
         };
-        barrel(at, d, 0, h.span);
+        barrel(at, d, d + 2 * PLATING_NM, h.span);
     }
     let p = Problem {
         sheets,

@@ -4158,15 +4158,32 @@ fn the_rp2040_searched_open_fixture_is_round_3s_board() {
     }
 }
 
+/// `daemon status`, as `ask` runs it, once the daemon isn't busy. Status
+/// never waits: while anything holds the session, if only the goodbye of a
+/// client that has just left, it answers `busy` and nothing of the
+/// session. Anything else missing from it isn't waited for.
+fn status_of(ask: impl Fn() -> (i32, Value)) -> Value {
+    let start = std::time::Instant::now();
+    loop {
+        let (code, v) = ask();
+        assert_eq!(code, 0, "{v}");
+        if v["result"]["busy"] != true {
+            return v;
+        }
+        assert!(start.elapsed().as_secs() < 10, "always busy: {v}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
 /// says so; a project reading a library from a folder checks every file
 /// while it does, and so does a daemon told not to watch.
 #[test]
 fn a_daemon_watches_its_project() {
     let watch = |p: &Pair| -> Value {
-        let (code, v) = p.run_in(&p.daemon, "board", &["daemon", "status"]);
-        assert_eq!(code, 0, "{v}");
-        v["result"]["session"]["watch"].clone()
+        status_of(|| p.run_in(&p.daemon, "board", &["daemon", "status"]))["result"]["session"]
+            ["watch"]
+            .clone()
     };
     let p = Pair::new();
     assert_eq!(p.run_in(&p.daemon, "board", &["init"]).0, 0);

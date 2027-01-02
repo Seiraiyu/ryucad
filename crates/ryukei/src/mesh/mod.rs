@@ -38,7 +38,7 @@ pub use params::MeshParams;
 pub(crate) use bound::triangle_turn;
 
 use crate::Error;
-use crate::geom::{Curve, Point2, Point3, UnitVector3};
+use crate::geom::{Curve, Point2, Point3, Surface, UnitVector3};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
@@ -895,9 +895,15 @@ fn counted(total: f64) -> u64 {
 /// box cell by cell (halving cells whose bounds were loose, see
 /// [`cell_estimate`]) and errs high; it is there to refuse a runaway
 /// request before meshing, not to predict exactly.
+///
+/// Once `m` is halted it stops at the next cell, or the next patch of a
+/// spline's cell (#2673), and what it answers means nothing.
 fn estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64 {
     let mut total: f64 = 0.0;
     for b in boxes {
+        if m.halted() {
+            break;
+        }
         let face: f64 = b
             .cells()
             .map(|c| cell_estimate(b.g, c, params, 0, m))
@@ -925,7 +931,7 @@ const LOOK_DEPTH: u32 = 40;
 ///
 /// Only a mesh about to be refused pays for it, and every other is made
 /// and charged as it was. Meshing stops at the most triangles whatever
-/// was estimated.
+/// was estimated. Halted, it stops as [`estimate`] does.
 fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64 {
     /// A cell to halve: the highest estimate first, then the earliest.
     struct Cell {
@@ -953,7 +959,7 @@ fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64
     }
     let of = |face: usize, cell| {
         let _ = m.charge(1);
-        let x = estimate_once(boxes[face].g, cell, params);
+        let x = estimate_once(boxes[face].g, cell, params, m);
         // Not a number is no estimate: as high as can be.
         if x.is_nan() { f64::INFINITY } else { x }
     };
@@ -1084,9 +1090,9 @@ fn cell_estimate(
     depth: u32,
     m: &Meter,
 ) -> f64 {
-    // A cell estimated: a halt is read once the estimate is done.
+    // A cell estimated.
     let _ = m.charge(1);
-    let here = estimate_once(g, cell, params);
+    let here = estimate_once(g, cell, params, m);
     if here.is_nan() || here <= ESTIMATE_SPLIT || depth == ESTIMATE_DEPTH {
         return here;
     }
@@ -1096,7 +1102,10 @@ fn cell_estimate(
         .into_iter()
         .flat_map(|u| [[cell[1][0], mv], [mv, cell[1][1]]].map(|v| [u, v]))
         .collect();
-    let parts: f64 = quarters.iter().map(|&q| estimate_once(g, q, params)).sum();
+    let parts: f64 = quarters
+        .iter()
+        .map(|&q| estimate_once(g, q, params, m))
+        .sum();
     if parts.is_nan() || parts >= here / 2.0 {
         return here.min(parts);
     }
@@ -1106,13 +1115,25 @@ fn cell_estimate(
         .sum()
 }
 
-/// [`cell_estimate`] from the bounds over the cell alone.
-fn estimate_once(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams) -> f64 {
+/// [`cell_estimate`] from the bounds over the cell alone. It polls `m`
+/// before each patch of a spline, charging nothing; halted, it answers
+/// nought, which [`cell_estimate`] halves no further.
+fn estimate_once(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams, m: &Meter) -> f64 {
+    let stop = || m.poll().is_err();
+    if stop() {
+        return 0.0;
+    }
     let (su, sv) = (cell[0][1] - cell[0][0], cell[1][1] - cell[1][0]);
     let area = su * g.metric.a * sv * g.metric.b;
-    let bound = g.surface.derivative_bound(cell);
-    let m = bound::second_derivative(&bound, g.metric);
-    let chord = area * m / (2.6 * params.chord);
+    let bound = match g.surface {
+        Surface::Nurbs(n) => match n.derivative_bounds_until(cell, stop) {
+            Some((b, _)) => b,
+            None => return 0.0,
+        },
+        other => other.derivative_bound(cell),
+    };
+    let second = bound::second_derivative(&bound, g.metric);
+    let chord = area * second / (2.6 * params.chord);
     let turn = |rate: f64, span: f64| {
         if rate.is_finite() {
             (rate * span / params.angle).ceil()
@@ -1125,7 +1146,7 @@ fn estimate_once(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams) -> f64 
     let mut most = chord.max(angle);
     // Only a large estimate is worth a jet enclosure to cap.
     if most > SMALL_PIECES_FROM {
-        most = most.min(small_pieces(g, cell, params));
+        most = most.min(small_pieces(g, cell, params, m));
     }
     most.max(edge)
 }
@@ -1142,9 +1163,14 @@ const SMALL_PIECES_FROM: f64 = 1024.0;
 /// each. Where the second derivatives or the normal's turn are bounded
 /// loosely (a ruled chamfer whose rails nearly meet, issue #371) the
 /// estimate is no more than this; infinite where the first derivatives
-/// can't be enclosed.
-fn small_pieces(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams) -> f64 {
-    let Some(jets) = crate::geom::sheet::Sheet::of(g.surface).jet_box(cell) else {
+/// can't be enclosed, or `m` is halted.
+fn small_pieces(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams, m: &Meter) -> f64 {
+    use crate::geom::sheet::{Sheet, from_parts};
+    let jets = match g.surface {
+        Surface::Nurbs(n) => n.jet_box_until(cell, || m.poll().is_err()).map(from_parts),
+        other => Sheet::of(other).jet_box(cell),
+    };
+    let Some(jets) = jets else {
         return f64::INFINITY;
     };
     let along = |k: usize| {
