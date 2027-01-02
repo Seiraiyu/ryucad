@@ -2215,14 +2215,15 @@ fn a_blend_where_two_round_walls_cross_is_sound() {
         .filter(|e| {
             let c = part.curve(e.curve).unwrap();
             let [p, q] = e.interval.map(|t| c.point(t));
-            (p.x - q.x).hypot(p.y - q.y) < 1e-9 && (p.z - q.z).abs() > 0.5 * MM
+            ryukei::math::hypot(p.x - q.x, p.y - q.y) < 1e-9 && (p.z - q.z).abs() > 0.5 * MM
         })
         .filter(|e| {
             let c = part.curve(e.curve).unwrap();
             let p = c.point(e.interval[0]);
             // The crossings at (0, 0) and (0.5, 0.5), not the seams or the
             // block's own edges.
-            p.x.hypot(p.y) < 1e-8 || (p.x - 0.5 * MM).hypot(p.y - 0.5 * MM) < 1e-8
+            ryukei::math::hypot(p.x, p.y) < 1e-8
+                || ryukei::math::hypot(p.x - 0.5 * MM, p.y - 0.5 * MM) < 1e-8
         })
         .map(|e| e.name)
         .collect();
