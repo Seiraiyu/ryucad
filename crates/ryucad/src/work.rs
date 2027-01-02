@@ -28,6 +28,10 @@ pub fn stopped(e: &ryukei::Error, job: &Job) -> Option<Error> {
     }
 }
 
+/// What a message about a caught panic ends with: whose fault it is, and
+/// where to say so.
+pub(crate) const REPORT: &str = "this is a fault in ryucad, not in your model: please report it, with the part if you can (https://github.com/Seiraiyu/ryucad/issues)";
+
 /// What `f`, the step `step` (`build`, `mesh`, `check`, `thin`) on `of`, a
 /// feature or a body's hash, gives, or the message it panicked with
 /// (#2972): a fault of the kernel's stops the feature it is in, never the

@@ -260,14 +260,22 @@ fn thin_report(
     Ok((r, false))
 }
 
-/// The `cannot_check` of a check of one body that stopped on an internal
-/// error, `panic` its message (#2972): the other checks still run.
+/// The `cannot_check` of a check of one body (`intersections` or `thin`)
+/// that stopped on an internal error, `panic` its message (#2972): the
+/// other checks still run. A warning, as every `cannot_check` is.
 fn check_stopped(part: &Id, feature: &Id, check: &str, panic: &str) -> Value {
+    let what = match check {
+        "thin" => "this body was not checked for thin walls",
+        _ => "this body's faces were not checked for crossing each other",
+    };
     let mut f = finding(
         "cannot_check",
         part,
         feature,
-        format!("{part}/{feature}: the {check} check stopped on an internal error: {panic}"),
+        format!(
+            "{part}/{feature}: {what}, as the check stopped on an internal error ({panic}); {}",
+            crate::work::REPORT
+        ),
     );
     f["check"] = json!(check);
     f["reason"] = json!("internal");
@@ -1327,8 +1335,83 @@ mod tests {
             assert_eq!(f["panic"], "a panic for the tests");
         }
         assert!(of("d").is_empty(), "{v}");
+        for (part, said) in [
+            ("a", "internal error while it was built"),
+            (
+                "b",
+                "this body's faces were not checked for crossing each other",
+            ),
+            ("c", "this body was not checked for thin walls"),
+        ] {
+            let m = of(part)[0]["message"].as_str().unwrap();
+            assert!(m.contains(said) && m.contains("please report it"), "{m}");
+        }
         // And the others' requests still answer.
         call(&mut s, "inspect", json!({"part": "a"})).unwrap();
+    }
+
+    /// A check that panicked counts as any other `cannot_check`: a warning
+    /// that fails neither `check` nor `release.check`, and stops neither a
+    /// release nor an export.
+    #[test]
+    fn a_check_that_panics_stops_no_more_than_any_cannot_check() {
+        let git = |root: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let (dir, mut s) = fresh();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        for (part, feature) in [("b", "panics-in-check"), ("c", "panics-in-thin")] {
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+            call(
+                &mut s,
+                "part.ensure",
+                json!({"part": part, "features": [
+                    {"id": feature, "type": "box",
+                     "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}}]}),
+            )
+            .unwrap();
+        }
+        let v = call(&mut s, "check", json!({})).unwrap();
+        assert_eq!(
+            [&v["passed"], &v["errors"]],
+            [&json!(true), &json!(0)],
+            "{v}"
+        );
+        let found: Vec<&Value> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "cannot_check")
+            .collect();
+        assert_eq!(found.len(), 2, "{v}");
+        for f in found {
+            assert_eq!(f["reason"], "internal");
+            assert_eq!(f["severity"], severity("cannot_check"));
+        }
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-q", "-m", "start"]);
+        for (part, number) in [("b", "100-0001"), ("c", "100-0002")] {
+            call(
+                &mut s,
+                "props.set",
+                json!({"part": part, "properties": {"number": number}}),
+            )
+            .unwrap();
+            call(&mut s, "release.propose", json!({"part": part})).unwrap();
+            for ty in ["step", "stl"] {
+                let out = dir.path().join(format!("{part}.{ty}"));
+                call(&mut s, "export", json!({"part": part, "out": out})).unwrap();
+                assert!(out.exists());
+            }
+        }
+        let v = call(&mut s, "release.check", json!({"results": true})).unwrap();
+        assert_eq!(v["errors"], 0, "{v}");
     }
 
     /// #1293's plate: a cut started at `z` (3 µm under the top: a skin).

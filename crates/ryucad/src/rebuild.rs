@@ -2254,7 +2254,10 @@ fn rebuild_with(
         let ty = f.type_name();
         let e = Error::new(
             Code::Internal,
-            format!("{ty} {id}: internal error while it was built: {panic}"),
+            format!(
+                "{ty} {id}: internal error while it was built: {panic}; {}",
+                crate::work::REPORT
+            ),
         );
         (Err(e.with("feature", id).with("panic", panic)), None)
     })
