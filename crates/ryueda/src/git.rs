@@ -129,7 +129,7 @@ fn in_repository(prefix: &str, path: &str) -> Option<String> {
     for s in path.split('/') {
         if s == ".." {
             at.pop()?;
-        } else {
+        } else if !s.is_empty() {
             at.push(s);
         }
     }
@@ -181,19 +181,179 @@ fn alias_at(
             format!("{path} names libraries of its own at {rev}; a library project can't"),
         ));
     }
+    let files = library_at(repo, commit, &folder)?
+        .into_iter()
+        .map(|(p, id)| Ok((p, repo.blob(id)?)))
+        .collect::<Result<_>>()?;
+    Ok((tree, files))
+}
+
+/// What a session loads of the library project in `folder` (relative to
+/// the work tree's root), as `commit` has it: its manifest, attributes and
+/// style, and `library/` two levels deep; the objects, unread.
+fn library_at(
+    repo: &Repo,
+    commit: &str,
+    folder: &str,
+) -> Result<BTreeMap<String, ryu_git::ObjectId>> {
     let mut out = BTreeMap::new();
-    out.insert(MANIFEST.to_owned(), bytes);
-    for f in [crate::project::ATTRIBUTES, STYLE] {
-        if let Some(b) = repo.file_at(commit, &join(&folder, f))? {
-            out.insert(f.to_owned(), b);
+    for f in [MANIFEST, crate::project::ATTRIBUTES, STYLE] {
+        if let Some(id) = repo.file_id_at(commit, &join(folder, f))? {
+            out.insert(f.to_owned(), id);
         }
     }
-    for (p, b) in repo.files_at(commit, &join(&folder, library::DIR))? {
+    for (p, id) in repo.file_ids_at(commit, &join(folder, library::DIR))? {
         if p.matches('/').count() <= 1 {
-            out.insert(join(library::DIR, &p), b);
+            out.insert(join(library::DIR, &p), id);
         }
     }
-    Ok((tree, out))
+    Ok(out)
+}
+
+/// The folder (relative to the work tree's root) of the library at `path`,
+/// where this repository's commits can speak for it: not one outside the
+/// repository, in a repository or a submodule of its own, or reached by a
+/// symlink. A folder that is gone is judged by the nearest above it.
+fn ours(root: &Path, repo: &Repo, path: &str) -> Option<String> {
+    let folder = in_repository(repo.prefix(), path).filter(|_| path_ok(path))?;
+    if folder == repo.prefix().trim_end_matches('/') {
+        return None;
+    }
+    let mut at = path;
+    while crate::session::path_of(root, at)
+        .symlink_metadata()
+        .is_err()
+    {
+        if at.is_empty() {
+            return None;
+        }
+        at = at.rsplit_once('/').map_or("", |(up, _)| up);
+    }
+    let there = Repo::open(&crate::session::path_of(root, at)).ok()??;
+    let top = |r: &Repo| r.gix().workdir().and_then(|d| d.canonicalize().ok());
+    let same = top(&there)? == top(repo)?
+        && there.prefix().trim_end_matches('/') == in_repository(repo.prefix(), at)?;
+    same.then_some(folder)
+}
+
+/// What a comparison was of.
+#[derive(Clone)]
+struct Of {
+    head: Option<String>,
+    /// The session's files: not kept alive, nor their next write made to
+    /// copy them.
+    files: std::sync::Weak<Files>,
+    /// Each library's folder, as [`ours`] has it.
+    folders: Vec<Option<String>>,
+}
+
+/// A comparison of a session's files with a commit, and what the next one
+/// needn't look at again.
+#[derive(Clone, Default)]
+struct Compared {
+    /// The large files that were as committed.
+    same: ryu_git::Same,
+    /// Files of libraries the session can't use that were as committed, by
+    /// path: their length and time on the disk, and the object.
+    disk: BTreeMap<String, (u64, std::time::SystemTime, ryu_git::ObjectId)>,
+    /// What it was of. `None` where it read the disk, which tells nobody
+    /// when it changes, or found more than is worth keeping.
+    of: Option<Of>,
+    changes: Vec<Value>,
+}
+
+/// How long a file must have been as it is for its length and time to
+/// say that it still is: longer than any file system's clock ticks.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl Compared {
+    /// The most changes kept for the next request.
+    const ROWS: usize = 1_000;
+}
+
+/// What `files` (the session's) hold that differs from the commit `head`:
+/// the project's own, and its libraries' (#2919). The files of a library
+/// this repository doesn't hold ([`ours`]) are in no commit of it, so all
+/// of them are listed. `last` is the comparison made before this one.
+fn changes(
+    root: &Path,
+    repo: &Repo,
+    head: Option<&str>,
+    files: &Arc<Files>,
+    last: Compared,
+) -> Result<Compared> {
+    let manifest = files.get(MANIFEST).and_then(|b| Manifest::read(b).ok());
+    let libraries: Vec<String> = (manifest.into_iter())
+        .flat_map(|m| m.libraries.into_values())
+        .filter(|a| a.url.is_none())
+        .map(|a| a.path)
+        .collect();
+    let folders: Vec<Option<String>> = (libraries.iter())
+        .map(|p| head.and_then(|_| ours(root, repo, p)))
+        .collect();
+    if let Some(of) = &last.of
+        && of.head.as_deref() == head
+        && std::ptr::eq(of.files.as_ptr(), Arc::as_ptr(files))
+        && of.folders == folders
+    {
+        return Ok(last);
+    }
+    let Compared {
+        mut same,
+        disk: known,
+        ..
+    } = last;
+    // `files` and what was read of libraries the session can't use.
+    let (mut all, mut unusable) = (std::borrow::Cow::Borrowed(&**files), false);
+    let (mut beside, mut disk) = (BTreeMap::new(), BTreeMap::new());
+    for (path, folder) in libraries.iter().zip(&folders) {
+        let (Some(h), Some(folder)) = (head, folder) else {
+            continue;
+        };
+        // A session holds nothing of a library it can't use, such as one
+        // deleted: what the commit has of it is looked for on the disk.
+        let held = files.contains_key(&join(path, MANIFEST));
+        unusable |= !held;
+        for (p, id) in library_at(repo, h, folder)? {
+            let p = join(path, &p);
+            if !held {
+                let at = crate::session::path_of(root, &p);
+                let now = std::fs::metadata(&at)
+                    .and_then(|m| Ok((m.len(), m.modified()?, id)))
+                    .ok();
+                if let Some(now) = now {
+                    if known.get(&p) == Some(&now) {
+                        disk.insert(p, now);
+                        continue;
+                    }
+                    if let Ok(b) = std::fs::read(&at) {
+                        all.to_mut().insert(p.clone(), b.into());
+                        // One written just now could be again with the
+                        // same length and time, as Git reckons too.
+                        if now.1.elapsed().is_ok_and(|d| d >= SETTLED) {
+                            disk.insert(p.clone(), now);
+                        }
+                    }
+                }
+            }
+            beside.insert(p, id);
+        }
+    }
+    let changes = repo.changed_with(head, &all, beside, &mut same)?;
+    for c in &changes {
+        disk.remove(c["path"].as_str().unwrap_or_default());
+    }
+    let keep = !unusable && changes.len() <= Compared::ROWS;
+    Ok(Compared {
+        same,
+        disk,
+        of: keep.then(|| Of {
+            head: head.map(str::to_owned),
+            files: Arc::downgrade(files),
+            folders,
+        }),
+        changes,
+    })
 }
 
 /// The commit `rev` names and the key of what the project reads there,
@@ -269,7 +429,7 @@ pub(crate) fn commit_date(root: &Path, files: &Arc<Files>, held: &mut Histories)
             return Ok(None);
         };
         if !held
-            .uncommitted(&repo, Some(h), files, &mut made)?
+            .uncommitted(root, &repo, Some(h), files, &mut made)?
             .is_empty()
         {
             return Ok(None);
@@ -362,7 +522,14 @@ pub(crate) struct Ahead {
     head: Option<String>,
     files: Arc<Files>,
     walk: Option<Arc<Walk>>,
-    uncommitted: Vec<Value>,
+    compared: Compared,
+}
+
+/// What the last request found, for the next ([`Histories::known`]).
+#[derive(Default)]
+pub(crate) struct Known {
+    walk: Option<Arc<Walk>>,
+    last: Compared,
 }
 
 /// What a session holds for `history.log`.
@@ -370,6 +537,8 @@ pub(crate) struct Ahead {
 pub(crate) struct Histories {
     /// The last walk, for the next request from the same head.
     kept: Option<Arc<Walk>>,
+    /// The last comparison, for the next.
+    last: Compared,
     /// What was made for the request about to be answered, which takes it.
     made: Option<Ahead>,
     /// How often [`history`] compared the files with `HEAD` itself, the
@@ -382,11 +551,15 @@ pub(crate) struct Histories {
 }
 
 impl Histories {
-    /// The walk to look in before making one without the lock. What was
-    /// made for a request that never took it is let go of.
-    pub(crate) fn known(&mut self) -> Option<Arc<Walk>> {
+    /// The walk and the comparison to look in before making others without
+    /// the lock. What was made for a request that never took it is let go
+    /// of.
+    pub(crate) fn known(&mut self) -> Known {
         self.made = None;
-        self.kept.clone()
+        Known {
+            walk: self.kept.clone(),
+            last: self.last.clone(),
+        }
     }
 
     /// Takes in what was made for the request about to be answered.
@@ -425,21 +598,27 @@ impl Histories {
     /// is of these very files, else compared now, the lock held.
     fn uncommitted(
         &mut self,
+        root: &Path,
         repo: &Repo,
         head: Option<&str>,
         files: &Arc<Files>,
         made: &mut Option<Ahead>,
     ) -> Result<Vec<Value>> {
-        match made {
-            Some(m) if Arc::ptr_eq(&m.files, files) => Ok(std::mem::take(&mut m.uncommitted)),
+        self.last = match made {
+            Some(m) if Arc::ptr_eq(&m.files, files) => std::mem::take(&mut m.compared),
             _ => {
                 #[cfg(test)]
                 {
                     self.compared += 1;
                 }
-                repo.changed_since(head, files)
+                changes(root, repo, head, files, std::mem::take(&mut self.last))?
             }
-        }
+        };
+        // Not kept for the next: handed over, not copied.
+        Ok(match self.last.of {
+            Some(_) => self.last.changes.clone(),
+            None => std::mem::take(&mut self.last.changes),
+        })
     }
 }
 
@@ -449,20 +628,20 @@ impl Histories {
 pub(crate) fn ahead(
     root: &Path,
     files: Arc<Files>,
-    known: Option<Arc<Walk>>,
+    known: Known,
     limit: Option<usize>,
 ) -> Option<Ahead> {
     let (limit, date) = (limit.unwrap_or(1), limit.is_none());
     let repo: Repo = ryu_git::repo::repo(root).ok()?;
-    let mut walk = known;
+    let Known { mut walk, mut last } = known;
     // Again where someone committed meanwhile, which `history` would
     // otherwise do with the lock held.
     for _ in 0..3 {
         let head = repo.head_commit();
-        let uncommitted = repo.changed_since(head.as_deref(), &files).ok()?;
+        last = changes(root, &repo, head.as_deref(), &files, last).ok()?;
         walk = match &head {
             // Changed files have no commit's date, so nothing is walked.
-            _ if date && !uncommitted.is_empty() => walk,
+            _ if date && !last.changes.is_empty() => walk,
             Some(h) => match walk.filter(|w| w.answer(h, limit).is_some()) {
                 Some(w) => Some(w),
                 None => Some(Arc::new(Walk::make(&repo, h, limit, walked_ahead).ok()?)),
@@ -474,7 +653,7 @@ pub(crate) fn ahead(
                 head,
                 files,
                 walk,
-                uncommitted,
+                compared: last,
             });
         }
     }
@@ -505,7 +684,7 @@ pub(crate) fn history(
         let walk = held.walk(&repo, h, limit, made.as_ref())?;
         commits.extend_from_slice(&walk.commits[..limit.min(walk.commits.len())]);
     }
-    let uncommitted = held.uncommitted(&repo, head.as_deref(), files, &mut made)?;
+    let uncommitted = held.uncommitted(root, &repo, head.as_deref(), files, &mut made)?;
     Ok(json!({"commits": commits, "uncommitted": uncommitted}))
 }
 
@@ -711,11 +890,11 @@ pub(crate) mod tests {
         }
         assert_eq!(under_the_lock(&slot).1, 0);
         // Another write moves no head: nothing is walked again.
-        let held = slot.as_mut().unwrap().histories.known().unwrap();
+        let held = slot.as_mut().unwrap().histories.known().walk.unwrap();
         log_with(&mut slot, 50, |s| {
             call(s, "rail.add", json!({"name": "VCC", "id": "vcc"}));
         });
-        let now = slot.as_mut().unwrap().histories.known().unwrap();
+        let now = slot.as_mut().unwrap().histories.known().walk.unwrap();
         assert!(Arc::ptr_eq(&held, &now), "walked again");
 
         let to = tempfile::tempdir().unwrap();
@@ -832,6 +1011,262 @@ pub(crate) mod tests {
             .as_ref()
             .unwrap_err();
         assert!(gone.message.contains("at HEAD"), "{}", gone.message);
+    }
+
+    /// A repository of `board` with the aliases `at`, and of `lib`; its
+    /// first commit holds them.
+    fn board_and_library(at: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        git(top, &["init", "-q"]);
+        manifest(&top.join("lib"), ProjectKind::Library, &[]);
+        library_in(&top.join("lib"));
+        manifest(&top.join("board"), ProjectKind::Design, at);
+        git(top, &["add", "."]);
+        git(top, &["commit", "-q", "-m", "one"]);
+        dir
+    }
+
+    /// `history.log`'s `uncommitted` as `change path`, and `{commit_date}`,
+    /// each made ahead of the lock and under it alike.
+    fn changed(board: &Path) -> (Vec<String>, String) {
+        let mut slot = Some(Session::open(board).unwrap());
+        let ahead = log_with(&mut slot, 50, |_| {});
+        assert_eq!(under_the_lock(&slot), (0, 0));
+        assert_eq!(call(&mut slot, "history.log", json!({"limit": 50})), ahead);
+        assert_eq!(under_the_lock(&slot).0, 1);
+        let text = |v: &Value, k: &str| v[k].as_str().unwrap().to_owned();
+        let changes = ahead["uncommitted"].as_array().unwrap().iter();
+        let s = slot.as_mut().unwrap();
+        let files = s.files();
+        (
+            changes
+                .map(|c| format!("{} {}", text(c, "change"), text(c, "path")))
+                .collect(),
+            commit_date(board, &files, &mut s.histories),
+        )
+    }
+
+    /// #2919: a library committed beside the project, or inside it, is
+    /// uncommitted only where it differs from the commit.
+    #[test]
+    fn a_library_is_uncommitted_only_where_it_differs_from_head() {
+        let dir = board_and_library(&[("parts", "../lib"), ("own", "vendor/lib")]);
+        let (top, board) = (dir.path(), dir.path().join("board"));
+        let own = board.join("vendor/lib");
+        manifest(&own, ProjectKind::Library, &[]);
+        library_in(&own);
+        let (v, date) = changed(&board);
+        assert!(
+            v.iter().all(|c| c.starts_with("created vendor/lib/")) && v.len() > 2,
+            "{v:?}"
+        );
+        assert_eq!(date, "");
+        // What a session doesn't load of a library isn't its business.
+        std::fs::write(top.join("lib/notes.txt"), "n").unwrap();
+        git(top, &["add", "."]);
+        git(top, &["commit", "-q", "-m", "two"]);
+        std::fs::write(top.join("lib/notes.txt"), "other").unwrap();
+        assert_eq!(changed(&board), (vec![], "2026-01-01".to_owned()));
+
+        let lib = top.join("lib");
+        let symbol = lib.join("library/symbols/r.json");
+        let was = std::fs::read(&symbol).unwrap();
+        std::fs::write(lib.join("library/symbols/new.json"), &was).unwrap();
+        std::fs::write(own.join(".gitattributes"), "*.step binary\n").unwrap();
+        let mut more = was.clone();
+        more.push(b'\n');
+        std::fs::write(&symbol, more).unwrap();
+        let gone = lib.join("library/footprints/r_0402_1005metric.json");
+        std::fs::remove_file(&gone).unwrap();
+        assert_eq!(
+            changed(&board),
+            (
+                vec![
+                    "deleted ../lib/library/footprints/r_0402_1005metric.json".to_owned(),
+                    "created ../lib/library/symbols/new.json".to_owned(),
+                    "modified ../lib/library/symbols/r.json".to_owned(),
+                    "created vendor/lib/.gitattributes".to_owned(),
+                ],
+                String::new()
+            )
+        );
+    }
+
+    /// What is unchanged isn't compared again: not with the same files and
+    /// commit, and after a write or a commit not a large file neither
+    /// touched, whose object in the repository isn't even read. A library's
+    /// folder that is another repository's meanwhile is noticed though its
+    /// files are the same.
+    #[test]
+    fn a_large_library_file_is_compared_once() {
+        let dir = board_and_library(&[("parts", "../lib")]);
+        let (top, board) = (dir.path(), dir.path().join("board"));
+        let big = top.join("lib/library/spice/big.lib");
+        std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+        std::fs::write(&big, "* a comment\n".repeat(5_000)).unwrap();
+        git(top, &["add", "."]);
+        git(top, &["commit", "-q", "-m", "two"]);
+        // Compared by its id alone: its object can be gone.
+        let id = git_command()
+            .args(["rev-parse", "HEAD:lib/library/spice/big.lib"])
+            .current_dir(top)
+            .output()
+            .unwrap();
+        let id = String::from_utf8(id.stdout).unwrap();
+        let (a, b) = id.trim().split_at(2);
+        let object = top.join(".git/objects").join(a).join(b);
+        std::fs::rename(&object, top.join("object")).unwrap();
+
+        let mut slot = Some(Session::open(&board).unwrap());
+        let seen = |slot: &Option<Session>| slot.as_ref().unwrap().histories.last.same.compared;
+        let none = json!([]);
+        for _ in 0..2 {
+            assert_eq!(log_with(&mut slot, 50, |_| {})["uncommitted"], none);
+            assert_eq!(seen(&slot), 1);
+        }
+        call(&mut slot, "rail.add", json!({"name": "VCC", "id": "vcc"}));
+        let rail = json!([{"path": "rails/vcc.json", "change": "created"}]);
+        assert_eq!(log_with(&mut slot, 50, |_| {})["uncommitted"], rail);
+        std::fs::rename(top.join("object"), &object).unwrap();
+        git(top, &["add", "."]);
+        git(top, &["commit", "-q", "-m", "three"]);
+        assert_eq!(log_with(&mut slot, 50, |_| {})["uncommitted"], none);
+        assert_eq!(seen(&slot), 1, "compared again");
+
+        std::fs::write(&big, "* b comment\n".repeat(5_000)).unwrap();
+        let changed = json!([{"path": "../lib/library/spice/big.lib", "change": "modified"}]);
+        for _ in 0..2 {
+            assert_eq!(log_with(&mut slot, 50, |_| {})["uncommitted"], changed);
+        }
+        std::fs::write(&big, "* a comment\n".repeat(5_000)).unwrap();
+        assert_eq!(log_with(&mut slot, 50, |_| {})["uncommitted"], none);
+        git(&top.join("lib"), &["init", "-q"]);
+        let v = log_with(&mut slot, 50, |_| {});
+        assert!(v["uncommitted"].as_array().unwrap().len() > 2, "{v}");
+    }
+
+    /// A library no session can use any more is a change too: its folder
+    /// gone, or its manifest broken, which leaves its other files as they
+    /// were.
+    #[test]
+    fn a_library_deleted_or_broken_is_uncommitted() {
+        let dir = board_and_library(&[("parts", "../lib")]);
+        let (board, lib) = (dir.path().join("board"), dir.path().join("lib"));
+        std::fs::write(lib.join(MANIFEST), "{").unwrap();
+        let broken = vec!["modified ../lib/ryueda.json".to_owned()];
+        assert_eq!(changed(&board), (broken.clone(), String::new()));
+        // Read from the disk again only where it changed there.
+        let mut slot = Some(Session::open(&board).unwrap());
+        let listed = |slot: &mut Option<Session>| -> Vec<String> {
+            let v = log_with(slot, 50, |_| {});
+            let all = v["uncommitted"].as_array().unwrap().iter();
+            all.map(|c| {
+                format!(
+                    "{} {}",
+                    c["change"].as_str().unwrap(),
+                    c["path"].as_str().unwrap()
+                )
+            })
+            .collect()
+        };
+        assert_eq!(listed(&mut slot), broken);
+        let kept = |slot: &Option<Session>| slot.as_ref().unwrap().histories.last.disk.len();
+        assert_eq!(kept(&slot), 0, "written just now");
+        let symbol = lib.join("library/symbols/r.json");
+        let age = |at: &Path| {
+            let then = std::time::SystemTime::now() - 2 * SETTLED;
+            let f = std::fs::File::options().write(true).open(at).unwrap();
+            f.set_modified(then).unwrap();
+        };
+        age(&symbol);
+        for _ in 0..2 {
+            assert_eq!(listed(&mut slot), broken);
+            assert_eq!(kept(&slot), 1);
+        }
+        std::fs::write(&symbol, "{}").unwrap();
+        let more = [
+            &broken[..],
+            &["modified ../lib/library/symbols/r.json".to_owned()],
+        ]
+        .concat();
+        let mut now = listed(&mut slot);
+        now.sort();
+        let mut more = more;
+        more.sort();
+        assert_eq!(now, more);
+        std::fs::remove_dir_all(&lib).unwrap();
+        let (v, date) = changed(&board);
+        assert!(
+            v.contains(&"deleted ../lib/ryueda.json".to_owned()),
+            "{v:?}"
+        );
+        assert!(v.contains(&"deleted ../lib/library/symbols/r.json".to_owned()));
+        assert!(v.iter().all(|c| c.starts_with("deleted ../lib/")), "{v:?}");
+        assert_eq!(date, "");
+    }
+
+    /// This repository's commits say nothing of a library in a repository
+    /// of its own inside it, committed as a submodule or not; and one out
+    /// of the repository is neither used nor listed.
+    #[test]
+    fn a_library_of_another_repository_is_never_read_as_this_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().join("repo");
+        let (board, sub) = (top.join("board"), top.join("sub"));
+        for lib in [&sub, &sub.join("lib"), &dir.path().join("far")] {
+            manifest(lib, ProjectKind::Library, &[]);
+            library_in(lib);
+        }
+        manifest(
+            &board,
+            ProjectKind::Design,
+            &[
+                ("sub", "../sub"),
+                ("below", "../sub/lib"),
+                ("far", "../../far"),
+            ],
+        );
+        for at in [&sub, &top] {
+            git(at, &["init", "-q"]);
+            git(at, &["add", "."]);
+            git(at, &["commit", "-q", "-m", "one"]);
+        }
+        let (v, date) = changed(&board);
+        for p in ["../sub/ryueda.json", "../sub/lib/library/symbols/r.json"] {
+            assert!(v.contains(&format!("created {p}")), "{v:?}");
+        }
+        assert!(v.iter().all(|c| c.starts_with("created ../sub/")), "{v:?}");
+        assert_eq!(date, "");
+        // Nor is it in a revision: missing there, the rest still read.
+        let r = revision(&board, "HEAD").unwrap();
+        for alias in ["sub", "below", "far"] {
+            let e = r.aliases[&Id::parse(alias, "t").unwrap()]
+                .as_ref()
+                .unwrap_err();
+            assert_eq!(e.code, Code::LibraryMissing, "{alias}");
+        }
+        // A submodule not checked out is an empty folder of this one's.
+        std::fs::remove_dir_all(&sub).unwrap();
+        std::fs::create_dir(&sub).unwrap();
+        assert_eq!(changed(&board), (vec![], "2026-01-01".to_owned()));
+    }
+
+    /// A committed library whose folder has become a link, to a copy or
+    /// out of the repository, isn't what the commit has.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_through_a_symlink_is_never_read_as_committed() {
+        let dir = board_and_library(&[("parts", "../lib")]);
+        let (top, board) = (dir.path(), dir.path().join("board"));
+        std::fs::rename(top.join("lib"), top.join("copy")).unwrap();
+        std::os::unix::fs::symlink("copy", top.join("lib")).unwrap();
+        let (v, date) = changed(&board);
+        assert!(
+            v.contains(&"created ../lib/ryueda.json".to_owned()),
+            "{v:?}"
+        );
+        assert_eq!(date, "");
     }
 
     #[test]
