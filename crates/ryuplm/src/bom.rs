@@ -788,8 +788,8 @@ pub fn show(
 /// error: own-line cycles are [`judge`]'s).
 pub fn joined(cat: &Catalogue, reps: &mut dyn Reps, at: &At) -> Vec<Fault> {
     let linked = crate::links::linked(cat);
-    let own_cycles: BTreeSet<Vec<Id>> = cycles(&own_edges(cat)).into_iter().collect();
-    let mut edges = own_edges(cat);
+    // Each item's children that its representations' lines name.
+    let mut added: Vec<(&Id, Vec<Id>)> = Vec::new();
     let mut out = Vec::new();
     for (id, item) in &cat.items {
         if item.links.is_empty() {
@@ -797,7 +797,7 @@ pub fn joined(cat: &Catalogue, reps: &mut dyn Reps, at: &At) -> Vec<Fault> {
         }
         let (lines, faults) = of(cat, &linked, id, reps, at);
         out.extend(faults);
-        let kids = edges.entry(id.clone()).or_default();
+        let mut kids = Vec::new();
         for j in &lines {
             if let (Origin::Rep { .. }, Some(r)) = (&j.origin, &j.item)
                 && let Some(c) = local(&cat.manifest.project, r)
@@ -805,6 +805,19 @@ pub fn joined(cat: &Catalogue, reps: &mut dyn Reps, at: &At) -> Vec<Fault> {
                 kids.push(c.clone());
             }
         }
+        if !kids.is_empty() {
+            added.push((id, kids));
+        }
+    }
+    // Without such a line the graph is the own lines', whose cycles
+    // `judge` has: nothing to walk again (#1898).
+    if added.is_empty() {
+        return out;
+    }
+    let mut edges = own_edges(cat);
+    let own_cycles: BTreeSet<Vec<Id>> = cycles(&edges).into_iter().collect();
+    for (id, kids) in added {
+        edges.entry(id.clone()).or_default().extend(kids);
     }
     for c in cycles(&edges) {
         if !own_cycles.contains(&c) {
@@ -1492,6 +1505,72 @@ pub(crate) mod tests {
         assert!(one["lines"][0].get("children").is_none());
         let two = show(Some(2));
         assert_eq!(two["lines"][0]["children"][0]["number"], "THREADLOCK-1");
+    }
+
+    /// #1898: loops are looked for again only when representations add
+    /// lines. A loop such a line closes is told; one
+    /// own lines already close is `judge`'s alone, whether representations
+    /// add nothing, other lines, or the same lines again.
+    #[test]
+    fn only_the_loops_representations_close_are_joined() {
+        let a = |kids: &[&str]| {
+            let mut a = Item::new("A-1");
+            a.links = vec![link("ryucad", 3, "a")];
+            a.bom = kids.iter().map(|k| line(1, k, "1")).collect();
+            a
+        };
+        let mut b = Item::new("B-1");
+        b.links = vec![link("ryucad", 3, "b")];
+        let to_a = {
+            let mut b = b.clone();
+            b.bom = vec![line(1, "0000000000001", "1")];
+            b
+        };
+        let loops = |a: Item, b: Item, placed: &[&str]| {
+            let f = files(
+                &[],
+                None,
+                &[
+                    ("0000000000001", a),
+                    ("0000000000002", b),
+                    ("0000000000003", {
+                        let mut c = Item::new("C-1");
+                        c.links = vec![link("ryucad", 3, "c")];
+                        c
+                    }),
+                ],
+            );
+            let cat = crate::load::Catalogue::load(&f).unwrap();
+            let mut reps = Fixed::default();
+            for part in ["a", "b", "c"] {
+                let lines = match part {
+                    "a" => placed.iter().map(|p| rep(Some(3), p, 1)).collect(),
+                    _ => vec![],
+                };
+                reps.0.insert(
+                    ("ryucad".into(), pid(3), Id::parse(part, "part").unwrap()),
+                    lines,
+                );
+            }
+            let told: Vec<serde_json::Value> = joined(&cat, &mut reps, &At::Working)
+                .into_iter()
+                .filter(|x| x.error.code == Code::BomCycle)
+                .map(|x| x.error.details["cycle"].clone())
+                .collect();
+            (cycle_faults(&cat).len(), told)
+        };
+        let both = serde_json::json!(["0000000000001", "0000000000002"]);
+        // B names A; A's representation places B: only the two together loop.
+        assert_eq!(loops(a(&[]), to_a.clone(), &["b"]), (0, vec![both]));
+        // A names B too: the loop is own lines', and placing B repeats it.
+        let own = a(&["0000000000002"]);
+        assert_eq!(loops(own.clone(), to_a.clone(), &["b"]), (1, vec![]));
+        // Beside it, a line that closes nothing, and none at all.
+        assert_eq!(loops(own.clone(), to_a.clone(), &["c"]), (1, vec![]));
+        assert_eq!(loops(own.clone(), to_a, &[]), (1, vec![]));
+        // No loop: a line repeated, and none.
+        assert_eq!(loops(own.clone(), b.clone(), &["b"]), (0, vec![]));
+        assert_eq!(loops(own, b, &[]), (0, vec![]));
     }
 
     #[test]
