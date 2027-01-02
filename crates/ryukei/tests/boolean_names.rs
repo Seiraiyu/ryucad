@@ -1,7 +1,7 @@
 //! Booleans' names and journals.
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
-use ryukei::geom::{Rigid, Vector3};
+use ryukei::geom::{Frame, Point3, Rigid, Vector3};
 use ryukei::name::{Event, Journal, Name, OpKey};
 use ryukei::primitive;
 use ryukei::topo::{Body, EntityId};
@@ -318,4 +318,58 @@ fn a_splits_children_are_in_name_order() {
         }
     }
     assert!(splits > 0);
+}
+
+/// A wall 50 nanometres beside another body's face gives the same names as
+/// one 5 micrometres beside it (#2592). That cut was once taken for a touch
+/// along the face's edge and left out of the merged face's recipe, so the
+/// face had a name of its own within a micrometre. That name is no one's now.
+#[test]
+fn a_wall_close_beside_a_face_names_it_as_one_farther_off_does() {
+    let cube = primitive::block(OpKey(1), 0.025, 0.025, 0.025, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let coin = primitive::cylinder(OpKey(10), 0.009375, 0.00234375, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let drum = primitive::cylinder(OpKey(11), 0.015, 0.0203125, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let slab = primitive::block(OpKey(12), 0.0125, 0.025, 0.0078125, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let frame =
+        |p: Point3, z: Vector3, x: Vector3| Rigid::from_frame(&Frame::new(p, z, x).unwrap());
+    let cut = |y: f64| {
+        let places = [
+            frame(
+                Point3::new(0.003515625, 0.020312493, 0.0171875),
+                Vector3::new(1.0, 0.0, 0.0),
+                Vector3::new(0.0, 0.0, -1.0),
+            ),
+            frame(
+                Point3::new(0.0171875, 0.0218751, -0.00546875),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(-1.0, 0.0, 0.0),
+            ),
+            at(0.009375, y, -0.00390625),
+        ];
+        let tools: Vec<Tool> = [&coin, &drum, &slab]
+            .iter()
+            .zip(places)
+            .enumerate()
+            .map(|(i, (body, place))| Tool {
+                key: ToolKey(i as u128 + 1),
+                body,
+                place,
+            })
+            .collect();
+        boolean(OpKey(9), BooleanOp::Intersect, &cube, &tools)
+            .unwrap()
+            .0
+    };
+    let (near, far) = (cut(5e-8), cut(5e-6));
+    assert_eq!(names(&near), names(&far));
+    let was = Name::parse_hex("422620a6446812a39b28a265d4ade80f").unwrap();
+    assert_eq!((near.by_name(was), far.by_name(was)), (None, None));
 }
