@@ -8,6 +8,7 @@
 use crate::core::library::{Kind, Row, datasheets};
 use crate::core::window::Window;
 use crate::ui::board::{Frame, Gpu};
+use crate::ui::plain;
 use crate::ui::rows::Heights;
 use eframe::egui::{self, Color32, Pos2};
 use eframe::egui_wgpu::{RenderState, wgpu};
@@ -27,6 +28,8 @@ type Lists = BTreeMap<(String, Kind), Heights>;
 pub struct Kept {
     lists: Lists,
     gpu: Option<Gpu>,
+    /// Why this card can't draw the footprint, once it has refused.
+    cant: plain::Refusal,
     texture: Option<egui::TextureId>,
     /// The footprint's cut, by the reference it was cut for.
     cut: Option<(String, crate::core::board::Cut)>,
@@ -417,6 +420,9 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
         board.revision,
         w.library.page.footprint_of.as_deref().unwrap_or_default()
     );
+    if let Some(why) = kept.cant.of(rect.size(), &key) {
+        return plain::cant_draw(ui, rect, "footprints", why);
+    }
     if kept.cut.as_ref().is_none_or(|(k, _)| *k != key) {
         kept.cut = Some((key, crate::core::board::Cut::of(board)));
     }
@@ -427,10 +433,19 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
         (rect.height() * ppp).round().max(1.0) as u32,
     ];
     let frame = Frame::fitted(cut, board, size);
-    let pass = kept
-        .gpu
-        .get_or_insert_with(|| Gpu::new(&rs.device, &rs.adapter));
-    let view = pass.render(&rs.device, &rs.queue, size, &frame);
+    let gpu = &mut kept.gpu;
+    let drawn = plain::tried(&rs.device, || {
+        gpu.get_or_insert_with(|| Gpu::new(&rs.device, &rs.adapter))
+            .render(&rs.device, &rs.queue, size, &frame)
+    });
+    let view = match drawn {
+        Ok(view) => view,
+        Err(why) => {
+            kept.gpu = None;
+            let why = kept.cant.keep(rect.size(), &key, why);
+            return plain::cant_draw(ui, rect, "footprints", why);
+        }
+    };
     let mut renderer = rs.renderer.write();
     let id = match kept.texture {
         Some(id) => {

@@ -20,7 +20,7 @@ use super::table::{GeId, GvId};
 use crate::euler;
 use crate::geom::{Curve, Point2, Surface};
 use crate::name::OpKey;
-use crate::tol::{LINEAR_RESOLUTION, Tolerance};
+use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{Body, EdgeId, FaceId, Pcurve, Sense, VertexId};
 use crate::work::Meter;
 use std::collections::{BTreeMap, BTreeSet};
@@ -344,6 +344,10 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
         if x.interval[1] != y.interval[0] {
             return Ok(false);
         }
+        let whole = [x.interval[0], y.interval[1]];
+        if x.start == y.end && !goes_round(body.curve(x.curve).expect("live"), whole) {
+            return Ok(false);
+        }
         return Ok(share_pcurves(body, e1, e2)? && cover_second(body, e1, e2)?);
     }
     let (cx, cy) = (
@@ -382,7 +386,7 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
             end -= p;
         }
     }
-    if end <= start {
+    if end <= start || (x.start == y.end && !goes_round(&cx, [x.interval[0], end])) {
         return Ok(false);
     }
     let saved = body.clone();
@@ -402,6 +406,23 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
         euler::set_edge_tolerance(body, e2, t).map_err(|_| Fail::Inconsistent)?;
     }
     Ok(true)
+}
+
+/// Whether `range` is once round the closed `curve`: what an edge from a
+/// vertex back to it runs along, and nothing less (`check`'s rule). Two
+/// ends a vertex took in micrometres apart are no closed edge (#2939,
+/// #2941).
+pub(super) fn goes_round(curve: &Curve, range: [f64; 2]) -> bool {
+    let [t0, t1] = range;
+    match curve.period() {
+        Some(p) => (t1 - t0 - p).abs() <= ANGULAR_RESOLUTION,
+        None => {
+            let [d0, d1] = curve.domain();
+            curve.is_closed()
+                && (t0 - d0).abs() <= ANGULAR_RESOLUTION
+                && (t1 - d1).abs() <= ANGULAR_RESOLUTION
+        }
+    }
 }
 
 /// Gives `e1` the tolerance of `e2`, on the same curve, where `e2` lies
