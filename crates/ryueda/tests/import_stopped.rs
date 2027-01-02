@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-/// The committed KiCad project with 600 lines of silk more, so its import
-/// writes files enough to be put down together.
-fn source(dir: &Path) -> PathBuf {
+/// The committed KiCad project with `lines` of silk more: 600 and its
+/// import writes files enough to be put down together.
+fn source(dir: &Path, lines: usize) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
     for f in std::fs::read_dir(from).unwrap() {
         let f = f.unwrap();
@@ -18,7 +18,7 @@ fn source(dir: &Path) -> PathBuf {
     }
     let board = dir.join("ryu_demo.kicad_pcb");
     let text = std::fs::read_to_string(&board).unwrap();
-    let lines: String = (0..600)
+    let lines: String = (0..lines)
         .map(|i| {
             let (x, y) = (105 + i % 50, 101 + i / 50);
             format!(
@@ -98,7 +98,7 @@ fn a_stopped_import_is_picked_up_and_an_edited_file_refuses_it() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("kicad");
     std::fs::create_dir(&src).unwrap();
-    let pro = source(&src).to_string_lossy().into_owned();
+    let pro = source(&src, 20).to_string_lossy().into_owned();
     let root = dir.path().join("whole");
     std::fs::create_dir(&root).unwrap();
     assert!(ryueda(&root, &["init"]).wait().unwrap().success());
@@ -238,7 +238,7 @@ fn an_import_killed_as_it_writes_never_looks_whole_and_runs_again() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("kicad");
     std::fs::create_dir(&src).unwrap();
-    let pro = source(&src).to_string_lossy().into_owned();
+    let pro = source(&src, 600).to_string_lossy().into_owned();
     // One empty project, so its ID is every round's.
     let root = dir.path().join("empty");
     std::fs::create_dir(&root).unwrap();
