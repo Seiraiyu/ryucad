@@ -816,3 +816,6 @@ fn zz_derived(n: Name, parents: &[Name]) {
         if side { e.3 = e.3.max(1000); }
     }
 }
+
+/// Names of closed edges with no side.
+pub static ZZRING: std::sync::Mutex<std::collections::BTreeMap<Name, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());

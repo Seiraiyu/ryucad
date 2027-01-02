@@ -42,6 +42,7 @@ fn zz() {
                     for x in b[kind].as_array().into_iter().flatten() {
                         let n = x["name"].as_str().unwrap();
                         *c.entry(format!("{kind} all")).or_default() += 1;
+                        if let Some(r) = ryukei::name::ZZRING.lock().unwrap().get(&ryukei::name::Name::from_u128(u128::from_str_radix(n, 16).unwrap())) { *c.entry(format!("RING {r}")).or_default() += 1; }
                         if let Some((k, own, got, size)) = look(n) {
                             if size >= 1000 || own + got > 0 { *c.entry(format!("{kind} CHANGED")).or_default() += 1; }
                             if own > 2 { eprintln!("AT {} {id} {k}{own} {}", p.file_name().unwrap().display(), serde_json::to_string(x).unwrap()); }
@@ -63,6 +64,7 @@ fn zz() {
             hexes(&v, &mut h);
             for h in h {
                 *c.entry("REF all".into()).or_default() += 1;
+                if ryukei::name::ZZRING.lock().unwrap().contains_key(&ryukei::name::Name::from_u128(u128::from_str_radix(&h, 16).unwrap())) { *c.entry("RING REF".into()).or_default() += 1; }
                 if let Some((k, own, got, z)) = look(&h) && own + got + usize::from(z >= 1000) as u8 > 0 {
                     *c.entry(format!("REF {k} own{own} inherits{got} side{}", z >= 1000)).or_default() += 1;
                     eprintln!("REF {} {h} {k} {own} {got}", f.strip_prefix(dir.path()).unwrap().display());

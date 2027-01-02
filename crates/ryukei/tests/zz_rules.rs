@@ -52,6 +52,36 @@ fn post(r: &mut Seeds) -> Option<(Body, Twins)> {
         |p| (near(p[0], w) && near(p[1].abs(), y)).then(|| format!("{}{}", sg(p[1]), sg(p[2] - 0.005))), |_| None);
     Some((b, t))
 }
+/// A post with a spline wall, cut as the round one.
+fn spline(r: &mut Seeds) -> Option<(Body, Twins)> {
+    use ryukei::geom::{Curve2, Ellipse2, Frame2, Point2, Vector2};
+    use ryukei::sweep::{extrude, Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile};
+    let f = Frame2::new(Point2::ORIGIN, Vector2::new(1.0, 0.0), true).unwrap();
+    let (s, _) = Curve2::Ellipse2(Ellipse2::new(f, 0.02, 0.015).unwrap()).to_nurbs([0.0, 2.0 * std::f64::consts::PI]).unwrap();
+    let curve = Curve2::Nurbs2(std::sync::Arc::new(s));
+    let [t0, t1] = curve.domain();
+    let p = ValidProfile::new(Profile { frame: Frame::WORLD, loops: vec![Loop { key: LoopKey(1), segments: vec![Segment { key: SegmentKey(1), curve, t0, t1 }] }] }).unwrap();
+    let c = extrude(OpKey(1), &p, Vector3::new(0.0, 0.0, 1.0), 0.0, 0.01).unwrap().0;
+    let w = r.of(&[-0.012, 0.003, 0.009, 0.0105, 0.014]);
+    let (from, to) = [(-0.03, 0.03), (-0.03, 0.0), (0.0, 0.03)][r.next(3)];
+    let k = primitive::block(OpKey(2), 0.06, to - from, 0.02, &Rigid::IDENTITY).unwrap().0;
+    let b = boolean(OpKey(9), BooleanOp::Subtract, &c, &[Tool { key: ToolKey(1), body: &k, place: at(w, from, -0.005) }]).ok()?.0;
+    let y = 0.015 * (1.0 - w * w / 0.0004).sqrt();
+    let n = |a: f64, b: f64| (a - b).abs() < 1e-5;
+    let t = collect(&b, |m| (n(m[0], w) && n(m[1].abs(), y)).then(|| sg(m[1]).into()),
+        |p| (n(p[0], w) && n(p[1].abs(), y)).then(|| format!("{}{}", sg(p[1]), sg(p[2] - 0.005))), |_| None);
+    Some((b, t))
+}
+/// A torus cut by a wall along its axis, which leaves an oval on each side.
+fn ring(r: &mut Seeds) -> Option<(Body, Twins)> {
+    let c = primitive::torus(OpKey(1), 0.02, 0.004, &Rigid::IDENTITY).unwrap().0;
+    let w = r.of(&[-0.012, 0.003, 0.009, 0.0105, 0.014]);
+    let (from, to) = [(-0.03, 0.03), (-0.03, 0.0), (0.0, 0.03)][r.next(3)];
+    let k = primitive::block(OpKey(2), 0.06, to - from, 0.02, &Rigid::IDENTITY).unwrap().0;
+    let b = boolean(OpKey(9), BooleanOp::Subtract, &c, &[Tool { key: ToolKey(1), body: &k, place: at(w, from, -0.01) }]).ok()?.0;
+    let t = collect(&b, |m| near(m[0], w).then(|| sg(m[1]).into()), |_| None, |_| None);
+    Some((b, t))
+}
 /// A round bar and a round hole across it, from either side, through or not.
 fn bar(r: &mut Seeds) -> Option<(Body, Twins)> {
     let c = primitive::cylinder(OpKey(1), 0.01, 0.1, &Rigid::IDENTITY).unwrap().0;
@@ -104,15 +134,17 @@ fn block(r: &mut Seeds, round: bool) -> Option<(Body, Twins)> {
 #[test]
 fn zz() {
     let n: usize = std::env::var("N").map_or(300, |v| v.parse().unwrap());
-    for (name, k) in [("block, box slots", 2), ("block, round slots", 3)] {
+    for (name, k) in [("post", 0), ("bar", 1), ("spline post", 4), ("torus", 5), ("block, box slots", 2), ("block, round slots", 3)] {
+        if std::env::var("ONLY").is_ok_and(|o| o != name) { continue; }
         let mut r = Seeds(0x2950 + k as u64);
         let mut c: BTreeMap<(char, &str), usize> = BTreeMap::new();
-        let make = |r: &mut Seeds| match k { 0 => post(r), 1 => bar(r), 2 => block(r, false), _ => block(r, true) };
+        let make = |r: &mut Seeds| match k { 0 => post(r), 1 => bar(r), 2 => block(r, false), 3 => block(r, true), 4 => spline(r), _ => ring(r) };
         for _ in 0..n {
             let (Some((ab, a)), Some((b, t))) = (make(&mut r), make(&mut r)) else { continue };
             let _ = &ab;
             for ((kind, which), n) in &a {
-                let tied = zz_get(*n).is_some_and(|z| z.1 > 3);
+                let two = std::env::var("RYUKEI_NAMES").is_ok_and(|v| v == "2");
+                let tied = two && if k == 5 { a.len() > 1 } else { zz_get(*n).is_some_and(|z| z.1 > 3) };
                 let now = t.iter().find(|(_, m)| *m == n).map(|(k, _)| k);
                 let there = t.contains_key(&(*kind, which.clone()));
                 let what = match now {

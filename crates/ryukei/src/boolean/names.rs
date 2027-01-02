@@ -357,6 +357,11 @@ pub(crate) fn name(
                     &parents,
                 );
                 journal.push(Event::Created(n));
+                let ge = &table.edges[g];
+                if ge.start == ge.end && zk.side(g, a, b).is_empty() {
+                    let k = |f: FaceRef| format!("{:?}", &ops[f.op].surfaces[ops[f.op].faces[f.face].surface]).split(['(', ' ']).next().unwrap().to_string();
+                    crate::name::ZZRING.lock().unwrap().insert(n, format!("{} {}", k(a), k(b)));
+                }
                 zz.push(('e', zb, n, zk.side(g, a, b), zk.edge(g, a, b), zk.far(g)));
                 n
             }
@@ -606,6 +611,11 @@ impl<F: Fn(FaceRef) -> Name> Zz<'_, F> {
             }
             let t = if e.start == e.end { self.turn(g, f) * run } else { 0 };
             if t != 0 { out += &format!("t{t}"); }
+        }
+        // No side: an open edge says where it ends, unless two planes meet.
+        let flat = |f: FaceRef| matches!(&self.ops[f.op].surfaces[self.ops[f.op].faces[f.face].surface], Surface::Plane(_));
+        if out.is_empty() && e.start != e.end && !(flat(a) && flat(b)) {
+            return self.edge(g, a, b);
         }
         out
     }
