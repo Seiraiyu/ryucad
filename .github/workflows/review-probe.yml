@@ -1,0 +1,26 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy: {fail-fast: false, matrix: {side: [new, main], part: [0, 1]}}
+    env: {CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          if [ ${{ matrix.side }} = main ]; then git checkout -q d39a192f09ee7d650a3bf04672c6387de4a8388d -- crates/ryukei/src; fi
+          cargo test --release -p ryukei --test rv_lost --no-run
+          RV_SECS=2400 RV_FROM=$(( ${{ matrix.part }} * 1000000 )) cargo test --release -p ryukei --test rv_lost -- --nocapture > out.txt; wc -l out.txt; grep -c '^X' out.txt || true
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.side }}-${{ matrix.part }}", path: out.txt}
+  compare:
+    needs: run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {path: o}
+      - run: cat o/main-*/out.txt > m.txt; cat o/new-*/out.txt > n.txt; python3 rv/cmp45.py m.txt n.txt
