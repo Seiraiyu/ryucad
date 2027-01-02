@@ -52,7 +52,7 @@ fn run(op: BooleanOp, a: &Body, b: &Body) -> Result<Body, ryukei::Error> {
 /// What of the `w x d x h` box placed by `place` lies in the solid: over
 /// lines along the box's height, each cut where `inside` changes sign.
 fn shared(inside: Inside, [w, d, h]: [f64; 3], place: &Rigid) -> f64 {
-    const N: usize = 48;
+    const N: usize = 160;
     const STEPS: usize = 64;
     let mut sum = 0.0;
     for i in 0..N {
@@ -83,8 +83,59 @@ fn shared(inside: Inside, [w, d, h]: [f64; 3], place: &Rigid) -> f64 {
     sum * w * d / (N * N) as f64
 }
 
-/// Cuts, keeps and joins the box, and holds each to `shared`'s volume.
-/// The refusals, if any.
+/// Points 80 and 200 nanometres in and out of each side of the box that
+/// `got` has on the wrong side, and how far each is from the boundary. A
+/// cut that is missing where the solid barely goes through a side moves the
+/// volume by less than any slack can show (0.02% of the shared one, with
+/// points 200 nm deep wrong), so the places beside the sides are asked.
+/// Points within 60 nm of a boundary are left out.
+fn wrong_beside(
+    op: BooleanOp,
+    got: &Body,
+    inside: Inside,
+    size: [f64; 3],
+    place: &Rigid,
+) -> Vec<(Point3, f64)> {
+    const N: usize = if cfg!(debug_assertions) { 3 } else { 9 };
+    let mut wrong = Vec::new();
+    for n in 0..N * N * 24 {
+        let (i, j, side) = (n % N, n / N % N, n / (N * N) % 6);
+        let out = [-2e-7, -8e-8, 8e-8, 2e-7][n / (N * N * 6)];
+        let k = side / 2;
+        let mut l = [0.0; 3];
+        l[k] = if side % 2 == 0 { -out } else { size[k] + out };
+        l[(k + 1) % 3] = (i as f64 + 0.47) / N as f64 * size[(k + 1) % 3];
+        l[(k + 2) % 3] = (j as f64 + 0.53) / N as f64 * size[(k + 2) % 3];
+        let p = place.apply_point(Point3::new(l[0], l[1], l[2]));
+        let of_box = (0..3)
+            .map(|k| l[k].min(size[k] - l[k]))
+            .fold(f64::INFINITY, f64::min);
+        let deep = match op {
+            BooleanOp::Intersect => inside(p).min(of_box),
+            BooleanOp::Subtract => inside(p).min(-of_box),
+            BooleanOp::Unite => inside(p).max(of_box),
+        };
+        if deep.abs() < 6e-8 {
+            continue;
+        }
+        let want = if deep > 0.0 {
+            Inclusion::Inside
+        } else {
+            Inclusion::Outside
+        };
+        if got.faces().next().is_none() {
+            if deep > 0.0 {
+                wrong.push((p, deep));
+            }
+        } else if point_in_body(got, p).unwrap() != want {
+            wrong.push((p, deep));
+        }
+    }
+    wrong
+}
+
+/// Cuts, keeps and joins the box, and holds each to `shared`'s volume and
+/// to points beside the box's sides. The refusals, if any.
 fn held(what: &str, solid: &Body, inside: Inside, size: [f64; 3], place: &Rigid) -> Vec<String> {
     let [w, d, h] = size;
     let tool = primitive::block(OpKey(2), w, d, h, place).unwrap().0;
@@ -92,7 +143,7 @@ fn held(what: &str, solid: &Body, inside: Inside, size: [f64; 3], place: &Rigid)
     let (whole, box_) = (volume(solid), w * d * h);
     // The estimate's own error, the tolerances of the cut's edges, and
     // the quadrature's of the whole solid.
-    let slack = 2e-3 * both + 2e-8 * w * d + 1e-9 * whole;
+    let slack = 2e-4 * both + 2e-8 * w * d + 1e-9 * whole;
     let mut refused = Vec::new();
     for (op, want) in [
         (BooleanOp::Intersect, both),
@@ -106,6 +157,13 @@ fn held(what: &str, solid: &Body, inside: Inside, size: [f64; 3], place: &Rigid)
                     (got - want).abs() <= slack,
                     "{what}, {op:?}: {got:e} against {want:e}, off {:e} of a shared {both:e}",
                     got - want
+                );
+                let wrong = wrong_beside(op, &b, inside, size, place);
+                assert!(
+                    wrong.is_empty(),
+                    "{what}, {op:?}: {} points on the wrong side, {:?}",
+                    wrong.len(),
+                    wrong[0]
                 );
             }
             Err(e) => refused.push(format!("{what}, {op:?}: {e:?}")),
@@ -326,10 +384,14 @@ fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
 /// first has a corner 35 nm outside a sphere of 36 mm, the second an edge
 /// along it 0.7 micrometres outside, the third a corner 19 nm outside; the
 /// fourth is a post square to the sphere, its lid's corners half a
-/// micrometre out. The fifth stands 0.6 mm out of its sphere: a union
-/// dropped it and an intersection gave it back whole. The last is a post
-/// again, its lid's corners 37 nm out, whose cuts lie on the box's own edges
-/// and so on no face of it (#2580).
+/// micrometre out. It is refused because the lid loses its own cut: the
+/// sphere goes 226 nm through it, but the cut's circle runs 2.3 micrometres
+/// past two edges that dip only 10 nm in, and nothing divides it (#2446).
+/// Built without that cut, points 200 nm deep were on the wrong side and the
+/// volume was 0.02% of the shared one off. The fifth stands 0.6 mm out of
+/// its sphere: a union dropped it and an intersection gave it back whole.
+/// The last is a post again, its lid's corners 37 nm out, whose cuts lie on
+/// the box's own edges and so on no face of it (#2580).
 #[test]
 fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
     // Radius, size, corner, and the box's x and z.
@@ -400,7 +462,7 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
             ],
             [0.08401344973627856, 0.3309990732569887, -0.9398836916163746],
             [0.8733259638485523, 0.4297383563414172, 0.22940511318838125],
-            0,
+            3,
         ),
         (
             0.03571067119428464,
@@ -824,11 +886,15 @@ fn held_small(what: &str, solid: &Body, inside: Inside, size: [f64; 3], place: &
     let tool = primitive::block(OpKey(2), size[0], size[1], size[2], place)
         .unwrap()
         .0;
-    let made = [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite]
-        .map(|op| run(op, solid, &tool).unwrap_or_else(|e| panic!("{what}, {op:?}: {e:?}")));
+    let made = [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite].map(|op| {
+        let b = run(op, solid, &tool).unwrap_or_else(|e| panic!("{what}, {op:?}: {e:?}"));
+        let wrong = wrong_beside(op, &b, inside, size, place);
+        assert!(wrong.is_empty(), "{what}, {op:?}: {wrong:?}");
+        b
+    });
     let (got, want) = (volume(&made[0]), shared(inside, size, place));
     assert!(
-        (got - want).abs() < 2e-3 * want,
+        (got - want).abs() < 2e-4 * want,
         "{what}: {got:e} against {want:e}"
     );
     let (mut held, mut outside) = (0, 0);
@@ -838,7 +904,7 @@ fn held_small(what: &str, solid: &Body, inside: Inside, size: [f64; 3], place: &
         let t = [mid(n % 3, 3.0), mid(n / 3 % 3, 3.0), mid(n / 9, 20.0)];
         let q = place.apply_point(Point3::new(size[0] * t[0], size[1] * t[1], size[2] * t[2]));
         let deep = inside(q);
-        if deep.abs() < 2e-7 {
+        if deep.abs() < 6e-8 {
             continue;
         }
         let is_in = deep > 0.0;
