@@ -48,20 +48,29 @@ permissions:
   contents: read
 
 jobs:
-  wait:
+  aside:
     runs-on: ubuntu-latest
-    timeout-minutes: 80
-    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    timeout-minutes: 120
     defaults: { run: { shell: bash } }
     env:
       ZZ_DIR: ${{ github.workspace }}/target/zz
       RYUCAD_CACHE_DIR: ${{ github.workspace }}/target/cache
+      OLD: 54e14deeaea7c8525d299bb64fff1d19d548dafd
+      NEW: 065436b80e81c502d8851a201572bdb84945d9a4
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - run: rustup toolchain install
       - run: |
           lscpu | grep 'Model name'; nproc; free -m | head -2
-          cargo test -p ryucad --features bench --release --test zz_make --no-run
-          cargo build -p ryucad --release --bin ryucad
-          mkdir -p $ZZ_DIR; $(ls -t target/release/deps/zz_make-* | grep -v '\.d$' | head -1) --ignored
-      - run: python3 scripts/zz-wait.py $PWD/target/release/ryucad $ZZ_DIR/p 3
+          for k in old new; do
+            s=$OLD; [ $k = new ] && s=$NEW
+            git worktree add -f --detach target/$k $s
+            (cd target/$k; CARGO_TARGET_DIR=$PWD/target cargo build -p ryucad --release --bin ryucad)
+          done
+          cp crates/ryucad/tests/zz_make.rs target/old/crates/ryucad/tests/
+          cp target/old/target/release/ryucad target/ryucad-old; cp target/new/target/release/ryucad target/ryucad-new
+          (cd target/old; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad --features bench --release --test zz_make --no-run)
+          sha256sum target/ryucad-old target/ryucad-new
+          mkdir -p $ZZ_DIR; $(realpath $(ls -t target/old/target/release/deps/zz_make-* | grep -v '\.d$' | head -1)) --ignored
+      - run: python3 scripts/zz-aside.py $PWD/target/ryucad-old $PWD/target/ryucad-new $ZZ_DIR/p 3
