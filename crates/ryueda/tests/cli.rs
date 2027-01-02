@@ -23966,6 +23966,14 @@ fn a_kicad_design_imports_colliding_model_file_is_renamed_once() {
     let name = a["name"].as_str().unwrap();
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
     assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+    // Forgotten and imported again, the file is found under that name
+    // (#2954): no third, and the components are as they were.
+    let before = ryueda_files(&p.direct.join("board"));
+    p.ok(&["import", "forget", name]);
+    p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let after = ryueda_files(&p.direct.join("board"));
+    assert!(before.keys().eq(after.keys()), "{:?}", after.keys());
+    assert!(!p.direct.join("board/library/spice/diodes-3.lib").exists());
 }
 
 /// A pair of projects at `board`, the Altium fixture project copied into
@@ -24106,6 +24114,35 @@ fn an_import_waives_the_vias_in_pads_its_source_never_judged() {
     assert_eq!(f[0]["from_source"], true, "{d}");
     let name = a["name"].as_str().unwrap();
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+}
+
+/// A board whose rules file holds the import's waivers alone is picked up
+/// with it, and refused once somebody edits it (#2954's review).
+#[test]
+fn a_rules_file_of_the_imports_waivers_alone_is_its_own_until_edited() {
+    let p = with_via_in_pad_fixture("VIA");
+    let import = ["import", "design", "../src/via-in-pad.xml"];
+    let a = p.ok(&import);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let rules = format!("boards/{board}/rules.json");
+    p.ok(&["import", "forget", &name]);
+    let again = p.ok(&import);
+    assert!(again["resumed"]["already_there"].as_u64().unwrap() > 0);
+    assert!((again["written"].as_array().unwrap()).contains(&json!(rules)));
+    p.ok(&["import", "forget", &name]);
+    let mut edited = String::new();
+    for top in [&p.direct, &p.daemon] {
+        let at = top.join("board").join(&rules);
+        edited = format!("{}\n", fs::read_to_string(&at).unwrap());
+        fs::write(&at, &edited).unwrap();
+    }
+    let e = p.fails(&import, "import_id_taken", 1);
+    assert_eq!(e["details"]["files"], json!([rules]), "{e}");
+    for top in [&p.direct, &p.daemon] {
+        let now = fs::read_to_string(top.join("board").join(&rules)).unwrap();
+        assert_eq!(now, edited);
+    }
 }
 
 /// The import's waivers are its own files' content (ryueda 23.C): an
@@ -25708,9 +25745,8 @@ fn importing_a_kicad_project_from_the_cli() {
         "import_exists",
         1,
     );
-    // Forgotten, the files stay; imported again under another name they
-    // are refused (taken), and forgotten and deleted they come back the
-    // same. A dry run first writes nothing (ryueda 15.A).
+    // Forgotten, the files stay; imported again untouched they are the
+    // import's again (#2954). A dry run first writes nothing (ryueda 15.A).
     let before = ryueda_files(&p.direct.join("board"));
     let v = p.ok(&["import", "forget", "ryu_demo", "--dry-run"]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
@@ -25724,11 +25760,13 @@ fn importing_a_kicad_project_from_the_cli() {
     );
     p.ok(&["import", "forget", "ryu_demo"]);
     assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
-    p.fails(
-        &["import", "design", "../src/ryu_demo.kicad_pro"],
-        "import_id_taken",
-        1,
+    let again = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert!(
+        again["resumed"]["already_there"].as_u64().unwrap() > 0,
+        "{again}"
     );
+    assert_eq!(again["design"], a["design"]);
+    p.ok(&["import", "forget", "ryu_demo"]);
     // Fresh, into a new project made by --init (its own random project
     // ID, so each folder's answer is its own): the same nets.
     for top in [&p.direct, &p.daemon] {

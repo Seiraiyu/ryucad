@@ -2977,6 +2977,7 @@ details! {
         key("id", Str, "The ID derived."),
         key("kind", Str, "The kind of object it would name (`net`, `component`)."),
         key("key", Str, "The source item's own identity the ID derives from."),
+        key("files", Arr, "Every file there, where a first import writes, that isn't as it writes it."),
     ],
     ImportUnsupported => [
         key("format", Str, "The source format asked for or found."),

@@ -45,6 +45,9 @@ pub struct Planned {
     /// The planned drawings in the outlines of their own nets' pours,
     /// till `import::areas::add_nothing` judges them.
     pub(crate) in_pours: Vec<super::areas::InPour>,
+    /// Library files an item was drawn differently from, and so is
+    /// written beside under another name.
+    beside: Vec<String>,
     /// The planned copper texts whose outline here isn't the source's, and
     /// what `import::areas::clear_texts` made of each.
     pub(crate) texts: Vec<super::areas::Text>,
@@ -153,6 +156,185 @@ pub fn plan_over(
         }
     }
     Ok(out)
+}
+
+/// The deletions that make a first import's baseline (#2954): every file in
+/// the folders and at the paths this import writes, as [`baseline`] has a
+/// record's. An import stopped before its record (#2933) left them, unless
+/// [`resumed`] finds otherwise. A rail or class is among them only as this
+/// import writes it: any other is joined by name. Empty where nothing of
+/// the import's is there.
+pub fn own(session: &Session, name: &Id, m: &Import, opts: &Options) -> Result<Writes> {
+    use crate::board::{file as bf, preset};
+    let files = session.files();
+    let mut w = Writes::default();
+    let mut folder = |dir: String| {
+        let dir = format!("{dir}/");
+        for (p, _) in files.range(dir.clone()..) {
+            if !p.starts_with(&dir) {
+                break;
+            }
+            w.delete(p.clone());
+        }
+    };
+    let Some(d) = &m.design else {
+        return Ok(w);
+    };
+    for k in d.blocks.keys() {
+        folder(join(conn::BLOCKS, id_of(name, k).as_str()));
+    }
+    let mut singles = vec![crate::design::top_path(
+        conn::DESIGNS,
+        &design_id(name, &d.name, opts)?,
+    )];
+    for (n, k) in m.boards.keys().enumerate() {
+        folder(bf::board_dir(&board_id(name, k, n, opts)?));
+        singles.push(join(
+            preset::PRESETS,
+            &format!("{}.json", preset_name(name, n)),
+        ));
+    }
+    singles.extend((d.harnesses.keys()).map(|k| harness_path(&id_of(name, k))));
+    for p in singles {
+        if files.contains_key(&p) {
+            w.delete(p);
+        }
+    }
+    let mut fresh = Writes::default();
+    for r in &d.rails {
+        let id = id_of(name, &rail_key(r));
+        let path = crate::design::top_path(conn::RAILS, &id);
+        fresh.put(path, &rail(r), conn::RAIL_KIND);
+    }
+    for (c, description) in &d.classes {
+        let id = id_of(name, &class_key(c));
+        let path = crate::design::top_path(conn::CLASSES, &id);
+        fresh.put(path, &class(c, description), conn::CLASS_KIND);
+    }
+    for (p, t) in fresh.0 {
+        if (files.get(&p)).is_some_and(|now| t.is_some_and(|t| now[..] == *t.as_bytes())) {
+            w.delete(p);
+        }
+    }
+    Ok(w)
+}
+
+/// A plan over [`own`] held to the files there, once nothing more is to be
+/// added to it: how many of its files are there byte for byte as it writes
+/// them, its deletions dropped. Otherwise every file there that it would
+/// write differently, or not at all.
+pub fn resumed(
+    session: &Session,
+    out: &mut Planned,
+) -> std::result::Result<usize, BTreeSet<String>> {
+    let files = session.files();
+    let mut same = 0;
+    let mut differ: BTreeSet<String> = BTreeSet::new();
+    for (path, text) in final_state(&out.writes) {
+        match (files.get(&path), text) {
+            (None, _) => {}
+            (Some(now), Some(t)) if now[..] == *t.as_bytes() => same += 1,
+            (Some(_), _) => {
+                differ.insert(path);
+            }
+        }
+    }
+    for (path, bytes) in &out.blobs {
+        if files.get(path).is_some_and(|now| now[..] != **bytes) {
+            differ.insert(path.clone());
+        }
+    }
+    if !differ.is_empty() {
+        return Err(differ);
+    }
+    out.writes.0.retain(|(_, t)| t.is_some());
+    Ok(same)
+}
+
+/// [`own`]'s paths with the library files `out` was written beside: where
+/// one of those was edited after the import stopped, a plan over these
+/// finds that file differing alone, not everything that names it.
+pub fn with_library(own: &Writes, out: &Planned) -> Option<Writes> {
+    if out.beside.is_empty() {
+        return None;
+    }
+    let mut w = own.clone();
+    for p in &out.beside {
+        w.delete(p.clone());
+    }
+    Some(w)
+}
+
+/// What a first import is refused with where `differ` aren't its own: as
+/// [`plan`] refuses it, where that names one of them, every one in `files`.
+pub fn not_own(
+    session: &Session,
+    name: &Id,
+    m: &Import,
+    opts: &Options,
+    differ: BTreeSet<String>,
+) -> Error {
+    let plain = plan(session, name, m, opts).err().filter(|e| {
+        let of = |k: &str| e.details.get(k).and_then(|x| x.as_str());
+        let path = match of("path") {
+            Some(p) => p.to_owned(),
+            // A preset's.
+            None => join(
+                crate::board::preset::PRESETS,
+                &format!("{}.json", of("id").unwrap_or_default()),
+            ),
+        };
+        e.code == Code::ImportIdTaken && differ.contains(&path)
+    });
+    let e = plain.unwrap_or_else(|| {
+        let path = differ.first().expect("one differs");
+        Error::new(
+            Code::ImportIdTaken,
+            format!("{path} exists and isn't as this import writes it"),
+        )
+        .with("path", path)
+    });
+    e.with("files", differ.into_iter().collect::<Vec<_>>())
+}
+
+fn rail_key(name: &str) -> Key {
+    Key::new("rail", name.to_owned())
+}
+
+/// A rail as an import writes it.
+fn rail(name: &str) -> conn::Rail {
+    conn::Rail {
+        name: name.to_owned(),
+        class: None,
+        voltage: None,
+        current: None,
+        impedance: None,
+        tags: BTreeSet::new(),
+    }
+}
+
+fn class_key(name: &str) -> Key {
+    Key::new("class", name.to_owned())
+}
+
+fn class(name: &str, description: &str) -> conn::Class {
+    conn::Class {
+        name: name.to_owned(),
+        description: description.to_owned(),
+    }
+}
+
+fn harness_path(id: &Id) -> String {
+    format!("library/{}/{id}.json", crate::harness::FOLDER)
+}
+
+/// The `n`th board's preset's name.
+fn preset_name(name: &Id, n: usize) -> String {
+    if n == 0 {
+        name.to_string()
+    } else {
+        format!("{name}-{}", n + 1)
+    }
 }
 
 /// A plan's writes folded to the last per path (`None` deletes).
@@ -316,11 +498,7 @@ fn plan_boards(
         if after.boards.get(&bid).is_some_and(|b| b.board.item.is_ok()) {
             return Err(taken(&bid, bk, &bf::board_path(&bid)));
         }
-        let preset_name = if n == 0 {
-            name.to_string()
-        } else {
-            format!("{name}-{}", n + 1)
-        };
+        let preset_name = preset_name(name, n);
         let preset_id = Id::parse(&preset_name, "preset")?;
         if after.presets.contains_key(&preset_id) || preset::by_name(&preset_name).is_some() {
             return Err(Error::new(
@@ -672,24 +850,13 @@ fn plan_design(
         let id = match held {
             Some((id, _)) => id.clone(),
             None => {
-                let key = Key::new("rail", r.clone());
+                let key = rail_key(r);
                 let id = id_for(&key);
                 let path = top_path(conn::RAILS, &id);
                 if p.conn.rails.contains_key(&id) {
                     return Err(taken(&id, &key, &path));
                 }
-                out.writes.put(
-                    path,
-                    &conn::Rail {
-                        name: r.clone(),
-                        class: None,
-                        voltage: None,
-                        current: None,
-                        impedance: None,
-                        tags: BTreeSet::new(),
-                    },
-                    conn::RAIL_KIND,
-                );
+                out.writes.put(path, &rail(r), conn::RAIL_KIND);
                 id
             }
         };
@@ -705,20 +872,14 @@ fn plan_design(
         let id = match held {
             Some((id, _)) => id.clone(),
             None => {
-                let key = Key::new("class", c.clone());
+                let key = class_key(c);
                 let id = id_for(&key);
                 let path = top_path(conn::CLASSES, &id);
                 if p.conn.classes.contains_key(&id) {
                     return Err(taken(&id, &key, &path));
                 }
-                out.writes.put(
-                    path,
-                    &conn::Class {
-                        name: c.clone(),
-                        description: description.clone(),
-                    },
-                    conn::CLASS_KIND,
-                );
+                out.writes
+                    .put(path, &class(c, description), conn::CLASS_KIND);
                 id
             }
         };
@@ -777,7 +938,7 @@ fn plan_design(
     };
     for (k, t) in &d.harnesses {
         let id = of(k);
-        let path = format!("library/{}/{id}.json", crate::harness::FOLDER);
+        let path = harness_path(&id);
         if p.library(SELF).is_ok_and(|l| l.harnesses.contains_key(&id)) {
             return Err(taken(&id, k, &path));
         }
@@ -1058,6 +1219,10 @@ fn place_items<T>(
         }
         let (id, write) = found.expect("some ID is free");
         if differs {
+            if write {
+                let first = Id::parse(&base, "library object").expect("readable IDs are IDs");
+                out.beside.push(lib.path(kind, &first));
+            }
             out.notes.push(
                 Note::warning(
                     Code::ImportSymbolDiffers,
@@ -1114,6 +1279,7 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
         .collect();
     out.symbols = place_items(ObjKind::Symbol, &lib.symbols, items, lib, out);
     // Models, stored once by their bytes; then the footprints naming them.
+    let models_dir = join(&join(&lib.base, library::DIR), library::MODELS);
     let existing: BTreeMap<String, String> = lib
         .models
         .iter()
@@ -1143,7 +1309,13 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
                 store_model(&existing, &mut names, &mut stored, bytes.clone(), stem);
             match how {
                 Stored::Held => out.models.1 += 1,
-                Stored::Added => out.models.0.push(file.clone()),
+                Stored::Added => {
+                    let plain = format!("{}.step", name::readable(stem));
+                    if file != plain && lib.models.contains_key(&plain) {
+                        out.beside.push(join(&models_dir, &plain));
+                    }
+                    out.models.0.push(file.clone());
+                }
                 Stored::Again => {}
             }
             placed.model = Model::Step(StepModel {
@@ -1157,7 +1329,6 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
         ));
     }
     out.footprints = place_items(ObjKind::Footprint, &lib.footprints, fps, lib, out);
-    let models_dir = join(&join(&lib.base, library::DIR), library::MODELS);
     for (file, bytes) in stored.into_values() {
         out.blobs.push((join(&models_dir, &file), bytes));
     }
@@ -1229,13 +1400,18 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
             let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "lib"));
             (2u64..)
                 .map(|n| format!("{stem}-{n}.{ext}"))
-                .find(|n| !lib.spice.contains_key(n) && !spice.contains_key(n))
+                // One kept under that name already, by an import stopped
+                // since (#2954), is this file.
+                .find(|n| !spice.contains_key(n) && !differs(n, bytes))
                 .expect("a free name")
         } else {
             name.clone()
         };
-        if !lib.spice.contains_key(name) || file != *name {
+        if !lib.spice.contains_key(&file) {
             out.blobs.push((join(&spice_dir, &file), bytes.clone()));
+            if file != *name {
+                out.beside.push(join(&spice_dir, name));
+            }
         }
         if file != *name {
             renamed.insert(name.clone(), file);
