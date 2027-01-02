@@ -290,8 +290,8 @@ const TRACKS: &[(&str, &str, &str, &str, &str)] = &[
 
 /// The faults mended, one `board` command each where DRC's own fix gives
 /// one: the vias moved off, the designators where DRC says there is room,
-/// NRST round U3, LED1_5V over one plane, OUT1 into its pad straight, and
-/// the stubs deleted.
+/// NRST round U3, LED1_5V over one plane, OUT1 into its pad straight, the
+/// stubs deleted, and three capacitors moved nearer the pins they serve.
 const REPAIRS: &[&str] = &[
     "via move lights g_c7 --to 4.5,17",
     "via move lights g_r1 --to 4.5,20",
@@ -325,6 +325,27 @@ const REPAIRS: &[&str] = &[
     "track edit lights led15b --path 27.7,14.975 27.7,19.2",
     "track edit lights out1 --path R2/2 24.575,21.3 25.2,21.925 36.4,21.925 37,21.325 37,14.33 37.6,13.73 J2/3",
     "track delete lights a1 a2 a3 a4 a5 a6 a7 a8 a9 a10",
+    // Two capacitors nearer the pins they serve, for lint (#2787).
+    "place lights C3 --at 20.1,13.1",
+    "via move lights g_c3 --to 21.5,12.325",
+    "track edit lights c3_g --path C3/1 21.5,12.325",
+    "track edit lights c3_v3 --path C3/2 21.9,13.875",
+    "track edit lights u1_16 --path U1/16 18.8,14.325 19.25,13.875 C3/2",
+    "place lights C1 --at 12.2,25",
+    "via move lights v_c1 --to 13.5,24.05",
+    "via move lights g_c1 --to 13.5,25.95",
+    "track edit lights c1_v5 --path C1/1 13.5,24.05",
+    "track edit lights c1_g --path C1/2 13.5,25.95",
+    "track edit lights u3_3 --path U3/3 10.3,25 11.25,24.05 C1/1",
+    // The buffer's own beside its pin, on one layer. C6's loop stays too
+    // long for lint: the pin it serves has C3 beside it (#2872).
+    "track edit lights u2_13 --path U2/13 32.25,15.625 32.6,15.975 32.6,16.275",
+    "via move lights v_c5 --to 35.4,16.275",
+    "via move lights g_c5 --to 35.4,17.825",
+    "place lights C5 --at 34,17.05 --ref-at 2.7,0",
+    "track edit lights c5_v5 --path C5/1 35.4,16.275",
+    "track edit lights c5_g --path C5/2 35.4,17.825",
+    "track edit lights u2_14 --path U2/14 32.6,16.275 C5/1",
 ];
 
 /// A line's words, `'` and `"` holding one together.

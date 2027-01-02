@@ -20,6 +20,7 @@ mod folded;
 mod geometry;
 mod intersect;
 mod marked;
+mod no_area;
 mod topology;
 
 pub(crate) use edge_self::{Unsettled, meets_itself};
@@ -115,6 +116,13 @@ pub enum Fault {
     /// A planar face with straight edges whose loops wind clockwise about
     /// its normal.
     FaceInsideOut { face: FaceId },
+    /// A planar face, or a loop of one, that encloses no area: bounded by
+    /// lines and arcs of circles and ellipses, and certainly no wider than
+    /// rounding (1e-12 m on average, #2425). A step of a few nanometres is
+    /// a face. Not reported while it isn't certain. From [`check`] and
+    /// [`check_intersections`]. Bodies with one are worked on all the same
+    /// ([`unsound`]).
+    NoArea { face: FaceId },
     /// A solid whose faces are all planar with straight edges does not
     /// have exactly one shell enclosing positive volume (its outside) with
     /// every other shell enclosing negative volume (a cavity): a shell is
@@ -144,15 +152,47 @@ pub enum Fault {
 /// Every check: structure, then (for a structurally sound body) geometry
 /// and orientation.
 pub fn check(body: &Body) -> Vec<Fault> {
+    judged(body, true)
+}
+
+/// [`check`] but for the faces of no area ([`Fault::NoArea`]), which are
+/// judged as every other face: what makes a body unfit to build or to work
+/// on. CAD files hold bodies with such a face, a slit a micrometre long
+/// between two edges say, that import, cut and mesh as well as others
+/// (#2425), so operations pass it over; but one that rounding has winding
+/// against its normal is `FaceInsideOut` here, and refused.
+pub fn unsound(body: &Body) -> Vec<Fault> {
+    judged(body, false)
+}
+
+fn judged(body: &Body, no_area: bool) -> Vec<Fault> {
     let mut out = check_topology(body);
     if out.is_empty() {
         if body.kind() == crate::topo::BodyKind::Mixed {
             out.push(Fault::MixedKinds);
         }
         geometry::geometry(body, &mut out);
-        geometry::orientation(body, &mut out);
+        geometry::orientation(body, no_area, &mut out);
     }
     out
+}
+
+/// What an operation that keeps its faces' names made wrong in `out`, from
+/// `given`: [`unsound`]'s faults, and each face of no area that wasn't one
+/// in `given`, by name.
+pub(crate) fn unsound_made(out: &Body, given: &Body) -> Vec<Fault> {
+    let mut faults = unsound(out);
+    if !check_topology(out).is_empty() {
+        return faults;
+    }
+    faults.extend(no_area::faces(out).into_iter().filter(|f| {
+        let Fault::NoArea { face } = *f else {
+            return true;
+        };
+        let was = given.names.get(&out.faces[face].name);
+        !matches!(was, Some(&EntityId::Face(g)) if no_area::no_area(given, g))
+    }));
+    faults
 }
 
 /// The structural checks. Shell-level checks (connectivity, the
@@ -170,9 +210,13 @@ pub fn check_topology(body: &Body) -> Vec<Fault> {
 }
 
 /// Whether `f` says a solid is inside out: a face wound against its
-/// normal, or a region whose shells don't enclose it outward.
+/// normal, or a region whose shells don't enclose it outward. A face of no
+/// area counts: it winds either way, by rounding alone.
 pub(crate) fn inside_out(f: &Fault) -> bool {
-    matches!(f, Fault::NotOutward { .. } | Fault::FaceInsideOut { .. })
+    matches!(
+        f,
+        Fault::NotOutward { .. } | Fault::FaceInsideOut { .. } | Fault::NoArea { .. }
+    )
 }
 
 /// The two faces of an edge, for a refusal that names faces: one twice
@@ -557,7 +601,7 @@ mod tests {
         let mut out = check_topology(body);
         if out.is_empty() {
             geometry::geometry_with(body, &mut out, false);
-            geometry::orientation(body, &mut out);
+            geometry::orientation(body, true, &mut out);
         }
         out
     }

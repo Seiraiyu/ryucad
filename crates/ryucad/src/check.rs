@@ -34,18 +34,20 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 43] = [
+pub const CODES: [(&str, &str); 45] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
     ("faces_intersect", "error"),
     ("edges_self_intersect", "error"),
     ("outlines_self_intersect", "error"),
+    ("face_without_area", "warning"),
     ("faces_too_close", "warning"),
     ("cannot_check", "warning"),
     ("mesh_faults", "error"),
     ("cache_mismatch", "error"),
     ("unmerged_path", "error"),
+    ("files_left_behind", "warning"),
     ("instance_obsolete", "warning"),
     ("insert_behind", "warning"),
     ("insert_obsolete", "warning"),
@@ -107,6 +109,41 @@ fn interference_not_checked(asm: &Id) -> Value {
             "{asm}: interference isn't checked unless asked: run `ryucad interference {asm}`, or `ryucad check --interference`"
         ),
     })
+}
+
+/// `files_left_behind` for each folder the project was in before it moved
+/// where Git holds project files it doesn't have (#2903), with `ids` only
+/// theirs and the project's own.
+fn left_behind(session: &Session, ids: Option<&[Id]>) -> Result<Vec<Value>> {
+    let Some(repo) = crate::git::Repo::open(session.root())? else {
+        return Ok(Vec::new());
+    };
+    let working = crate::activity::snapshot(session.root())?;
+    let mut out = Vec::new();
+    for mut left in crate::git::left_where_it_was(&repo, &working)? {
+        if let Some(ids) = ids {
+            left.files.retain(|f| {
+                let part = f.strip_prefix("parts/").and_then(|f| f.split_once('/'));
+                part.is_none_or(|(p, _)| ids.iter().any(|id| id.as_str() == p))
+            });
+        }
+        if left.files.is_empty() {
+            continue;
+        }
+        let files: Vec<String> = (left.files.iter())
+            .map(|f| format!("{}{f}", left.folder))
+            .collect();
+        let was = if left.known { "was" } else { "may have been" };
+        out.push(json!({
+            "code": "files_left_behind", "severity": severity("files_left_behind"),
+            "files": files,
+            "message": format!(
+                "{} project file(s) are in a folder this project {was} in before it moved, so it doesn't have them: {} (move what it needs into the project with `git mv`, or `git rm` them)",
+                files.len(), crate::validate::named(&files)
+            ),
+        }));
+    }
+    Ok(out)
 }
 
 /// `mate_out_of_limits` for each mate of assembly `p` whose driven value
@@ -241,7 +278,7 @@ fn body_findings(
     let name = |f| b.body.face(f).expect("live").name.to_string();
     let edge_name = |e| b.body.edge(e).expect("live").name.to_string();
     let (mut crossing, mut unchecked) = (Vec::new(), Vec::new());
-    let (mut folded, mut outlines) = (Vec::new(), Vec::new());
+    let (mut folded, mut outlines, mut flat) = (Vec::new(), Vec::new(), Vec::new());
     // A cancel stops the check inside the kernel: the request answers
     // `cancelled` (plan 15.A).
     let found =
@@ -264,6 +301,7 @@ fn body_findings(
             Fault::OutlineCrossesItself { face, edges } => {
                 outlines.push(json!({"face": name(face), "edges": edges.map(edge_name)}));
             }
+            Fault::NoArea { face } => flat.push(json!(name(face))),
             other => crossing.push(json!({"kind": format!("{other:?}")})),
         }
     }
@@ -305,6 +343,19 @@ fn body_findings(
             ),
         );
         f["outlines"] = json!(outlines);
+        out.push(f);
+    }
+    if !flat.is_empty() {
+        let mut f = finding(
+            "face_without_area",
+            part,
+            feature,
+            format!(
+                "{part}/{feature}: {} face(s) enclose no area: no wider than rounding",
+                flat.len()
+            ),
+        );
+        f["faces"] = json!(flat);
         out.push(f);
     }
     if !unchecked.is_empty() {
@@ -1113,6 +1164,7 @@ fn report(
             }
         }
     }
+    findings.extend(left_behind(session, part.map(|_| &ids[..]))?);
     // A modify/delete kept and added while the merged list still leaves it
     // out (issue #90): unmerged for ryucad, though not for Git's index.
     for c in crate::validate::kept_unlisted_now(session)? {
@@ -1440,6 +1492,60 @@ mod tests {
         assert!(outlines[0]["face"].is_string());
         assert_eq!(outlines[0]["edges"].as_array().unwrap().len(), 2);
         assert!(found.iter().all(|f| f["code"] != "faces_intersect"));
+    }
+
+    /// #2425: faces that run out along a line and back enclose no area, and
+    /// are named so, both sides of the body they make.
+    #[test]
+    fn a_face_without_area_is_reported() {
+        use ryukei::euler::{Corner, mef, mev, mvfs};
+        use ryukei::geom::{Curve, Frame, Line, Plane, Point3, Surface};
+        let (_dir, mut s) = fresh();
+        skinned(&mut s, "5 mm");
+        let r = s.rebuilt(&Id::parse("p", "part").unwrap()).unwrap();
+        let built = match r.output(&id("cut")).expect("the cut") {
+            Output::Solids(m) => m.solids[0].1.clone(),
+            _ => panic!("the cut makes a solid"),
+        };
+        let key = ryukei::name::OpKey(0x2425);
+        let p = [0.0, 0.02, 0.007].map(|x| Point3::new(x, 0.0, 0.0));
+        let mut body = ryukei::topo::Body::new();
+        let plane = body.add_surface(Surface::Plane(Plane::new(Frame::WORLD)));
+        let line = |body: &mut ryukei::topo::Body, a: Point3, b: Point3| {
+            let c = body.add_curve(Curve::Line(Line::through(a, b).unwrap()));
+            (c, [0.0, a.distance(b)])
+        };
+        let (m, _) = mvfs(&mut body, key, p[0], plane).unwrap();
+        let (c, t) = line(&mut body, p[0], p[1]);
+        let (e, _) = mev(&mut body, key, Corner::Lone(m.loop_), p[1], c, t).unwrap();
+        let out = e.fins[0];
+        let (c, t) = line(&mut body, p[1], p[2]);
+        let (e, _) = mev(&mut body, key, Corner::Before(e.fins[1]), p[2], c, t).unwrap();
+        let (c, t) = line(&mut body, p[2], p[0]);
+        let last = Corner::Before(e.fins[1]);
+        mef(&mut body, key, last, Corner::Before(out), c, t).unwrap();
+        ryukei::pcurve::fill(&mut body).unwrap();
+        let flat = Built {
+            body,
+            ..(*built).clone()
+        };
+        let params = ryukei::mesh::MeshParams::new(1e-3, 15f64.to_radians());
+        let mesh = crate::mesh::DisplayMesh {
+            params,
+            mesh: Ok(std::sync::Arc::new(
+                ryukei::mesh::tessellate(&built.body, &params).unwrap(),
+            )),
+        };
+        let (memo, job) = (ThinMemo::default(), ryu_session::job::Job::default());
+        let part = Id::parse("p", "part").unwrap();
+        let found = body_findings(&part, &id("cut"), &flat, &mesh, 0.0, &memo, &job).unwrap();
+        let f: Vec<_> = found
+            .iter()
+            .filter(|f| f["code"] == "face_without_area")
+            .collect();
+        assert_eq!(f.len(), 1, "{found:?}");
+        assert_eq!(f[0]["severity"], "warning");
+        assert_eq!(f[0]["faces"].as_array().unwrap().len(), 2);
     }
 
     /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the

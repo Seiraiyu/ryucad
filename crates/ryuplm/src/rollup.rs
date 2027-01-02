@@ -531,40 +531,43 @@ pub fn counts(cat: &Catalogue, r: &Rollup) -> serde_json::Value {
 /// compliant or exempt that its BOM or AML is known to refute) and, under
 /// a required regulation, `compliance_undeclared`.
 pub fn findings(cat: &Catalogue, r: &Rollup) -> Vec<Fault> {
+    crate::judge::per_item(cat, |id, _| item_findings(cat, r, id))
+}
+
+/// Item `id`'s [`findings`], by regulation.
+fn item_findings(cat: &Catalogue, r: &Rollup, id: &Id) -> Vec<Fault> {
     use crate::error::{Code, Error};
     let mut out = Vec::new();
-    for id in cat.items.keys() {
-        for (i, k) in r.regulations.iter().enumerate() {
-            let s = r.standing(id, i);
-            let reg = &cat.manifest.compliance.regulations[k];
-            if let Some(o) = s.own
-                && matches!(o, Status::Compliant | Status::Exempt)
-                && (s.rolled.is_some_and(Status::refutes_claim)
-                    || s.supplied.is_some_and(Status::refutes_claim))
-            {
-                let mut e = Error::new(
-                    Code::ComplianceConflict,
-                    format!(
-                        "item {id}: declares {k} {}, but its parts are known to be worse",
-                        o.as_str()
-                    ),
-                )
-                .with("item", id)
-                .with("regulation", k)
-                .with("own", o.as_str())
-                .with("pointer", format!("/compliance/{k}"))
-                .with("source", "compliance");
-                if let Some(x) = s.rolled {
-                    e = e.with("rolled", x.as_str());
-                }
-                if let Some(x) = s.supplied {
-                    e = e.with("supplied", x.as_str());
-                }
-                out.push(Fault::of(Severity::Warning, e));
+    for (i, k) in r.regulations.iter().enumerate() {
+        let s = r.standing(id, i);
+        let reg = &cat.manifest.compliance.regulations[k];
+        if let Some(o) = s.own
+            && matches!(o, Status::Compliant | Status::Exempt)
+            && (s.rolled.is_some_and(Status::refutes_claim)
+                || s.supplied.is_some_and(Status::refutes_claim))
+        {
+            let mut e = Error::new(
+                Code::ComplianceConflict,
+                format!(
+                    "item {id}: declares {k} {}, but its parts are known to be worse",
+                    o.as_str()
+                ),
+            )
+            .with("item", id)
+            .with("regulation", k)
+            .with("own", o.as_str())
+            .with("pointer", format!("/compliance/{k}"))
+            .with("source", "compliance");
+            if let Some(x) = s.rolled {
+                e = e.with("rolled", x.as_str());
             }
-            if reg.required && s.effective == Status::Unknown {
-                out.push(Fault::of(Severity::Warning, undeclared(id, k, s)));
+            if let Some(x) = s.supplied {
+                e = e.with("supplied", x.as_str());
             }
+            out.push(Fault::of(Severity::Warning, e));
+        }
+        if reg.required && s.effective == Status::Unknown {
+            out.push(Fault::of(Severity::Warning, undeclared(id, k, s)));
         }
     }
     out
@@ -632,6 +635,36 @@ pub(crate) mod tests {
             i.compliance.insert("rohs".into(), d);
         }
         i
+    }
+
+    /// #1898: findings written on threads are the ones a plain loop gives,
+    /// in its order. Judged a hundred items at a time, a catalogue is
+    /// judged by the loop.
+    #[test]
+    fn findings_on_threads_are_the_loops_in_id_order() {
+        let (f, mut reps) = crate::testing::compliance_edited("threads", 1000);
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        let r = of(&World::alone(&cat), &mut reps, &At::Working);
+        let day = crate::day::Day::parse("2026-06-15").unwrap();
+        let items: Vec<_> = cat.items.iter().collect();
+        let few: Vec<crate::load::Catalogue> = items
+            .chunks(100)
+            .map(|c| {
+                let mut few = cat.clone();
+                few.items = c
+                    .iter()
+                    .map(|(i, x)| ((*i).clone(), (*x).clone()))
+                    .collect();
+                few
+            })
+            .collect();
+        let rolled: Vec<Fault> = few.iter().flat_map(|c| findings(c, &r)).collect();
+        assert!(rolled.len() > 100, "{}", rolled.len());
+        assert_eq!(findings(&cat, &r), rolled);
+        let evidence = |c| crate::compliance::evidence(c, &day);
+        let proofs: Vec<Fault> = few.iter().flat_map(evidence).collect();
+        assert!(proofs.len() > 100, "{}", proofs.len());
+        assert_eq!(evidence(&cat), proofs);
     }
 
     fn effective(r: &Rollup, s: &str) -> Status {

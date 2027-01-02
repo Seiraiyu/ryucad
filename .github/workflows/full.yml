@@ -294,6 +294,8 @@ jobs:
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tangent_unions
       - if: matrix.part == 1
+        run: cargo test -p ryukei --release --test touching_pins
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tolerant_boolean_props
       - if: matrix.part == (matrix.of == 3 && 3 || 1)
         name: Global offset properties (release)

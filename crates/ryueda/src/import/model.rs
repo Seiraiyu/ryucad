@@ -269,6 +269,9 @@ pub struct Board {
     /// (`truetype`, `barcode`, `special_string`): planned only where they
     /// lie clear (`import::areas::clear_texts`, ryueda 27.C).
     pub approximate: BTreeMap<Key, &'static str>,
+    /// The copper as the source's own integers draw it, where the import
+    /// rounds them (#2501): empty for a source that is read exactly.
+    pub in_file: crate::altium::gap::InFile,
 }
 
 #[cfg(test)]
@@ -289,6 +292,7 @@ impl Board {
             scoped: BTreeMap::new(),
             in_pours: BTreeMap::new(),
             approximate: BTreeMap::new(),
+            in_file: Default::default(),
             severity: BTreeMap::new(),
             checks_off: Vec::new(),
             part_classes: BTreeMap::new(),

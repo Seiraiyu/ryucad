@@ -32,6 +32,40 @@ pub fn headless() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     Some((adapter, device, queue))
 }
 
+/// An OpenGL card with the limits the window asks of one, for the tests;
+/// says so where there is none.
+#[cfg(test)]
+pub(crate) fn opengl() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle();
+    wanted.backends = wgpu::Backends::GL;
+    let instance = wgpu::Instance::new(wanted);
+    let found = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::GL))
+        .into_iter()
+        .next();
+    let Some(adapter) = found else {
+        let required = std::env::var("RYUEDA_REQUIRE_OPENGL").is_ok_and(|v| !v.is_empty());
+        assert!(
+            !required,
+            "no OpenGL card, and RYUEDA_REQUIRE_OPENGL is set"
+        );
+        eprintln!("SKIPPED: no OpenGL card on this machine");
+        return None;
+    };
+    let info = adapter.get_info();
+    eprintln!("drawing on {} ({:?})", info.name, info.backend);
+    // As egui_wgpu's own setup asks of an OpenGL adapter.
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("ryueda-app opengl"),
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: 8192,
+            ..wgpu::Limits::downlevel_webgl2_defaults()
+        },
+        ..Default::default()
+    }))
+    .expect("the OpenGL card gives a device");
+    Some((adapter, device, queue))
+}
+
 /// Lavapipe segfaults with draws in parallel (#230): one at a time. The
 /// unit tests' and the window tests' lock (`tests/common` re-exports it).
 pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {

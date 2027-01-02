@@ -12,7 +12,8 @@ pub mod repo;
 pub(crate) mod testing;
 pub mod value;
 
-pub use repo::{MergeState, Repo, Revision, Step, Unmerged, Worktree, merging_projects};
+pub use gix::ObjectId;
+pub use repo::{MergeState, Repo, Revision, Same, Step, Unmerged, Worktree, merging_projects};
 
 /// The repository holding `here`, found as Git finds it: upward from
 /// `here`, stopping below each of `GIT_CEILING_DIRECTORIES`, so a project

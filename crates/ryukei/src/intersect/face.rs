@@ -28,11 +28,11 @@ use super::ss::SurfaceHit;
 use crate::geom::intersect2::{Meet2, crossings_in, one_carrier};
 use crate::geom::{
     Box3, Circle, Circle2, Curve, Curve2, Ellipse2, Frame, Frame2, Line2, NurbsCurve2, Point2,
-    Point3, Surface, Vector2,
+    Point3, Surface, Vector2, Vector3,
 };
 use crate::interval::Interval;
 use crate::tol::LINEAR_RESOLUTION;
-use crate::topo::{Body, EdgeId, FaceId};
+use crate::topo::{Body, EdgeId, FaceId, FinId, Sense};
 use crate::work::Meter;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -56,8 +56,12 @@ pub struct Stretch {
     /// to the end, both in the edge's tube (design 299); else 0.
     pub ends: [f64; 2],
     /// Whether the samples along its section missed it
-    /// ([`super::ss::Raw::unsampled`]).
+    /// ([`super::ss::Raw::unsampled`]), or it runs beside an edge and was
+    /// once taken for a touch there ([`Beside::Cut`], #2592): a cut that was
+    /// lost before, and is looked at again.
     pub(crate) unsampled: bool,
+    /// It was once taken for a touch along an edge ([`Beside::Cut`], #2592).
+    pub(crate) regained: bool,
 }
 
 /// A point where the faces touch.
@@ -605,12 +609,17 @@ pub(super) fn placed(
             // splitting can't order against the edge. The edge's other
             // face, on the plane's surface, already meets it as coincident
             // faces there.
-            if (0..2).any(|k| {
-                !matches!(places[k], Place::OnEdge(_) | Place::OnVertex(_))
-                    && beside_edge(faces[k], &br.curve, [s0, s1], tolerance)
-            }) {
+            let beside = [0, 1].map(|k| match places[k] {
+                Place::OnEdge(_) | Place::OnVertex(_) => None,
+                _ => {
+                    let other = [sb, sa][k];
+                    beside_edge(faces[k], other, &br.curve, [s0, s1], tolerance, m)
+                }
+            });
+            if beside.contains(&Some(Beside::Touch)) {
                 continue;
             }
+            let regained = beside.contains(&Some(Beside::Cut));
             // A steep cone's ruling leaving a flat face over the edge its
             // tip is on: the tip's touch of that edge (#2337).
             let ends = [s0, s1].map(|t| br.curve.point(t));
@@ -649,7 +658,8 @@ pub(super) fn placed(
                 tolerance,
                 pcurves,
                 places,
-                unsampled: br.unsampled,
+                unsampled: br.unsampled || regained,
+                regained,
             });
         }
     }
@@ -922,6 +932,7 @@ fn along_rims(
             places,
             ends: [0.0; 2],
             unsampled: false,
+            regained: false,
         });
     }
     Ok(Some(FaceMeet::Meet {
@@ -1046,20 +1057,35 @@ pub(super) fn edges_together(
     }
 }
 
-/// Whether `curve` over `range` runs beside an edge of the face: its ends
+/// What a stretch running beside an edge of a face is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// A touch along that edge.
+    Touch,
+    /// A cut: the other surface cuts the edge's next face farther in
+    /// ([`runs_on`]).
+    Cut,
+}
+
+/// What `curve` over `range` is where it runs beside an edge of the face,
+/// `None` where it doesn't: its ends
 /// each within the touch rule's reach of one of the edge's vertices (the
 /// two, for an open edge), and every point of each certified within that
 /// reach of the other ([`within_reach`]). The reach is the touch rule's for
 /// the larger of the edge's tolerance and the curve's `tolerance`: an
-/// explicit tolerance rule, as the touch rule is.
+/// explicit tolerance rule, as the touch rule is. `other` is the surface
+/// that cuts the curve into the face's.
 fn beside_edge(
     (body, face): (&Body, FaceId),
+    other: &Surface,
     curve: &Curve,
     range: [f64; 2],
     tolerance: f64,
-) -> bool {
+    m: &Meter,
+) -> Option<Beside> {
     let (p0, p1) = (curve.point(range[0]), curve.point(range[1]));
-    edges((body, face)).into_iter().any(|e| {
+    let mut found = None;
+    for e in edges((body, face)) {
         let edge = &body.edges[e];
         let reach = crate::tol::touch_reach(edge.tolerance.get().max(tolerance));
         let at = |v: crate::topo::VertexId| body.vertices[v].point;
@@ -1067,9 +1093,81 @@ fn beside_edge(
         let ends = (p0.distance(a) <= reach && p1.distance(b) <= reach)
             || (p0.distance(b) <= reach && p1.distance(a) <= reach);
         let ec = &body.curves[edge.curve];
-        ends && within_reach((curve, range), (ec, edge.interval), reach, &|| false)
+        if ends
+            && within_reach((curve, range), (ec, edge.interval), reach, &|| false)
             && within_reach((ec, edge.interval), (curve, range), reach, &|| false)
-    })
+        {
+            if !runs_on((body, face), e, other, reach, m) {
+                return Some(Beside::Touch);
+            }
+            found = Some(Beside::Cut);
+        }
+    }
+    found
+}
+
+/// Whether the edge `e` of a face stands clear of the surface `other`, and
+/// the edge's next face is still as clear of it on the same side `reach` in
+/// from the edge: `other` then cuts that face farther in than a touch
+/// reaches, and its cut beside the edge on the first face closes the same
+/// sliver (#2592). A box's edge 0.9 micrometres out of a cylinder, one wall
+/// cut 0.9 micrometres from it and the other 5.8, lost the nearer cut, and
+/// with a loop left open nothing divided the box. Asked at the middle of the
+/// edge, by distances against explicit tolerances.
+///
+/// Clear is more than the edge's tolerance. Within four times that, the rest
+/// of the sliver's section may be within tolerance of edges or of the faces
+/// themselves, where it can't be closed: a lid's corners 38 nm out of a
+/// cylinder have its middle on it. So there it is a cut first, and where
+/// that is refused, the second look takes it for a touch.
+fn runs_on(
+    (body, face): (&Body, FaceId),
+    e: EdgeId,
+    other: &Surface,
+    reach: f64,
+    m: &Meter,
+) -> bool {
+    let clear = LINEAR_RESOLUTION.max(body.edges[e].tolerance.get());
+    // How far off `other`, signed by the side.
+    let off = |p: Point3| {
+        let at = other.project(p);
+        let (u, v) = at.param;
+        Some((p - at.point).dot(other.normal(u, v)?.get()))
+    };
+    let [t0, t1] = body.edges[e].interval;
+    let mid = body.curves[body.edges[e].curve].point(0.5 * (t0 + t1));
+    let Some(out) = off(mid) else {
+        return false;
+    };
+    let by = body
+        .edge_fins(e)
+        .filter(|&f| body.loops[body.fins[f].loop_].face != face)
+        .filter_map(|f| off(mid + into_face(body, f)? * reach))
+        .map(|d| {
+            if (d > 0.0) == (out > 0.0) {
+                d.abs()
+            } else {
+                0.0
+            }
+        })
+        .fold(0.0, f64::max)
+        .min(out.abs());
+    by > clear && (by > 4.0 * clear || !m.may_look_again())
+}
+
+/// The unit way into a fin's face from the middle of its edge: a loop runs
+/// with its face on its left, seen from outside the body.
+fn into_face(body: &Body, fin: FinId) -> Option<Vector3> {
+    let fin = &body.fins[fin];
+    let face = &body.faces[body.loops[fin.loop_].face];
+    let surface = &body.surfaces[face.surface];
+    let edge = &body.edges[fin.edge];
+    let [t0, t1] = edge.interval;
+    let at = body.curves[edge.curve].eval(0.5 * (t0 + t1));
+    let (u, v) = surface.project(at.point).param;
+    let left = surface.normal(u, v)?.get().cross(at.d1).normalize()?.get();
+    let flipped = (face.sense == Sense::Reversed) != (fin.sense == Sense::Reversed);
+    Some(if flipped { -left } else { left })
 }
 
 /// Whether every point of `c` over its range is certified within `reach`
@@ -3071,6 +3169,7 @@ mod swap_tests {
                 places: [Place::Inside, Place::Outside],
                 ends: [0.0, 2e-9],
                 unsampled: false,
+                regained: false,
             }],
             contacts: vec![Contact {
                 point: Point3::ORIGIN,

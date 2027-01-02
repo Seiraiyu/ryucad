@@ -195,8 +195,10 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         let k = key.clone();
         self.edit(&layers, None, Some(&key), move |c| {
             note(&mut c.marks, &mut c.changed, &c.drills, &k);
+            c.beside_hole(&k);
             c.drills.insert(k.clone(), 0, hole.shape.body());
             note(&mut c.marks, &mut c.changed, &c.drills, &k);
+            c.beside_hole(&k);
             c.holes.insert(k, hole);
         });
     }
@@ -207,6 +209,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         let layers = self.copper_in(&hole);
         self.edit(&layers, None, Some(key), |c| {
             note(&mut c.marks, &mut c.changed, &c.drills, key);
+            c.beside_hole(key);
             c.drills.remove(key);
             c.holes.remove(key);
             for s in &mut c.hard {
@@ -227,12 +230,26 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             .collect()
     }
 
+    /// Notes what a hole there now stands by, on every copper layer: a gap
+    /// asks of every hole near it, whatever the hole spans.
+    fn beside_hole(&mut self, key: &K) {
+        if self.beside.is_some()
+            && let Some(b) = self.drills.body(key).cloned()
+        {
+            let on: Vec<usize> = (0..self.layers.len())
+                .filter(|&l| self.is_copper(l))
+                .collect();
+            self.note_beside(on.into_iter(), &b);
+        }
+    }
+
     fn set_item(&mut self, key: K, item: &Item) {
         let (e, body, negs) = Entry::make(item, &self.opts);
         note(&mut self.marks, &mut self.changed, &self.bodies, &key);
         self.bodies.insert(key.clone(), e.layer, body);
         note(&mut self.marks, &mut self.changed, &self.bodies, &key);
         for (p, nb) in negs {
+            self.note_beside([e.layer].into_iter(), &nb);
             self.negs.insert((key.clone(), p), e.layer, nb);
         }
         self.entries.insert(key, e);
@@ -243,6 +260,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             note(&mut self.marks, &mut self.changed, &self.bodies, key);
             self.bodies.remove(key);
             for p in e.negs {
+                if let Some(nb) = self.negs.body(&(key.clone(), p)).cloned() {
+                    self.note_beside([e.layer].into_iter(), &nb);
+                }
                 self.negs.remove(&(key.clone(), p));
             }
         }
@@ -898,5 +918,33 @@ mod tests {
         c.remove_hole(&"h");
         assert!(c.take_recut(|_| true).is_empty());
         assert!(!c.is_resolved(&"near"));
+    }
+
+    /// #2930: a hole put in or taken out names what its wall passes by,
+    /// cut or not: a hole it overlaps, and a trace it all but touches. Not
+    /// copper it is drilled well inside of, nor what is away from it.
+    #[test]
+    fn a_holes_edit_names_what_stands_by_it() {
+        let mut l = board(2);
+        // 20 nm off the hole's wall, and 20 um off.
+        let by = |y: i64| trace(0, p(0, y), p(4_000_000, y), 200_000, None);
+        l.items.insert("by", by(600_020));
+        l.items.insert("off", by(-620_000));
+        l.items
+            .insert("plane", pad(1, p(2_000_000, 0), 3_000_000, None));
+        l.holes
+            .insert("wall", via(p(2_800_000, 0), 900_000, (0, 1)));
+        l.holes
+            .insert("away", via(p(5_000_000, 0), 900_000, (0, 1)));
+        let mut c = Copper::new(&l, BodyOptions::default());
+        c.mark_changes();
+        c.insert_hole("h", via(p(2_000_000, 0), 1_000_000, (0, 0)));
+        assert!(!c.is_resolved(&"by"));
+        let named = BTreeSet::from(["by", "h", "wall"]);
+        assert_eq!(c.take_beside(), named);
+        assert!(c.take_beside().is_empty(), "noting stopped");
+        c.mark_changes();
+        c.remove_hole(&"h");
+        assert_eq!(c.take_beside(), named);
     }
 }

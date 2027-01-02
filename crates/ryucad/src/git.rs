@@ -8,6 +8,7 @@
 use crate::activity::Files;
 use crate::error::Result;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -36,6 +37,179 @@ pub type Repo = ryu_git::Repo<crate::Cad>;
 /// at once, when Git is in no merge (as for every ordinary commit).
 pub fn merging_projects(here: &Path) -> Result<Vec<std::path::PathBuf>> {
     ryu_git::merging_projects::<crate::Cad>(here)
+}
+
+/// The folders (`""`, or ending in `/`) the project at `repo`'s prefix
+/// was in at the merge's base and that a side of the merge moved it from.
+/// Git without rename detection (`merge.renames=false`) leaves a file one
+/// side moved and the other changed there, unmerged (#2886). None where
+/// the base has the project where it is now; a copy both sides still have
+/// is another project's folder.
+///
+/// The folder is known by the project's ID, `project`. Many projects have
+/// none (a project gets one with its first PDM data): then it is the
+/// folder without one whose files the side that moved it has here, by how
+/// many are the same bytes, then by how many have the same path. Of
+/// folders that can't be told apart, all: any may be this project's. Also
+/// whether they were known by the ID: a match by files may be a project
+/// made from the same start as this one.
+///
+/// It can go once ryu-git finds a project's folder at a commit itself.
+pub(crate) fn moved_from(
+    repo: &Repo,
+    state: &MergeState,
+    project: Option<&str>,
+) -> Result<(Vec<String>, bool)> {
+    let Some(base) = &state.base else {
+        return Ok((Vec::new(), false));
+    };
+    // The project a commit has in a folder: none, or its ID if it has one.
+    let at = |commit: &str, folder: &str| -> Result<Option<Option<String>>> {
+        let path = format!("{folder}{}", crate::doc::project::MANIFEST);
+        Ok(repo.file_at(commit, &path)?.map(|bytes| {
+            let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            v["project"].as_str().map(str::to_owned)
+        }))
+    };
+    let mine = |id: &Option<String>| id.is_none() || id.as_deref() == project;
+    if at(base, repo.prefix())?.is_some_and(|id| mine(&id)) {
+        return Ok((Vec::new(), false));
+    }
+    let files = |commit: &str, folder: &str| -> Result<Files> {
+        let all = repo.files_at(commit, folder)?;
+        Ok(all
+            .into_iter()
+            .filter(|(p, _)| p.contains('/') && crate::doc::project::project_file(p))
+            .map(|(p, b)| (p, b.into()))
+            .collect())
+    };
+    let (mut known, mut alike) = (Vec::new(), Vec::new());
+    for folder in repo.projects_at(base)? {
+        let Some(id) = at(base, &folder)?.filter(mine) else {
+            continue;
+        };
+        let mut best = (0, 0);
+        for side in [&state.ours, &state.theirs] {
+            if at(side, &folder)?.is_some() || at(side, repo.prefix())?.is_none() {
+                continue;
+            }
+            if id.is_some() {
+                known.push(folder.clone());
+                break;
+            }
+            let (then, now) = (files(base, &folder)?, files(side, repo.prefix())?);
+            let same = then.iter().filter(|(p, b)| now.get(*p) == Some(*b));
+            let paths = then.keys().filter(|p| now.contains_key(*p));
+            best = best.max((same.count(), paths.count()));
+        }
+        if best > (0, 0) {
+            alike.push((best, folder));
+        }
+    }
+    if !known.is_empty() {
+        return Ok((known, true));
+    }
+    let most = alike.iter().map(|x| x.0).max();
+    alike.retain(|x| Some(x.0) == most);
+    Ok((alike.into_iter().map(|x| x.1).collect(), false))
+}
+
+/// A folder the project was in before it moved, which holds files of a
+/// project still.
+pub(crate) struct Left {
+    /// By path in that folder.
+    pub files: Vec<String>,
+    /// The folder, by path from the project now (`../cad/`).
+    pub folder: String,
+    /// Whether the folder's `ryucad.json` had this project's ID. Else it
+    /// had none, and the commit that brought the project here moved it
+    /// from there, by its files.
+    pub known: bool,
+}
+
+/// What Git holds in folders the project was in before it moved, and the
+/// project doesn't have as it is there (#2903): a cherry-pick or a merge
+/// puts a part the other branch added in the old folder, with no conflict.
+/// A folder with part files and no `ryucad.json` is not enough, as test
+/// data or a library may be one: the history of `HEAD` has to show the
+/// project there, which is read only when there is such a folder. What
+/// Git can't read (a partial clone) is not warned of.
+pub(crate) fn left_where_it_was(repo: &Repo, working: &Files) -> Result<Vec<Left>> {
+    use crate::doc::project::{MANIFEST, project_file};
+    let staged = repo.staged_paths();
+    let mut folders = std::collections::BTreeSet::new();
+    for path in staged.iter().filter(|p| p.ends_with(".json")) {
+        for (i, _) in path.match_indices("parts/") {
+            let (folder, rel) = path.split_at(i);
+            if (folder.is_empty() || folder.ends_with('/')) && project_file(rel) {
+                folders.insert(folder);
+            }
+        }
+    }
+    folders.remove(repo.prefix());
+    for path in &staged {
+        if let Some(folder) = path.strip_suffix(MANIFEST) {
+            folders.remove(folder);
+        }
+    }
+    if folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let id = |bytes: &[u8]| -> Option<String> {
+        let v: Value = serde_json::from_slice(bytes).ok()?;
+        v["project"].as_str().map(str::to_owned)
+    };
+    let project = working.get(MANIFEST).and_then(|b| id(b));
+    let folders: Vec<String> = folders.into_iter().map(str::to_owned).collect();
+    let mut out = Vec::new();
+    let past = repo.past(&folders, |b| id(b).map(|i| Some(i) == project));
+    let mut was: BTreeMap<String, bool> = past.held.iter().map(|f| (f.clone(), true)).collect();
+    for came in &past.came {
+        if let Some(folder) = came_from(repo, came, project.as_deref())
+            && came.gone.contains(&folder)
+        {
+            was.entry(folder).or_insert(false);
+        }
+    }
+    for (folder, known) in was {
+        let Ok(staged) = repo.staged_in(&folder) else {
+            continue;
+        };
+        let files: Vec<String> = staged
+            .into_iter()
+            .filter(|(rel, b)| !working.get(rel).is_some_and(|w| same_text(w, b)))
+            .map(|(rel, _)| rel)
+            .collect();
+        if !files.is_empty() {
+            out.push(Left {
+                files,
+                folder: crate::validate::path_from(repo.prefix(), &folder),
+                known,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The folder with no ID the commit `came` moved the project from: the
+/// one whose files it has here ([`moved_from`]), if that is only one and
+/// the commit left none of them there. `None` where it can't be told.
+fn came_from(repo: &Repo, came: &ryu_git::repo::Came, project: Option<&str>) -> Option<String> {
+    let state = MergeState {
+        step: Step::Merge,
+        ours: came.at.clone(),
+        theirs: came.at.clone(),
+        base: Some(came.before.clone()),
+    };
+    let (folders, false) = moved_from(repo, &state, project).ok()? else {
+        return None;
+    };
+    let [folder] = &folders[..] else {
+        return None;
+    };
+    let stayed = repo.files_at(&came.at, folder).ok()?;
+    let moved = !stayed.keys().any(|p| crate::doc::project::project_file(p));
+    moved.then(|| folder.clone())
 }
 
 /// The repository holding the project at `root`, or `not_a_git_repo`.

@@ -364,8 +364,17 @@ fn the_benchmark_project_measured() {
     bars.judge("a daemon over the warm cache", warm, 10.0, "s");
     run.ok(&["rebuild", "root"]);
     let watch = |run: &Run| -> Value {
-        let (_, st) = run.ok(&["daemon", "status"]);
-        st["result"]["session"]["watch"].clone()
+        // Status never waits: a daemon that is busy, if only with the
+        // goodbye of the client before, is asked again.
+        let start = Instant::now();
+        loop {
+            let (_, st) = run.ok(&["daemon", "status"]);
+            if st["result"]["busy"] != true {
+                return st["result"]["session"]["watch"].clone();
+            }
+            assert!(start.elapsed().as_secs() < 10, "always busy: {st}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     };
     let before = watch(&run);
     let held = held_ms(&run.root, &nothing(&spec));

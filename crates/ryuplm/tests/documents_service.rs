@@ -216,3 +216,19 @@ fn an_upload_survives_an_http_1_0_service() {
         "{up}"
     );
 }
+
+/// #1911: `documents/has` itself sent on a connection such a service is
+/// closing, here left by the `has` before it, goes again on a fresh one.
+/// It only reads, so it may be asked twice.
+#[test]
+fn has_survives_an_http_1_0_service() {
+    let stub = ryu_review::testing::Http10::start(false, std::time::Duration::from_millis(300));
+    let store = ryuplm::docstore::DocStore::at(&stub.url, "token", "acme/widgets");
+    for hash in ["a", "b"] {
+        let held = store.has(&[hash.repeat(64)]);
+        assert_eq!(held.unwrap(), Vec::<String>::new());
+    }
+    let seen = stub.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "each answered once: {seen:?}");
+    assert!(seen.iter().all(|(m, p)| m == "POST" && p.ends_with("/has")));
+}
