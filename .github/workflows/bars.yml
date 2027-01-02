@@ -22,9 +22,9 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: s }
       - uses: actions/checkout@v4
-        with: { path: B, ref: 94bc74234f0ee1d3dcf458af5e198460f8264a2e }
+        with: { path: B, ref: 88f5ecbd165b573465e79d65fb2a2aed2f83b237 }
       - uses: actions/checkout@v4
-        with: { path: N, ref: afd104d1ba1c1063ebecadbe7dac83a8af342f55 }
+        with: { path: N, ref: 4510a45849e4e02b5ad678c4f1877fdc7628e9bf }
       - run: |
           mkdir bins
           for v in B N; do
@@ -72,7 +72,7 @@ jobs:
 
   p2:
     name: part 2, tiny boxes on round bodies, near touches, 2
-    needs: [kernels, p1]
+    needs: kernels
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -99,7 +99,7 @@ jobs:
 
   p3:
     name: part 3, small boxes and tangent places
-    needs: [kernels, p2]
+    needs: kernels
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -123,7 +123,7 @@ jobs:
 
   p4:
     name: part 4, near touches
-    needs: [kernels, p3]
+    needs: kernels
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -151,7 +151,7 @@ jobs:
 
   p5:
     name: part 5, aimed at tangencies, near touches
-    needs: [kernels, p4]
+    needs: [kernels, p1]
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -176,7 +176,7 @@ jobs:
 
   p6:
     name: part 6, rims, tips and corners
-    needs: [kernels, p5]
+    needs: [kernels, p2]
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -205,7 +205,7 @@ jobs:
 
   p7:
     name: part 7, meets
-    needs: [kernels, p6]
+    needs: [kernels, p3]
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -239,7 +239,7 @@ jobs:
 
   p8:
     name: part 8, meets and held hashes
-    needs: [kernels, p7]
+    needs: [kernels, p4]
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -273,7 +273,7 @@ jobs:
 
   p9:
     name: part 9, turned and old hashes, tiny boxes on a cone
-    needs: [kernels, p8]
+    needs: [kernels, p5]
     if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
