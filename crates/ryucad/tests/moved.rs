@@ -647,3 +647,168 @@ fn seeded_split_faces_are_told_of_jumps_alone() {
     eprintln!("faces {faces:?}\nedges {edges:?}");
     assert_eq!((faces.wrong, edges.wrong), (0, 0));
 }
+
+/// Review probe: a post drilled across by a cylinder, cone, slot box or two boxes at once.
+#[test]
+fn rv_cross() {
+    let t0 = std::time::Instant::now();
+    let secs: u64 = std::env::var("RV_SECS").map_or(20, |v| v.parse().unwrap());
+    let from: u64 = std::env::var("RV_FROM").map_or(1, |v| v.parse().unwrap());
+    let mut total: BTreeMap<String, Tally> = BTreeMap::new();
+    let (mut seed, mut shown, mut norun, mut steps) = (from, 0, 0, 0);
+    while t0.elapsed().as_secs() < secs {
+        seed += 1;
+        let mut r = Seeds(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        for _ in 0..3 { r.next(9); }
+        let kind = ["cylinder", "cone", "box", "wedge"][r.next(4)];
+        let (_d, mut s) = project();
+        let post = r.next(3);
+        let body_of = |x: f64, y: f64, z: f64, w: f64| match post {
+            0 => json!({"type": "cylinder", "id": "c", "params": {"radius": w / 2.0, "height": 40}, "placement": {"origin": [x, y, z]}}),
+            1 => json!({"type": "box", "id": "c", "params": {"x": w, "y": w, "z": 40}, "placement": {"origin": [x - w / 2.0, y - w / 2.0, z]}}),
+            _ => json!({"type": "cone", "id": "c", "params": {"radius": w / 2.0, "top_radius": w / 2.0 - 4.0, "height": 40}, "placement": {"origin": [x, y, z]}}),
+        };
+        let tool = |x: f64, z: f64, a: f64, b: f64, q: f64, flip: bool, cy: f64| {
+            let len = b - a;
+            let (o, dir) = if flip { (b, -1) } else { (a, 1) };
+            match kind {
+                "cylinder" | "wedge" => json!({"type": "cylinder", "id": "k", "params": {"radius": q, "height": len}, "placement": {"origin": [x, cy + o, z], "z": [0, dir, 0], "x": [1, 0, 0]}}),
+                "cone" => json!({"type": "cone", "id": "k", "params": {"radius": q, "top_radius": q * 0.7, "height": len}, "placement": {"origin": [x, cy + o, z], "z": [0, dir, 0], "x": [1, 0, 0]}}),
+                _ => json!({"type": "box", "id": "k", "params": {"x": 2.0 * q, "y": len, "z": 2.0 * q}, "placement": {"origin": [x - q, cy + a, z - q]}}),
+            }
+        };
+        let strip = |mut v: Value| { let o = v.as_object_mut().unwrap(); o.remove("type"); o.remove("id"); o.insert("part".into(), json!("p")); v };
+        let reach = [(-40.0, 40.0), (-40.0, 0.0), (0.0, 40.0), (-40.0, 5.0)];
+        let (a, b) = reach[r.next(4)];
+        let mut st = (0.0, 0.0, 0.0, 30.0, 0.0, 20.0, a, b, 4.0, false);
+        let mk = |st: &(f64, f64, f64, f64, f64, f64, f64, f64, f64, bool)| (body_of(st.0, st.1, st.2, st.3), tool(st.0 + st.4, st.2 + st.5, st.6, st.7, st.8, st.9, st.1));
+        let (c, k) = mk(&st);
+        add(&mut s, c);
+        add(&mut s, k);
+        if common::call(&mut s, "feature.add", json!({"part": "p", "type": "boolean", "id": "b", "op": "subtract", "target": "c", "tools": ["k"]})).is_err() { norun += 1; continue; }
+        // Each edge: its name, and the middle of its two ends.
+        let rims = |s: &mut Session, cy: f64| -> BTreeMap<String, [f64; 3]> {
+            let b = body(s, "b");
+            let at: BTreeMap<&str, Vec<f64>> = b["vertices"].as_array().unwrap().iter().map(|v| (v["name"].as_str().unwrap(), mm(&v["point"]))).collect();
+            b["edges"].as_array().unwrap().iter().filter_map(|e| {
+                let (p, q) = (at.get(e["start"].as_str()?)?, at.get(e["end"].as_str()?)?);
+                Some((e["name"].as_str()?.to_owned(), [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0 - cy, (p[2] + q[2]) / 2.0]))
+            }).collect()
+        };
+        let near = |p: &[f64; 3], x: f64, z: f64, q: f64| ((p[0] - x).powi(2) + (p[2] - z).powi(2)).sqrt() < q * 1.6 && p[1].abs() > 3.0;
+        let all = rims(&mut s, 0.0);
+        let pick: Vec<_> = all.iter().filter(|(_, p)| near(p, 0.0, 20.0, 4.0)).collect();
+        if pick.is_empty() { norun += 1; continue; }
+        let (name, p) = pick[r.next(pick.len())];
+        let name = name.clone();
+        if common::call(&mut s, "feature.add", json!({"part": "p", "type": "fillet", "id": "f", "radius": 0.3, "edges": [format!("p/c/{name}")]})).is_err() { norun += 1; continue; }
+        let mut side = p[1] < 0.0;
+        let mut log = vec![format!("{st:?}")];
+        let tag = format!("{kind} on {}", ["cylinder", "box", "cone"][post]);
+        for _ in 0..8 {
+            let one = r.next(6);
+            let old = st;
+            if one == 0 { st.0 = r.next(60) as f64 - 30.0; st.1 = r.next(60) as f64 - 30.0; }
+            if one == 1 { st.3 = [28.0, 30.0, 31.0, 36.0, 44.0][r.next(5)]; }
+            if one == 2 { st.4 = [0.0, 0.5, -1.0, 3.0, -4.0][r.next(5)]; st.5 = [20.0, 20.3, 24.0, 15.0, 30.0][r.next(5)]; }
+            if one == 3 || one == 5 { (st.6, st.7) = reach[r.next(4)]; }
+            if one == 4 { st.8 = [3.0, 4.0, 4.2, 5.0][r.next(4)]; }
+            if r.next(12) == 0 { st.9 = !st.9; }
+            if old == st { continue; }
+            steps += 1;
+            let (c, k) = mk(&st);
+            let v = common::call(&mut s, "batch", json!({"ops": [{"method": "feature.edit", "params": {"part": "p", "id": "c", "params": c["params"], "placement": c["placement"]}},
+                {"method": "feature.edit", "params": {"part": "p", "id": "k", "params": k["params"], "placement": k["placement"]}}]}));
+            let Ok(v) = v else { norun += 1; break; };
+            let mut w = moved(&v);
+            let now = rims(&mut s, st.1);
+            w.extend(moved(&must(&mut s, "inspect", json!({"part": "p"}))));
+            log.push(format!("{st:?}{}", if w.is_empty() { "" } else { " TOLD" }));
+            if let Some(p) = now.get(&name) {
+                let is = p[1] < 0.0;
+                total.entry(tag.clone()).or_default().judge(is != side, !w.is_empty());
+                if is == side && !w.is_empty() {
+                    shown += 1;
+                    if shown < 12 { println!("RVWRONG {seed} {tag} {name} {p:?}\n  {}\n  {}", log.join("\n  "), w[0]); }
+                }
+                if is != side && !w.is_empty() && let Some(t) = w[0]["twin"].as_str() {
+                    let t = t.strip_prefix("p/c/").unwrap();
+                    if now.get(t).is_none_or(|q| (q[1] < 0.0) != side) { println!("RVTWIN {seed} {tag} {t} {:?} {}", now.get(t), w[0]); }
+                }
+                side = is;
+            } else if !w.is_empty() { println!("RVGONE {seed} {tag} {}", w[0]); }
+        }
+        let _ = strip;
+    }
+    println!("RV seeds {} steps {steps} not run {norun}", seed - from);
+    for (k, t) in total { println!("RV {k}: {t:?}"); }
+    assert!(shown == 0);
+}
+
+/// Review probe: three edits, then the same three put back: what the way back says.
+#[test]
+fn rv_back() {
+    let t0 = std::time::Instant::now();
+    let secs: u64 = std::env::var("RV_SECS").map_or(20, |v| v.parse().unwrap());
+    let mut r = Seeds(0x77);
+    let (mut there, mut back, mut runs) = (0, 0, 0);
+    while t0.elapsed().as_secs() < secs {
+        runs += 1;
+        let (_d, mut s) = project();
+        add(&mut s, json!({"type": "box", "id": "c", "params": {"x": 60, "y": 40, "z": 10}}));
+        let slot = |x: f64, y: f64| json!({"params": {"radius": 3, "height": y}, "placement": {"origin": [x, -5, 10], "z": [0, 1, 0], "x": [1, 0, 0]}});
+        let mut at = [(10.0, 50.0), (30.0, 50.0), (50.0, 50.0)];
+        for a in at.iter_mut() { if r.next(2) == 0 { a.1 = 20.0; } }
+        for (i, id) in ["k", "l", "m"].into_iter().enumerate() {
+            let mut f = slot(at[i].0, at[i].1);
+            f["type"] = json!("cylinder"); f["id"] = json!(id);
+            add(&mut s, f);
+        }
+        add(&mut s, json!({"type": "boolean", "id": "b", "op": "subtract", "target": "c", "tools": ["k", "l", "m"]}));
+        let b = body(&mut s, "b");
+        let tops: Vec<String> = b["faces"].as_array().unwrap().iter().filter(|f| f["surface"]["type"] == "plane").map(|f| f["name"].as_str().unwrap().to_owned()).collect();
+        let name = &tops[r.next(tops.len())];
+        add(&mut s, json!({"type": "extract", "id": "x", "faces": [format!("p/c/{name}")]}));
+        let mut states = vec![at];
+        let (mut t, mut u) = (vec![], vec![]);
+        for _ in 0..3 {
+            let i = r.next(3);
+            at[i].1 = if at[i].1 > 30.0 { 20.0 } else { 50.0 };
+            states.push(at);
+            t.push(moved(&edit(&mut s, ["k", "l", "m"][i], slot(at[i].0, at[i].1))).len());
+        }
+        states.pop();
+        let mut cur = at;
+        for to in states.into_iter().rev() {
+            for i in 0..3 { if to[i] != cur[i] { u.push(moved(&edit(&mut s, ["k", "l", "m"][i], slot(to[i].0, to[i].1))).len()); } }
+            cur = to;
+        }
+        there += t.iter().sum::<usize>(); back += u.iter().sum::<usize>();
+        if u.iter().sum::<usize>() > 0 && runs < 400 { println!("RVBACK {runs} there {t:?} back {u:?}"); }
+    }
+    println!("RV back: {runs} runs, {there} told there, {back} told on the way back");
+}
+
+/// Review probe: what the comparison costs on a part of many references.
+#[test]
+fn rv_cost() {
+    let n = 400;
+    let (_d, mut s) = project();
+    add(&mut s, json!({"type": "box", "id": "c", "params": {"x": 400, "y": 400, "z": 10}}));
+    let mut tools = vec![];
+    for i in 0..n {
+        let id = format!("h{i}");
+        add(&mut s, json!({"type": "cylinder", "id": id, "params": {"radius": 3, "height": 20}, "placement": {"origin": [(i % 20) * 20 + 10, (i / 20) * 20 + 10, -5]}}));
+        tools.push(id);
+    }
+    add(&mut s, json!({"type": "boolean", "id": "b", "op": "subtract", "target": "c", "tools": tools}));
+    let b = body(&mut s, "b");
+    let edges: Vec<String> = b["edges"].as_array().unwrap().iter().filter(|e| e["curve"]["type"] == "circle").map(|e| format!("p/c/{}", e["name"].as_str().unwrap())).collect();
+    println!("RV cost edges {}", edges.len());
+    add(&mut s, json!({"type": "fillet", "id": "f", "radius": 0.5, "edges": edges}));
+    for z in [11, 12, 11, 13] {
+        let t = std::time::Instant::now();
+        let v = edit(&mut s, "c", json!({"params": {"x": 400, "y": 400, "z": z}}));
+        println!("RV cost z {z}: {:?} told {}", t.elapsed(), moved(&v).len());
+    }
+}

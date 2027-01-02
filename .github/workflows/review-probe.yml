@@ -1,0 +1,22 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy: {fail-fast: false, matrix: {s: [cross1, cross2, back, corpus, cost]}}
+    env: {CARGO_INCREMENTAL: 0, RV_SECS: 1200}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          T="cargo test --release -p ryucad --test moved"
+          $T --no-run
+          case ${{ matrix.s }} in
+            cross1) RV_FROM=1 $T rv_cross -- --nocapture;;
+            cross2) RV_FROM=9000000 $T rv_cross -- --nocapture;;
+            back) RV_SECS=300 $T rv_back -- --nocapture;;
+            corpus) RYUCAD_EDITS=40 $T ordinary -- --nocapture;;
+            cost) $T rv_cost -- --nocapture; git checkout -q 0f9a3cda817a98d843a0eb1dd24fa0fc022b9e24 -- crates/ryucad/src; $T rv_cost -- --nocapture;;
+          esac 2>&1 | cut -c1-1500
