@@ -404,6 +404,26 @@ mod tests {
         assert_eq!(std::fs::read(&gnd).unwrap(), theirs);
     }
 
+    /// A write of many files, put down together (#2933), looks at each
+    /// again before it replaces it all the same.
+    #[test]
+    fn an_edit_saved_as_many_files_are_written_is_kept() {
+        let (_dir, mut s) = project();
+        let mut ops: Vec<Value> = (0..300)
+            .map(
+                |k| json!({"method": "net.add", "params": {"block": "b", "name": format!("N{k}")}}),
+            )
+            .collect();
+        ops.push(json!({"method": "rail.edit", "params": volts()}));
+        saves(&s, 1);
+        call(&mut s, None, "batch", json!({"ops": ops})).unwrap();
+        let v = json_at(&s, VIN);
+        assert_eq!(v["name"], "VIN0", "{v}");
+        assert!(v.to_string().contains("voltage"), "{v}");
+        let nets = std::fs::read_dir(at(&s, "blocks/b/nets")).unwrap();
+        assert_eq!(nets.count(), 300);
+    }
+
     /// An undo or a redo that meets a change leaves it, and says so as it
     /// does for one saved before it was asked.
     #[test]

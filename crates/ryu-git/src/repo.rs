@@ -7,11 +7,26 @@
 
 use crate::Layout;
 use ryu_doc::error::{Code, Error, Result};
-use ryu_session::fresh::Files;
+use ryu_session::fresh::{Bytes, Files};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A file at least this long is remembered once it is found as committed
+/// ([`Same`]); a shorter one is hashed again in microseconds.
+const LARGE: usize = 16 * 1024;
+
+/// The large files last found as a commit has them, by path: the very
+/// bytes and the committed object. While both are the same, neither is
+/// looked at again ([`Repo::changed_with`]).
+#[derive(Clone, Debug, Default)]
+pub struct Same {
+    files: BTreeMap<String, (Bytes, gix::ObjectId)>,
+    /// How many large files were compared so far, rather than known.
+    pub compared: u64,
+}
 
 /// A project's repository, and where the project sits in it.
 pub struct Repo<L: Layout> {
@@ -280,6 +295,27 @@ impl<L: Layout> Repo<L> {
             .map(|e| e.object_id()))
     }
 
+    /// The file or folder at `path` (relative to the work tree) in `tree`:
+    /// `None` too for a submodule and for what is below one, whose objects
+    /// are another repository's.
+    fn held(&self, tree: &gix::Tree<'_>, path: &str) -> Result<Option<gix::ObjectId>> {
+        let mut tree = tree.clone();
+        let mut names = path.split('/').filter(|s| !s.is_empty()).peekable();
+        while let Some(name) = names.next() {
+            let Some(e) = tree.lookup_entry([name]).map_err(git_error)? else {
+                return Ok(None);
+            };
+            if names.peek().is_none() {
+                return Ok((!e.mode().is_commit()).then(|| e.object_id()));
+            }
+            if !e.mode().is_tree() {
+                return Ok(None);
+            }
+            tree = e.object().map_err(git_error)?.into_tree();
+        }
+        Ok(Some(tree.id))
+    }
+
     /// Every blob under the tree `id`, by path below it.
     fn blobs(
         &self,
@@ -321,6 +357,18 @@ impl<L: Layout> Repo<L> {
         Ok(out)
     }
 
+    /// Whether the object `id` is the blob of `bytes`.
+    fn is_blob(&self, id: &gix::ObjectId, bytes: &[u8]) -> Result<bool> {
+        let kind = self.repo.object_hash();
+        let of = gix::objs::compute_hash(kind, gix::object::Kind::Blob, bytes);
+        Ok(of.map_err(git_error)? == *id)
+    }
+
+    /// The contents of the blob `id`.
+    pub fn blob(&self, id: gix::ObjectId) -> Result<Vec<u8>> {
+        self.read(id)
+    }
+
     fn read(&self, id: gix::ObjectId) -> Result<Vec<u8>> {
         Ok(self.repo.find_object(id).map_err(git_error)?.data.clone())
     }
@@ -341,38 +389,48 @@ impl<L: Layout> Repo<L> {
     /// in the commit `commit` (hex), or `None` when there is none or it is a
     /// folder.
     pub fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        self.file_id_at(commit, path)?
+            .map(|id| self.read(id))
+            .transpose()
+    }
+
+    /// [`Repo::file_at`]'s object, unread.
+    pub fn file_id_at(&self, commit: &str, path: &str) -> Result<Option<gix::ObjectId>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
-        let Some(id) = self.entry(&tree, path)? else {
+        let Some(id) = self.held(&tree, path)? else {
             return Ok(None);
         };
-        let obj = self.repo.find_object(id).map_err(git_error)?;
-        if obj.kind != gix::object::Kind::Blob {
-            return Ok(None);
-        }
-        Ok(Some(obj.data.clone()))
+        let kind = self.repo.find_header(id).map_err(git_error)?.kind();
+        Ok((kind == gix::object::Kind::Blob).then_some(id))
     }
 
     /// Every blob under the folder `path` (relative to the work tree's root)
     /// in the commit `commit`, by path below it; empty when there is no such
     /// folder.
     pub fn files_at(&self, commit: &str, path: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+        self.file_ids_at(commit, path)?
+            .into_iter()
+            .map(|(p, id)| Ok((p, self.read(id)?)))
+            .collect()
+    }
+
+    /// [`Repo::files_at`]'s objects, unread.
+    pub fn file_ids_at(&self, commit: &str, path: &str) -> Result<BTreeMap<String, gix::ObjectId>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
         let mut ids = BTreeMap::new();
-        if let Some(id) = self.entry(&tree, path)?
-            && self.repo.find_object(id).map_err(git_error)?.kind == gix::object::Kind::Tree
+        if let Some(id) = self.held(&tree, path)?
+            && self.repo.find_header(id).map_err(git_error)?.kind() == gix::object::Kind::Tree
         {
             self.blobs(id, "", &mut ids)?;
         }
-        ids.into_iter()
-            .map(|(p, id)| Ok((p, self.read(id)?)))
-            .collect()
+        Ok(ids)
     }
 
     /// The tree of the folder `path` (relative to the work tree's root) in
     /// the commit `commit`, in hex; `None` when it isn't a folder there.
     pub fn tree_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
         let tree = self.commit(commit)?.tree().map_err(git_error)?;
-        let Some(id) = self.entry(&tree, path)? else {
+        let Some(id) = self.held(&tree, path)? else {
             return Ok(None);
         };
         let kind = self.repo.find_object(id).map_err(git_error)?.kind;
@@ -389,20 +447,43 @@ impl<L: Layout> Repo<L> {
     /// (hex; `None` before the first commit, when every file is new):
     /// another worktree's uncommitted changes, from its head.
     pub fn changed_since(&self, id: Option<&str>, files: &Files) -> Result<Vec<Value>> {
-        let head = match id {
-            Some(c) => self.project_blobs(&self.commit(c)?.tree().map_err(git_error)?)?,
-            None => BTreeMap::new(),
-        };
+        self.changed_with(id, files, BTreeMap::new(), &mut Same::default())
+    }
+
+    /// [`Repo::changed_since`], where `files` also hold files from beside
+    /// the project (`../lib/…`): `beside` is what the commit has of those,
+    /// by the same paths. A file is compared by its object's id, so what
+    /// the commit has is read only of one that differs; and a large one
+    /// that `same` knows isn't compared at all.
+    pub fn changed_with(
+        &self,
+        id: Option<&str>,
+        files: &Files,
+        beside: BTreeMap<String, gix::ObjectId>,
+        same: &mut Same,
+    ) -> Result<Vec<Value>> {
+        let mut head = beside;
+        if let Some(c) = id {
+            head.extend(self.project_blobs(&self.commit(c)?.tree().map_err(git_error)?)?);
+        }
         let mut out = Vec::new();
+        let mut known = BTreeMap::new();
         for (path, bytes) in files {
-            match head.get(path) {
-                None => out.push(json!({"path": path, "change": "created"})),
-                Some(id) if !same_text(&self.read(*id)?, bytes) => {
-                    out.push(json!({"path": path, "change": "modified"}));
-                }
-                Some(_) => {}
+            let Some(id) = head.get(path) else {
+                out.push(json!({"path": path, "change": "created"}));
+                continue;
+            };
+            let large = bytes.len() >= LARGE;
+            let as_was =
+                (same.files.get(path)).is_some_and(|(b, was)| Arc::ptr_eq(b, bytes) && was == id);
+            same.compared += u64::from(large && !as_was);
+            if !as_was && !self.is_blob(id, bytes)? && !same_text(&self.read(*id)?, bytes) {
+                out.push(json!({"path": path, "change": "modified"}));
+            } else if large {
+                known.insert(path.clone(), (Arc::clone(bytes), *id));
             }
         }
+        same.files = known;
         for path in head.keys().filter(|p| !files.contains_key(*p)) {
             out.push(json!({"path": path, "change": "deleted"}));
         }
