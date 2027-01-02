@@ -2011,6 +2011,54 @@ fn finish(body: &mut Body, work: &Work, meter: &crate::work::Meter) -> Result<()
             *t = t.max(bound);
         }
     }
+    // An edge beside a concave one is carried on past its old end, and a
+    // spline fitted to its old stretch ends there: past it the spline runs
+    // off the edge (a pin's rim on a plate beside a hole's wall, 78 nm off
+    // at a fillet of 0.1 mm, #2962). Where it no longer fits, it is fitted
+    // again over the whole stretch. A curve that can't be stays, for
+    // `check` to find.
+    let outgrown: Vec<FinId> = body
+        .fins()
+        .filter(|&f| {
+            let fin = &body.fins[f];
+            let Some(pc) = fin.pcurve else { return false };
+            let Curve2::Nurbs2(c) = &body.curves2[pc.curve] else {
+                return false;
+            };
+            let e = &body.edges[fin.edge];
+            let [d0, d1] = c.domain();
+            let past = e.interval.iter().any(|t| {
+                let s = pc.map[0] + pc.map[1] * t;
+                s < d0 || s > d1
+            });
+            past && !crate::pcurve::fits(
+                &body.surfaces[body.faces[face_of(body, f)].surface],
+                &body.curves[e.curve],
+                e.interval,
+                tolerances
+                    .get(&fin.edge)
+                    .copied()
+                    .unwrap_or(e.tolerance.get()),
+                &(body.curves2[pc.curve].clone(), pc.map),
+            )
+        })
+        .collect();
+    for f in outgrown {
+        let edge = body.fins[f].edge;
+        let e = &body.edges[edge];
+        let own = tolerances.get(&edge).copied().unwrap_or(e.tolerance.get());
+        let surface = &body.surfaces[body.faces[face_of(body, f)].surface];
+        let curve = &body.curves[e.curve];
+        let (pc, map, bound) = match crate::pcurve::exact(surface, curve, e.interval, own) {
+            Some((c, m)) => (c, m, own),
+            None => match crate::intersect::fit_pcurve(surface, curve, e.interval, meter) {
+                Ok((c, bound)) => (Curve2::Nurbs2(std::sync::Arc::new(c)), [0.0, 1.0], bound),
+                Err(_) => continue,
+            },
+        };
+        set(body, f, &pc, map)?;
+        tolerances.insert(edge, own.max(bound));
+    }
     // Edges: their own tolerance, and the gaps to their vertices.
     let mut edges: BTreeSet<EdgeId> = tolerances.keys().copied().collect();
     for &v in &work.vertices {

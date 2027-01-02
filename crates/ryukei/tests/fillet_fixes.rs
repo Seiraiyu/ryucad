@@ -2180,3 +2180,62 @@ fn placed_rims_are_alike() {
         .collect();
     placed_alike(&jobs, 2);
 }
+
+/// Where a pin's wall crosses a hole's inside a plate (issue #2962), the
+/// blend of either crossing edge carries the pin's rim on past its old
+/// end, and its pcurve on the plate's top, a spline fitted to the old
+/// stretch, ran 78 to 101 nm off it. Fillets and chamfers of both edges
+/// are sound.
+#[test]
+fn a_blend_where_two_round_walls_cross_is_sound() {
+    use ryukei::blend::Chamfer;
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::geom::UnitVector3;
+    let at = |x: f64, y: f64, z: f64, spin: f64| {
+        Rigid::translation(Vector3::new(x * MM, y * MM, z * MM))
+            .then_after(&Rigid::rotation(UnitVector3::Z, spin))
+    };
+    let join = |k: u128, op: BooleanOp, a: &Body, b: &Body| {
+        let tool = Tool {
+            key: ToolKey(1),
+            body: b,
+            place: Rigid::IDENTITY,
+        };
+        boolean(OpKey(k), op, a, &[tool]).unwrap().0
+    };
+    let side = 24.0 * MM;
+    let block = primitive::block(OpKey(1), side, side, 4.0 * MM, &at(-12.0, -12.0, -4.0, 0.0));
+    let hole = primitive::cylinder(OpKey(2), 0.5 * MM, 6.0 * MM, &at(0.5, 0.0, -4.0, PI));
+    let pin = primitive::cylinder(OpKey(3), 0.5 * MM, 2.0 * MM, &at(0.0, 0.5, -1.0, 1.0));
+    let holed = join(4, BooleanOp::Subtract, &block.unwrap().0, &hole.unwrap().0);
+    let part = join(5, BooleanOp::Unite, &holed, &pin.unwrap().0);
+    let crossings: Vec<Name> = part
+        .edges()
+        .map(|e| part.edge(e).unwrap())
+        .filter(|e| {
+            let c = part.curve(e.curve).unwrap();
+            let [p, q] = e.interval.map(|t| c.point(t));
+            ryukei::math::hypot(p.x - q.x, p.y - q.y) < 1e-9 && (p.z - q.z).abs() > 0.5 * MM
+        })
+        .filter(|e| {
+            let c = part.curve(e.curve).unwrap();
+            let p = c.point(e.interval[0]);
+            // The crossings at (0, 0) and (0.5, 0.5), not the seams or the
+            // block's own edges.
+            ryukei::math::hypot(p.x, p.y) < 1e-8
+                || ryukei::math::hypot(p.x - 0.5 * MM, p.y - 0.5 * MM) < 1e-8
+        })
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(crossings.len(), 2);
+    for edge in crossings {
+        let d = 0.1 * MM;
+        for kind in [
+            BlendKind::Fillet { radius: d },
+            BlendKind::Chamfer(Chamfer::Equal { distance: d }),
+        ] {
+            let b = blended(&part, &[EdgeBlend { edge, kind }]);
+            assert_eq!(check(&b), [], "{kind:?}");
+        }
+    }
+}
