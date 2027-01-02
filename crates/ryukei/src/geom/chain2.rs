@@ -213,7 +213,7 @@ fn past(n: &NurbsCurve2, [lo, hi]: [f64; 2]) -> Piece2 {
     {
         let [a, b] = piece.range;
         let (u0, u1) = ((lo - a) / (b - a), (hi - a) / (b - a));
-        let mut out = piece.owned();
+        let mut out = piece.clone();
         if u0 < 0.0 {
             let [_, right] = out.split(u0);
             let [left, _] = right.split((u1 - u0) / (1.0 - u0));
