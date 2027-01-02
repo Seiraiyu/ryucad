@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-/// The committed KiCad project with `lines` of silk more: 600 and its
-/// import writes files enough to be put down together.
+/// The committed KiCad project with `lines` of silk more (600 and its
+/// import writes files enough to be put down together), and a via in R1's
+/// pad, which the import waives in the board's rules.
 fn source(dir: &Path, lines: usize) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
     for f in std::fs::read_dir(from).unwrap() {
@@ -27,7 +28,8 @@ fn source(dir: &Path, lines: usize) -> PathBuf {
         })
         .collect();
     let end = text.trim_end().strip_suffix(')').unwrap();
-    std::fs::write(&board, format!("{end}{lines})\n")).unwrap();
+    let via = "\t(via (at 125.25 118) (size 0.45) (drill 0.2) (layers \"F.Cu\" \"B.Cu\") (net 1) (uuid \"00000000-0000-4000-9000-000000000000\"))\n";
+    std::fs::write(&board, format!("{end}{via}{lines})\n")).unwrap();
     dir.join("ryu_demo.kicad_pro")
 }
 
@@ -185,7 +187,14 @@ fn a_stopped_import_is_picked_up_and_an_edited_file_refuses_it() {
         .find(|p| p.ends_with("block.json"))
         .unwrap()
         .clone();
-    let cases: [(&str, Vec<&PathBuf>); 5] = [
+    let rules = (whole.keys())
+        .find(|p| p.ends_with("rules.json"))
+        .unwrap()
+        .clone();
+    let waived = String::from_utf8(whole[&rules].clone()).unwrap();
+    assert!(waived.contains("imported from"), "no waiver: {waived}");
+    let cases: [(&str, Vec<&PathBuf>); 6] = [
+        ("e-rules", vec![&rules]),
         ("e-design", vec![&design]),
         ("e-part", vec![&part]),
         ("e-drawing", vec![&drawing]),
@@ -215,7 +224,21 @@ fn a_stopped_import_is_picked_up_and_an_edited_file_refuses_it() {
         assert_eq!(files(&root), before, "{name}");
     }
 
-    // A library item edited since: kept, and named with what reads it.
+    // A file of its board the source no longer has, or that somebody added:
+    // it isn't the import's, and would stay on the board unsaid.
+    let root = dir.path().join("e-more");
+    stopped_with(&root, &empty, &whole, |p| !last(p));
+    let more = drawing.with_file_name("m0re.json");
+    std::fs::copy(root.join(&drawing), root.join(&more)).unwrap();
+    let before = files(&root);
+    let (ok, said) = import(&root, &[]);
+    assert!(!ok, "{said}");
+    let more = more.to_string_lossy().replace('\\', "/");
+    assert_eq!(said["error"]["details"]["files"], serde_json::json!([more]));
+    assert_eq!(files(&root), before);
+
+    // A library item edited since: kept, and named alone, though what names
+    // it would be written differently too.
     let root = dir.path().join("e-library");
     stopped_with(&root, &empty, &whole, |p| !last(p));
     let symbol = (whole.keys())
@@ -227,9 +250,11 @@ fn a_stopped_import_is_picked_up_and_an_edited_file_refuses_it() {
     let before = files(&root);
     let (ok, said) = import(&root, &[]);
     assert!(!ok, "{said}");
-    let named = said["error"]["details"]["files"].as_array().unwrap();
     let symbol = symbol.to_string_lossy().replace('\\', "/");
-    assert!(named.iter().any(|f| *f == symbol.as_str()), "{said}");
+    let e = &said["error"];
+    assert_eq!(e["code"], "import_id_taken", "{said}");
+    assert_eq!(e["details"]["files"], serde_json::json!([symbol]), "{said}");
+    assert_eq!(e["details"]["path"], symbol.as_str(), "{said}");
     assert_eq!(files(&root), before);
 }
 

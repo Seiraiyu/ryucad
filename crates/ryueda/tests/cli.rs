@@ -24108,6 +24108,35 @@ fn an_import_waives_the_vias_in_pads_its_source_never_judged() {
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
 }
 
+/// A board whose rules file holds the import's waivers alone is picked up
+/// with it, and refused once somebody edits it (#2954's review).
+#[test]
+fn a_rules_file_of_the_imports_waivers_alone_is_its_own_until_edited() {
+    let p = with_via_in_pad_fixture("VIA");
+    let import = ["import", "design", "../src/via-in-pad.xml"];
+    let a = p.ok(&import);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let rules = format!("boards/{board}/rules.json");
+    p.ok(&["import", "forget", &name]);
+    let again = p.ok(&import);
+    assert!(again["resumed"]["already_there"].as_u64().unwrap() > 0);
+    assert!((again["written"].as_array().unwrap()).contains(&json!(rules)));
+    p.ok(&["import", "forget", &name]);
+    let mut edited = String::new();
+    for top in [&p.direct, &p.daemon] {
+        let at = top.join("board").join(&rules);
+        edited = format!("{}\n", fs::read_to_string(&at).unwrap());
+        fs::write(&at, &edited).unwrap();
+    }
+    let e = p.fails(&import, "import_id_taken", 1);
+    assert_eq!(e["details"]["files"], json!([rules]), "{e}");
+    for top in [&p.direct, &p.daemon] {
+        let now = fs::read_to_string(top.join("board").join(&rules)).unwrap();
+        assert_eq!(now, edited);
+    }
+}
+
 /// The import's waivers are its own files' content (ryueda 23.C): an
 /// update from the unchanged source changes nothing, and a via the user
 /// adds in another pad afterwards is judged.

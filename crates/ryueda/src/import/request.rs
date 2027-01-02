@@ -323,14 +323,35 @@ pub fn design_with(
     // A cancel is taken between every phase before the write (#2113):
     // the plan, via-in-pad and findings can outlast the read.
     job.check()?;
-    let (mut planned, already) = {
-        let _s = crate::profile::stage("import.plan");
-        super::write::plan_first(session, &name, &model, &opts)?
+    // Planned as if what an import stopped before its record left (#2954)
+    // weren't there, its waivers too, then held to what is.
+    let own = super::write::own(session, &name, &model, &opts)?;
+    let plan_over = |session: &mut Session, base: &crate::write::Writes| {
+        let mut planned = {
+            let _s = crate::profile::stage("import.plan");
+            super::write::plan_over(session, &name, &model, &opts, base)?
+        };
+        job.check()?;
+        let built = {
+            let _s = crate::profile::stage("import.via_in_pad");
+            super::carried::via_in_pad(session, &name, &model, &opts, &mut planned)?
+        };
+        Ok::<_, Error>((planned, built))
     };
-    job.check()?;
-    let built = {
-        let _s = crate::profile::stage("import.via_in_pad");
-        super::carried::via_in_pad(session, &name, &model, &opts, &mut planned)?
+    let (mut planned, built) = plan_over(session, &own)?;
+    let already = match super::write::resumed(session, &mut planned) {
+        Ok(n) => n,
+        Err(mut differ) => {
+            if let Some(base) = super::write::with_library(&own, &planned)
+                && let Ok((mut over, _)) = plan_over(session, &base)
+                && let Err(fewer) = super::write::resumed(session, &mut over)
+                // More, and the library's file was there before the import.
+                && fewer.len() <= differ.len()
+            {
+                differ = fewer;
+            }
+            return Err(super::write::not_own(session, &name, &model, &opts, differ));
+        }
     };
     let root = session.root().to_path_buf();
     if let Some(text) = super::write::models_line(
@@ -1386,6 +1407,56 @@ mod tests {
         // Again under the same name: refused, naming forget.
         let e = design_with(&mut s, &ask, None, &Job::default(), reader_at).unwrap_err();
         assert_eq!(e.code, Code::ImportExists);
+    }
+
+    /// The model with a board, its resistor's footprint carrying a 3D
+    /// model.
+    fn reader_modelled(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        let mut m = crate::import::write::tests::with_board();
+        let step: Arc<[u8]> = (std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/body_r0603.step"),
+        )
+        .unwrap())
+        .into();
+        for f in m.library.footprints.values_mut() {
+            f.footprint.models = crate::footprint::tests::r0402().models;
+            f.footprint.models.truncate(1);
+            f.models = vec![(step.clone(), "/x/R_0402.step".into())];
+        }
+        Ok((m, vec![path.to_path_buf()]))
+    }
+
+    /// An import stopped before its record (#2954) whose 3D model somebody
+    /// edited since: refused, the model alone named, and left as it is.
+    /// Untouched, it is picked up.
+    #[test]
+    fn a_stopped_imports_edited_model_is_named_alone() {
+        let (dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src,
+            ..Ask::default()
+        };
+        design_with(&mut s, &ask, None, &Job::default(), reader_modelled).unwrap();
+        let root = s.root().to_path_buf();
+        let record = root.join("imports/demo.json");
+        let model = root.join("library/models/r_0402.step");
+        let whole = std::fs::read(&model).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        let mut edited = whole.clone();
+        edited.push(b'\n');
+        std::fs::write(&model, &edited).unwrap();
+        let mut s = Session::open(&root).unwrap();
+        let e = design_with(&mut s, &ask, None, &Job::default(), reader_modelled).unwrap_err();
+        assert_eq!(e.code, Code::ImportIdTaken);
+        assert_eq!(e.details["files"], json!(["library/models/r_0402.step"]));
+        assert_eq!(e.details["path"], "library/models/r_0402.step");
+        assert_eq!(std::fs::read(&model).unwrap(), edited);
+        assert!(!record.exists());
+        std::fs::write(&model, &whole).unwrap();
+        let mut s = Session::open(&root).unwrap();
+        let a = design_with(&mut s, &ask, None, &Job::default(), reader_modelled).unwrap();
+        assert!(a["resumed"]["already_there"].as_u64().unwrap() > 0, "{a}");
+        drop(dir);
     }
 
     /// The two-level model with R2's value changed: the source moved.
