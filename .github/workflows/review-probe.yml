@@ -1,0 +1,19 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy: {fail-fast: false, matrix: {s: [cache, kinds, live]}}
+    env: {CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          T="cargo test --release -p ryueda --lib"
+          $T --no-run
+          case ${{ matrix.s }} in
+            cache) for v in "" RV_NPTH=1; do for s in $(seq 1 60); do env $v RV_SEED=$s $T a_hole_plated_or_not_keeps 2>&1 | grep -E 'panicked|aren|left|right|went|test result' | cut -c1-500; done; done;;
+            kinds) $T each_kind_of_hole -- --nocapture;;
+            live) $T a_hole_plated_or_not_by -- --nocapture; $T seeded_edits -- --nocapture; RYUEDA_SEED=5000 RYUEDA_SEEDS=100 RYUEDA_CHECK_KEPT=1 cargo test --release -p ryueda --test board_props a_session_says -- --nocapture;;
+          esac 2>&1 | tail -400 | cut -c1-1500

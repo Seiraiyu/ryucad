@@ -12367,7 +12367,7 @@ mod tests {
         })
         .collect();
         let (mut found, mut passed) = ([0usize; 4], 0usize);
-        for seed in 0..60u64 {
+        for seed in 0..1500u64 {
             let mut g = ryu_board::testing::Lcg::new(0x401e_0000 + seed);
             let mut s = board(40 * MM, 40 * MM);
             s.layers(4);
@@ -12454,8 +12454,12 @@ mod tests {
     #[test]
     fn a_hole_plated_or_not_keeps_the_gaps_of_both_distances() {
         use crate::board::pour::{Pour, PourInfo};
-        let rules = Rules::plain(P);
-        let mut g = ryu_board::testing::Lcg::new(0x401e_5eed);
+        let mut q: Preset = P.clone();
+        if std::env::var("RV_NPTH").is_ok() {
+            q.npth_hole_clearance_nm = 320_000;
+        }
+        let rules = Rules::plain(&q);
+        let mut g = ryu_board::testing::Lcg::new(0x401e_5eed + std::env::var("RV_SEED").map_or(0u64, |s| s.parse().unwrap()));
         // Every hole beside a place of each layer's pour, 150 to 350 µm
         // off its wall; the odd ones vias', the even ones pads'.
         let offs: Vec<i64> = (0..32).map(|_| g.range(150, 350) * UM).collect();
@@ -12519,7 +12523,7 @@ mod tests {
         };
         let (_, mut held) = whole(&c, &board_of(plated, -1));
         let (mut went, mut came, mut found, mut reused) = (0, 0, 0, 0);
-        for step in 0..40 {
+        for step in 0..120 {
             // A pad or two plated or not, and now and then a place of the
             // pours moved too.
             for _ in 0..1 + g.range(0, 1) {
