@@ -32,6 +32,8 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
         };
         [Rect::of_point(a), Rect::of_point(b)]
     }));
+    // An edit's check walks from a few pads, a whole check from every one.
+    let ends = all.then(|| Ends::of(s));
     let mut out = Vec::new();
     for pd in &s.pads {
         let Some(net) = pd.net.as_deref() else {
@@ -77,7 +79,7 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
             scope.judging();
             let layer = format!("copper.{}", t.layer.short());
             let subject = super::drc::pad_subject(rules, pd, &layer);
-            if let Some(f) = to_corner(s, board, rules, pd, t, &e, &subject, &refs) {
+            if let Some(f) = to_corner(s, ends.as_ref(), board, rules, pd, t, &e, &subject, &refs) {
                 out.push(f);
             }
             if let Some(f) = neck(board, rules, pd, t, &subject, &refs) {
@@ -120,44 +122,104 @@ fn outward(t: &TrackInfo, e: &Entry) -> Vec<(Point, Point)> {
     segs
 }
 
+/// Where a track whose path starts and ends straight does so: what another
+/// may go on from.
+fn straight_ends(u: &TrackInfo) -> Option<(Point, Point)> {
+    let path = super::pairs::edges(u);
+    match (path.first()?, path.last()?) {
+        (Edge::Segment(f), Edge::Segment(l)) => Some((f.a, l.b)),
+        _ => None,
+    }
+}
+
+/// Every track by the exact points it starts and ends at, sorted by point,
+/// then in the board's order.
+struct Ends(Vec<(i64, i64, usize)>);
+
+impl Ends {
+    fn of(s: &BoardShapes) -> Ends {
+        let mut at = Vec::with_capacity(2 * s.tracks.len());
+        for (k, u) in s.tracks.iter().enumerate() {
+            if let Some((f, l)) = straight_ends(u) {
+                at.push((f.x, f.y, k));
+                if l != f {
+                    at.push((l.x, l.y, k));
+                }
+            }
+        }
+        at.sort_unstable();
+        Ends(at)
+    }
+
+    /// The tracks that start or end at `p`, in the board's order.
+    fn at<'a>(&'a self, s: &'a BoardShapes, p: Point) -> impl Iterator<Item = &'a TrackInfo> {
+        let from = self.0.partition_point(|e| (e.0, e.1) < (p.x, p.y));
+        (self.0[from..].iter())
+            .take_while(move |e| (e.0, e.1) == (p.x, p.y))
+            .map(|e| &s.tracks[e.2])
+    }
+}
+
+/// How a walk outward from a pad ended.
+enum Walked {
+    /// Where it was told to.
+    Stopped,
+    /// At an arc.
+    Arc,
+    /// Where no one track goes on.
+    Ended,
+}
+
 /// The track outward from its crossing (see [`outward`]), and on through
 /// each joint where it ends at exactly one other track of its net and
 /// layer, unheld by a via or another pad: a route is often several tracks
-/// end to end. Whether the walk stopped at an arc.
-fn chain(s: &BoardShapes, pd: &PadInfo, t: &TrackInfo, e: &Entry) -> (Vec<(Point, Point)>, bool) {
-    let mut segs = outward(t, e);
+/// end to end. Each segment is given to `on` until that says no. `ends`
+/// finds the next track; without it every track is asked.
+fn walk(
+    s: &BoardShapes,
+    ends: Option<&Ends>,
+    pd: &PadInfo,
+    t: &TrackInfo,
+    e: &Entry,
+    mut on: impl FnMut(Point, Point) -> bool,
+) -> Walked {
+    let segs = outward(t, e);
     let ahead = if e.from_end {
         e.edge + 1
     } else {
         super::pairs::edges(t).len() - e.edge
     };
+    let Some(&(_, mut end)) = segs.last() else {
+        return Walked::Arc;
+    };
+    for &(a, b) in &segs {
+        if !on(a, b) {
+            return Walked::Stopped;
+        }
+    }
     if segs.len() < ahead {
-        return (segs, true);
+        return Walked::Arc;
     }
     let mut seen = vec![t.id.as_str()];
-    while let Some(&(_, end)) = segs.last() {
-        if held(s, &t.net, pd, end) {
-            break;
+    loop {
+        let goes_on =
+            |u: &&TrackInfo| u.net == t.net && u.layer == t.layer && !seen.contains(&u.id.as_str());
+        let next: Vec<(&TrackInfo, bool)> = match ends {
+            Some(x) => x.at(s, end).filter(goes_on).collect(),
+            None => s.tracks.iter().filter(goes_on).collect::<Vec<_>>(),
         }
-        let ends = |u: &TrackInfo| -> Option<(Point, Point)> {
-            let path = super::pairs::edges(u);
-            match (path.first()?, path.last()?) {
-                (Edge::Segment(f), Edge::Segment(l)) => Some((f.a, l.b)),
-                _ => None,
-            }
-        };
-        let next: Vec<(&TrackInfo, bool)> = s
-            .tracks
-            .iter()
-            .filter(|u| u.net == t.net && u.layer == t.layer && !seen.contains(&u.id.as_str()))
-            .filter_map(|u| {
-                let (f, l) = ends(u)?;
-                (f == end || l == end).then_some((u, f == end))
-            })
-            .collect();
+        .into_iter()
+        .filter_map(|u| {
+            let (f, l) = straight_ends(u)?;
+            (f == end || l == end).then_some((u, f == end))
+        })
+        .collect();
         let [(u, forward)] = next[..] else {
-            break;
+            return Walked::Ended;
         };
+        if held(s, &t.net, pd, end) {
+            return Walked::Ended;
+        }
         seen.push(u.id.as_str());
         let path = super::pairs::edges(u);
         let order: Vec<&Edge> = if forward {
@@ -167,12 +229,15 @@ fn chain(s: &BoardShapes, pd: &PadInfo, t: &TrackInfo, e: &Entry) -> (Vec<(Point
         };
         for g in order {
             let Edge::Segment(g) = g else {
-                return (segs, true);
+                return Walked::Arc;
             };
-            segs.push(if forward { (g.a, g.b) } else { (g.b, g.a) });
+            let (a, b) = if forward { (g.a, g.b) } else { (g.b, g.a) };
+            end = b;
+            if !on(a, b) {
+                return Walked::Stopped;
+            }
         }
     }
-    (segs, false)
 }
 
 /// Whether `v` runs the way `first` does: under 1 µm off a millimetre.
@@ -202,6 +267,7 @@ fn held(s: &BoardShapes, net: &str, pd: &PadInfo, at: Point) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn to_corner(
     s: &BoardShapes,
+    ends: Option<&Ends>,
     board: &str,
     rules: &Rules,
     pd: &PadInfo,
@@ -211,32 +277,36 @@ fn to_corner(
     refs: &[String],
 ) -> Option<Finding> {
     let rule = rules.smd_to_corner_of(subject)?;
-    let (segs, arc) = chain(s, pd, t, e);
-    let (first_a, first_b) = *segs.first()?;
-    let first = first_b.minus(first_a);
-    if first.is_zero() {
+    // The way out of the pad, once a segment has given it.
+    let mut first: Option<V> = None;
+    let (mut run, mut last) = (0i64, None);
+    let mut bend = None;
+    let walked = walk(s, ends, pd, t, e, |a, b| {
+        let v = b.minus(a);
+        match first {
+            None => first = Some(v),
+            Some(f) if !straight_on(f, v) => {
+                bend = Some(a);
+                return false;
+            }
+            Some(_) => {}
+        }
+        run += len(a, b);
+        last = Some(b);
+        // Far enough, or no way at all: no bend after this is judged.
+        run < rule.value && first.is_some_and(|f| !f.is_zero())
+    });
+    if first?.is_zero() || run >= rule.value {
         return None;
     }
-    let mut run = 0i64;
-    let mut bend = None;
-    for (i, (a, b)) in segs.iter().enumerate() {
-        if i > 0 && !straight_on(first, b.minus(*a)) {
-            bend = Some(*a);
-            break;
-        }
-        run += len(*a, *b);
-        if run >= rule.value {
-            return None;
-        }
-    }
     // A track that ends straight has no corner to judge.
-    let at = match bend {
-        Some(at) => at,
+    let at = match (bend, walked) {
+        (Some(at), _) => at,
         // The walk stopped at an arc: it turns where it starts.
-        None if arc => segs.last()?.1,
-        None => return None,
+        (None, Walked::Arc) => last?,
+        (None, _) => return None,
     };
-    if run >= rule.value || held(s, &t.net, pd, at) {
+    if held(s, &t.net, pd, at) {
         return None;
     }
     Some(finding(
@@ -538,11 +608,275 @@ pub fn to_plane(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::file::CopperLayer;
+    use crate::board::file::{CopperLayer, Op};
     use crate::board::testing::{MM, UM, board};
 
     fn rules() -> Rules {
         Rules::plain(&crate::board::preset::JLC_2L)
+    }
+
+    /// Every entry of a track into a pad of its net on its layer, each pad
+    /// asking every track (main's `entries`, which this line has none of).
+    fn entries(s: &BoardShapes, mut each: impl FnMut(&PadInfo, &TrackInfo, &Entry, &[String])) {
+        for pd in s.pads.iter().filter(|pd| pd.top && !pd.bottom) {
+            for t in &s.tracks {
+                if pd.net.as_deref() != Some(&t.net) || t.layer != CopperLayer::Top {
+                    continue;
+                }
+                if let Some(e) = pad_frame::entry(pd, t) {
+                    let refs = [format!("b:track/{}", t.id), pd.reference.clone()];
+                    each(pd, t, &e, &refs);
+                }
+            }
+        }
+    }
+
+    /// The walk before it stopped early and had [`Ends`]: the whole route,
+    /// every track asked at every joint. The track outward from its crossing, and on through
+    /// each joint where it ends at exactly one other track of its net and
+    /// layer, unheld by a via or another pad: a route is often several tracks
+    /// end to end. Whether the walk stopped at an arc.
+    fn chain_whole(
+        s: &BoardShapes,
+        pd: &PadInfo,
+        t: &TrackInfo,
+        e: &Entry,
+    ) -> (Vec<(Point, Point)>, bool) {
+        let mut segs = outward(t, e);
+        let ahead = if e.from_end {
+            e.edge + 1
+        } else {
+            crate::board::pairs::edges(t).len() - e.edge
+        };
+        if segs.len() < ahead {
+            return (segs, true);
+        }
+        let mut seen = vec![t.id.as_str()];
+        while let Some(&(_, end)) = segs.last() {
+            if held(s, &t.net, pd, end) {
+                break;
+            }
+            let ends = |u: &TrackInfo| -> Option<(Point, Point)> {
+                let path = crate::board::pairs::edges(u);
+                match (path.first()?, path.last()?) {
+                    (Edge::Segment(f), Edge::Segment(l)) => Some((f.a, l.b)),
+                    _ => None,
+                }
+            };
+            let next: Vec<(&TrackInfo, bool)> = s
+                .tracks
+                .iter()
+                .filter(|u| u.net == t.net && u.layer == t.layer && !seen.contains(&u.id.as_str()))
+                .filter_map(|u| {
+                    let (f, l) = ends(u)?;
+                    (f == end || l == end).then_some((u, f == end))
+                })
+                .collect();
+            let [(u, forward)] = next[..] else {
+                break;
+            };
+            seen.push(u.id.as_str());
+            let path = crate::board::pairs::edges(u);
+            let order: Vec<&Edge> = if forward {
+                path.iter().collect()
+            } else {
+                path.iter().rev().collect()
+            };
+            for g in order {
+                let Edge::Segment(g) = g else {
+                    return (segs, true);
+                };
+                segs.push(if forward { (g.a, g.b) } else { (g.b, g.a) });
+            }
+        }
+        (segs, false)
+    }
+
+    /// `smd_to_corner`'s length and place as [`chain_whole`]'s route has them.
+    fn whole(
+        s: &BoardShapes,
+        pd: &PadInfo,
+        t: &TrackInfo,
+        e: &Entry,
+        rule: i64,
+    ) -> Option<(i64, Point)> {
+        let (segs, arc) = chain_whole(s, pd, t, e);
+        let (first_a, first_b) = *segs.first()?;
+        let first = first_b.minus(first_a);
+        if first.is_zero() {
+            return None;
+        }
+        let mut run = 0i64;
+        let mut bend = None;
+        for (i, (a, b)) in segs.iter().enumerate() {
+            if i > 0 && !straight_on(first, b.minus(*a)) {
+                bend = Some(*a);
+                break;
+            }
+            run += len(*a, *b);
+            if run >= rule {
+                return None;
+            }
+        }
+        // A track that ends straight has no corner to judge.
+        let at = match bend {
+            Some(at) => at,
+            // The walk stopped at an arc: it turns where it starts.
+            None if arc => segs.last()?.1,
+            None => return None,
+        };
+        if run >= rule || held(s, &t.net, pd, at) {
+            return None;
+        }
+        Some((run, at))
+    }
+
+    /// The walk finds what the whole route did: on random routes of short
+    /// tracks end to end from pads, among them ends a nanometre apart,
+    /// tracks met twice, loops, arcs, forks, other nets and layers, vias and
+    /// pads on joints; with the index and without.
+    #[test]
+    fn a_walk_judges_as_the_whole_route_did() {
+        let (mut found, mut clear, mut joined, mut turned) = (0, 0, 0, 0);
+        for seed in 0..400u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut pick = |n: i64| -> i64 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x % n as u64) as i64
+            };
+            let mut s = board(40 * MM, 40 * MM);
+            s.id = "b".into();
+            let mut id = 0;
+            for p in 0..6 {
+                let at = ((5 + 10 * (p % 3)) * MM, (8 + 20 * (p / 3)) * MM);
+                let net = ["a", "b"][pick(2) as usize];
+                s.smd(&format!("u{p}"), "1", at, (MM, 600 * UM), Some(net));
+                let mut here = at;
+                let steps = [(1, 0), (1, 1), (0, 1), (-1, 1), (1, -1), (0, -1)];
+                let mut way = steps[pick(2) as usize];
+                let mut joints = vec![at];
+                for k in 0..2 + pick(7) {
+                    if k > 0 && pick(3) == 0 {
+                        way = steps[pick(6) as usize];
+                    }
+                    let d = if k == 0 { 500 * UM } else { 0 } + (1 + pick(5)) * 50 * UM;
+                    let mut to = (here.0 + way.0 * d, here.1 + way.1 * d);
+                    // Back to a joint it has been at.
+                    if k > 1 && pick(8) == 0 {
+                        to = joints[pick(joints.len() as i64) as usize];
+                    }
+                    let mut from = here;
+                    if k > 0 && pick(10) == 0 {
+                        from.0 += [1, -1][pick(2) as usize];
+                    }
+                    if to == from {
+                        continue;
+                    }
+                    let layer = match pick(15) {
+                        0 => CopperLayer::Bottom,
+                        _ => CopperLayer::Top,
+                    };
+                    let net = if pick(15) == 0 { "c" } else { net };
+                    let mut path = vec![from, to];
+                    if pick(4) == 0 {
+                        path.insert(1, ((from.0 + to.0) / 2, (from.1 + to.1) / 2 + pick(2) * UM));
+                    }
+                    if pick(2) == 0 {
+                        path.reverse();
+                    }
+                    id += 1;
+                    if pick(8) == 0 {
+                        // Straight, half a turn, and straight back.
+                        let r = (1 + pick(3)) * 50 * UM;
+                        let off =
+                            |p: (i64, i64), v: (i64, i64), d: i64| [p.0 + v.0 * d, p.1 + v.1 * d];
+                        let a = off(from, way, d);
+                        let side = (-way.1, way.0);
+                        let over = off((a[0], a[1]), side, 2 * r);
+                        let end = off((over[0], over[1]), way, -d);
+                        let mid = off((a[0], a[1]), (way.0 + side.0, way.1 + side.1), r);
+                        to = (end[0], end[1]);
+                        let (from, over, a, end) = match pick(2) {
+                            0 => ([from.0, from.1], over, a, end),
+                            _ => (end, a, over, [from.0, from.1]),
+                        };
+                        s.contour_track(
+                            &format!("t{id}"),
+                            net,
+                            layer,
+                            200 * UM,
+                            from,
+                            vec![
+                                Op::Line { to: a },
+                                Op::Arc { mid, to: over },
+                                Op::Line { to: end },
+                            ],
+                        );
+                    } else if k > 0 && pick(12) == 0 {
+                        let r = (to.0 - from.0).abs().max(100 * UM);
+                        s.arc_track(
+                            &format!("t{id}"),
+                            net,
+                            layer,
+                            200 * UM,
+                            [from, (from.0 + r, from.1 + r), (from.0, from.1 + 2 * r)],
+                        );
+                    } else {
+                        s.track(&format!("t{id}"), net, layer, 200 * UM, &path);
+                    }
+                    if pick(12) == 0 {
+                        // A fork, or a track drawn twice.
+                        id += 1;
+                        let to = (to.0 + pick(2) * 100 * UM, to.1);
+                        if to != from {
+                            s.track(&format!("t{id}"), net, layer, 200 * UM, &[from, to]);
+                        }
+                    }
+                    if pick(12) == 0 {
+                        s.via(&format!("v{id}"), net, to, 300 * UM, 600 * UM);
+                    }
+                    if pick(20) == 0 {
+                        s.smd(&format!("w{id}"), "1", to, (200 * UM, 200 * UM), Some(net));
+                    }
+                    joints.push(to);
+                    here = to;
+                }
+            }
+            let ends = Ends::of(&s);
+            for nm in [100_000, 200_000, 450_000, 3_000_000] {
+                let rules = rules_of(&json!({"defaults": {"smd_to_corner_nm": nm}}).to_string());
+                entries(&s, |pd, t, e, refs| {
+                    let layer = format!("copper.{}", t.layer.short());
+                    let subject = crate::board::drc::pad_subject(&rules, pd, &layer);
+                    let want = whole(&s, pd, t, e, nm);
+                    let (segs, arc) = chain_whole(&s, pd, t, e);
+                    let on = segs.len() > outward(t, e).len();
+                    joined += i32::from(on);
+                    let last = segs.last().map(|x| x.1);
+                    turned += i32::from(on && arc && want.is_some_and(|w| Some(w.1) == last));
+                    for ends in [None, Some(&ends)] {
+                        let f = to_corner(&s, ends, "b", &rules, pd, t, e, &subject, refs);
+                        let got = f.map(|f| {
+                            let at = &f.details["at"];
+                            let of = |k: usize| at[k].as_i64().unwrap();
+                            let run = f.details["length_nm"].as_i64().unwrap();
+                            (run, Point::new(of(0), of(1)))
+                        });
+                        assert_eq!(got, want, "seed {seed}, {}, {}", pd.reference, t.id);
+                    }
+                    match want {
+                        Some(_) => found += 1,
+                        None => clear += 1,
+                    }
+                });
+            }
+        }
+        assert!(
+            found > 1_000 && clear > 1_000 && joined > 1_000 && turned > 20,
+            "{found} found, {clear} clear, {joined} over a joint, {turned} at an arc past one"
+        );
     }
 
     #[test]
