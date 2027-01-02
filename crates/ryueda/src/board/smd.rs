@@ -669,7 +669,7 @@ pub fn to_plane(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::file::CopperLayer;
+    use crate::board::file::{CopperLayer, Op};
     use crate::board::testing::{MM, UM, board};
 
     fn rules() -> Rules {
@@ -782,7 +782,7 @@ mod tests {
     /// pads on joints; with the index and without.
     #[test]
     fn a_walk_judges_as_the_whole_route_did() {
-        let (mut found, mut clear, mut joined) = (0, 0, 0);
+        let (mut found, mut clear, mut joined, mut turned) = (0, 0, 0, 0);
         for seed in 0..400u64 {
             let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
             let mut pick = |n: i64| -> i64 {
@@ -832,7 +832,34 @@ mod tests {
                         path.reverse();
                     }
                     id += 1;
-                    if k > 0 && pick(12) == 0 {
+                    if pick(8) == 0 {
+                        // Straight, half a turn, and straight back.
+                        let r = (1 + pick(3)) * 50 * UM;
+                        let off =
+                            |p: (i64, i64), v: (i64, i64), d: i64| [p.0 + v.0 * d, p.1 + v.1 * d];
+                        let a = off(from, way, d);
+                        let side = (-way.1, way.0);
+                        let over = off((a[0], a[1]), side, 2 * r);
+                        let end = off((over[0], over[1]), way, -d);
+                        let mid = off((a[0], a[1]), (way.0 + side.0, way.1 + side.1), r);
+                        to = (end[0], end[1]);
+                        let (from, over, a, end) = match pick(2) {
+                            0 => ([from.0, from.1], over, a, end),
+                            _ => (end, a, over, [from.0, from.1]),
+                        };
+                        s.contour_track(
+                            &format!("t{id}"),
+                            net,
+                            layer,
+                            200 * UM,
+                            from,
+                            vec![
+                                Op::Line { to: a },
+                                Op::Arc { mid, to: over },
+                                Op::Line { to: end },
+                            ],
+                        );
+                    } else if k > 0 && pick(12) == 0 {
                         let r = (to.0 - from.0).abs().max(100 * UM);
                         s.arc_track(
                             &format!("t{id}"),
@@ -869,7 +896,11 @@ mod tests {
                     let layer = format!("copper.{}", t.layer.short());
                     let subject = crate::board::drc::pad_subject(&rules, pd, &layer);
                     let want = whole(&s, pd, t, e, nm);
-                    joined += i32::from(chain_whole(&s, pd, t, e).0.len() > outward(t, e).len());
+                    let (segs, arc) = chain_whole(&s, pd, t, e);
+                    let on = segs.len() > outward(t, e).len();
+                    joined += i32::from(on);
+                    let last = segs.last().map(|x| x.1);
+                    turned += i32::from(on && arc && want.is_some_and(|w| Some(w.1) == last));
                     for ends in [None, Some(&ends)] {
                         let f = to_corner(&s, ends, "b", &rules, pd, t, e, &subject, refs);
                         let got = f.map(|f| {
@@ -888,8 +919,8 @@ mod tests {
             }
         }
         assert!(
-            found > 1_000 && clear > 1_000 && joined > 1_000,
-            "{found} found, {clear} clear, {joined} over a joint"
+            found > 1_000 && clear > 1_000 && joined > 1_000 && turned > 20,
+            "{found} found, {clear} clear, {joined} over a joint, {turned} at an arc past one"
         );
     }
 
