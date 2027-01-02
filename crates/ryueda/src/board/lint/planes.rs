@@ -85,6 +85,23 @@ fn fragmented(c: &Ctx) -> Vec<Finding> {
 /// reference, with its layer, net and the necks' places.
 pub(crate) type Necks = BTreeMap<String, (String, String, Vec<Point>)>;
 
+/// Whether a pour's necks are lint's to judge: not where a rule gives them
+/// a least width, which DRC holds.
+fn judged(c: &BoardCheck, p: &crate::board::pour::PourInfo) -> bool {
+    let name = layer(p.layer, c.shapes.n());
+    let mut subject = c.rules.subject_net(Some(p.net.as_str()));
+    subject.kind = Some(if p.whole { Kind::Plane } else { Kind::Pour });
+    subject.layer = Some(&name);
+    c.rules.plane_neck_min_of(&subject).is_none()
+}
+
+/// Whether [`necks`] would look at any pour: what a score without them
+/// says it leaves out.
+pub(crate) fn looks_for_necks(c: &BoardCheck, lints: &Lints) -> bool {
+    let code = super::name(Code::PcbPlaneFragmented);
+    lints.param(&code, "neck_min_nm").most() > 0 && c.shapes.pours.iter().any(|p| judged(c, p))
+}
+
 /// The board's [`Necks`]: a morphological opening of every fill, so slow
 /// (seconds on a dense plane), and kept by the check that holds the fills.
 pub(crate) fn necks(c: &BoardCheck, lints: &Lints) -> Necks {
@@ -98,13 +115,7 @@ pub(crate) fn necks(c: &BoardCheck, lints: &Lints) -> Necks {
     let subjects = scoped::Subjects::new(&c.rules, s, &s.id);
     s.pours
         .par_iter()
-        .filter(|p| {
-            let name = layer(p.layer, n);
-            let mut subject = c.rules.subject_net(Some(p.net.as_str()));
-            subject.kind = Some(if p.whole { Kind::Plane } else { Kind::Pour });
-            subject.layer = Some(&name);
-            c.rules.plane_neck_min_of(&subject).is_none()
-        })
+        .filter(|p| judged(c, p))
         .filter_map(|p| {
             let me = format!("{}:pour/{}", s.id, p.id);
             let least = least.value(|| subjects.object(&me).unwrap_or_default());
@@ -632,6 +643,12 @@ mod tests {
             let conn = std::sync::Arc::new(crate::board::connect::connect("b", &s));
             let b = &p.boards[&id];
             let c = crate::board::drc::check_with(&p, b, s.into(), conn, None, None, None).unwrap();
+            // A write's sums say they don't count them, when lint does.
+            let sums = super::super::Sums::of(&c, &prefs.clone().into()).since(None, false);
+            let code = &"pcb_plane_fragmented";
+            let on = prefs.params.get(*code).is_none_or(|p| p["neck_min_nm"] > 0)
+                && !prefs.severity.contains_key(*code);
+            assert_eq!(sums["leaves_out"][0].is_string(), on, "{sums}");
             super::super::lint(&c, &prefs.clone().into(), &Default::default())
                 .findings
                 .iter()
@@ -654,6 +671,9 @@ mod tests {
             .entry("pcb_plane_fragmented".into())
             .or_default()
             .insert("neck_min_nm".into(), 0);
+        assert!(judge(4, false, &off).is_empty());
+        let mut off = super::super::Prefs::default();
+        (off.severity).insert("pcb_plane_fragmented".into(), super::super::Severity::Off);
         assert!(judge(4, false, &off).is_empty());
     }
 

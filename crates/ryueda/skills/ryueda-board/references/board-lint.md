@@ -24,7 +24,7 @@ A tuned net (a length rule or match group) isn't judged for detours or bends: it
 
 ## After each write
 
-A board write's answer holds `lint: {score, delta, added, removed}` beside `drc`. A negative `delta` means the write made the board worse. It leaves out the narrow necks of pours, which only `board lint` looks for, so its score can stand a little above `board lint`'s.
+A board write's answer holds `lint: {score, delta, added, removed}` beside `drc`. A negative `delta` means the write made the board worse. Its score can stand well above `board lint`'s: finding a pour's narrow necks is too slow for every write, and `leaves_out` says so when the board has a pour. To work to a score, read `board lint`'s.
 
 ## Preferences
 

@@ -426,8 +426,14 @@ impl App {
                 } else {
                     ui.visuals().warn_fg_color
                 };
+                let mut said =
+                    "The board's lint score of 100: the Findings tile lists why".to_string();
+                for what in &l.leaves_out {
+                    said.push_str("\nNot counted here: ");
+                    said.push_str(what);
+                }
                 ui.colored_label(c, format!("lint {}", l.score))
-                    .on_hover_text("The board's lint score of 100: the Findings tile lists why");
+                    .on_hover_text(said);
             }
             if let Some(m) = w.merge.as_ref() {
                 let c = if m.clean() {
