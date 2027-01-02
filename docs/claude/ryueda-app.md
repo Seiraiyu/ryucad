@@ -130,6 +130,8 @@ The design is document 1035 in the Coxswain planning project `ryucad-ryukei`; th
   - an agent's top track drawn 272 ms after its write's answer (bar 300 ms; `an_agents_board_track_write_is_drawn_within_300ms`), most of it the daemon's: the `since` scene answers about 170 ms after the write, beside the check.
 
   The bars found that egui_kittest's `.wgpu()` prefers a CPU adapter: every window bar had drawn on llvmpipe while naming the hardware adapter `ui::smoke::headless` found. `frames.rs`'s windows now draw through `window_on`, a hardware-first setup, and the strict check is on the adapter actually drawn on (the sheet bars too). The other test files keep `.wgpu()` (lavapipe), which the snapshots want.
+
+  On built-in Intel graphics (Arrow Lake-S, Vulkan) these bars measure the test, not the window: every frame takes 430 to 480 ms, and 428 of them are egui_kittest's `texture_to_image` copying the finished picture out byte by byte. wgpu's read-back buffer wants memory that is host-visible, coherent and cached; this driver has no such type, so wgpu takes uncached memory, where each byte is read on its own (the same 4 MB copied in one piece takes 14 ms, and 0.2 ms on lavapipe). The window reads no picture back, so it doesn't pay this. Judge the bars on a card that has such memory, or take the read-back out first. What the card itself takes a frame there: 1.6 ms for the 500-part sheet, 2.2 ms for the buck in 3D, 10 ms for the scale board in 3D, and 44 ms for the scale board flat, which a window would pay (#2951).
 - **Commands.**
   - `RYUEDA_REQUIRE_GPU=1 cargo test -p ryueda-app --test board -- --test-threads=1`.
   - `RYUEDA_BARS=1 cargo test -p ryueda-app --release --test frames board -- --ignored --nocapture` (hardware adapters).
