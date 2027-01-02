@@ -493,43 +493,66 @@ pub fn duplicates<'a>(numbers: impl IntoIterator<Item = (&'a Id, &'a str)>) -> B
     for (part, n) in numbers {
         by_number.entry(n).or_default().push(part);
     }
-    let mut out = BTreeMap::new();
-    for (n, mut parts) in by_number.into_iter().filter(|(_, p)| p.len() > 1) {
+    by_number.retain(|_, parts| parts.len() > 1);
+    let mut holders: Vec<(&Id, &str, &[&Id])> = Vec::new();
+    for (n, parts) in &mut by_number {
         parts.sort();
-        let count = parts.len() - 1;
-        for part in &parts {
-            let others: Vec<&Id> = parts
-                .iter()
-                .copied()
-                .filter(|p| p != part)
-                .take(DUPLICATE_LISTED)
-                .collect();
-            let list = others
-                .iter()
-                .map(|p| p.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let capped = count > others.len();
-            let message = if capped {
-                format!(
-                    "part {part}: number {n:?} is also held by {count} other parts, among them {list}"
-                )
-            } else {
-                format!("part {part}: number {n:?} is also part {list}'s")
-            };
-            let mut e = Error::new(Code::PartNumberDuplicate, message)
-                .with("part", part)
-                .with("property", "number")
-                .with("pointer", "/number")
-                .with("value", n)
-                .with("parts", &others);
-            if capped {
-                e = e.with("count", count);
-            }
-            out.insert((*part).clone(), e);
-        }
+        holders.extend(parts.iter().map(|part| (*part, *n, parts.as_slice())));
     }
-    out
+    // Written on threads once there are many: a master of 100,000 items
+    // with a few placeholder numbers has tens of thousands (#1898).
+    if holders.len() < PARALLEL_FROM {
+        return holders.iter().map(duplicate).collect();
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    std::thread::scope(|s| {
+        let written: Vec<_> = holders
+            .chunks(holders.len().div_ceil(threads))
+            .map(|some| s.spawn(move || some.iter().map(duplicate).collect::<Vec<_>>()))
+            .collect();
+        written
+            .into_iter()
+            .flat_map(|t| t.join().expect("writing a duplicate doesn't panic"))
+            .collect()
+    })
+}
+
+/// Duplicates at or above this many are written on threads.
+const PARALLEL_FROM: usize = 256;
+
+/// [`duplicates`]' finding for `part`, whose number `n` `parts` hold, in
+/// ID order.
+fn duplicate((part, n, parts): &(&Id, &str, &[&Id])) -> (Id, Error) {
+    let count = parts.len() - 1;
+    let others: Vec<&Id> = parts
+        .iter()
+        .copied()
+        .filter(|p| p != part)
+        .take(DUPLICATE_LISTED)
+        .collect();
+    let list = others
+        .iter()
+        .map(|p| p.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let capped = count > others.len();
+    let message = if capped {
+        format!("part {part}: number {n:?} is also held by {count} other parts, among them {list}")
+    } else {
+        format!("part {part}: number {n:?} is also part {list}'s")
+    };
+    let mut e = Error::new(Code::PartNumberDuplicate, message)
+        .with("part", part)
+        .with("property", "number")
+        .with("pointer", "/number")
+        .with("value", n)
+        .with("parts", &others);
+    if capped {
+        e = e.with("count", count);
+    }
+    ((*part).clone(), e)
 }
 
 /// One part's properties as the project has them.
@@ -819,6 +842,26 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// #1898: written on threads, duplicates are the ones each number's
+    /// holders give alone.
+    #[test]
+    fn many_duplicates_are_each_numbers_own() {
+        let ids: Vec<(Id, String)> = (0..1000)
+            .map(|k| (id(&format!("{k:013}")), format!("N-{}", k * 7 % 100)))
+            .collect();
+        let pairs = || ids.iter().map(|(i, n)| (i, n.as_str()));
+        let all = duplicates(pairs());
+        assert_eq!(all.len(), 1000);
+        let mut alone = BTreeMap::new();
+        for n in 0..100 {
+            let n = format!("N-{n}");
+            let some = duplicates(pairs().filter(|(_, m)| *m == n));
+            assert_eq!(some.len(), 10);
+            alone.extend(some);
+        }
+        assert_eq!(all, alone);
     }
 
     #[test]
