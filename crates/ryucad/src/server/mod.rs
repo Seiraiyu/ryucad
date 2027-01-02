@@ -815,7 +815,12 @@ fn noted_and_measured(
     result: Result<Answer>,
 ) -> Result<Answer> {
     // A stale annotation's revision says so in the answer.
-    let notes = session.caches_mut().take_rev_warnings();
+    let mut notes = session.caches_mut().take_rev_warnings();
+    // References that landed elsewhere (#2950) wait for an answer that can
+    // say so: not an error, nor a raw one.
+    if result.as_ref().is_ok_and(|a| a.raw.is_none()) {
+        notes.extend(session.take_moved());
+    }
     let result = match result {
         Ok(mut a) if !notes.is_empty() && a.raw.is_none() => {
             let mut list = a

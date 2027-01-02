@@ -223,14 +223,14 @@ impl Lineage {
 
 /// What an entity lies on, as the last body that had it left it.
 #[derive(Clone, Debug, PartialEq)]
-enum Carrier {
+pub(crate) enum Carrier {
     Face(Surface, Sense),
     Edge(Curve),
     Vertex(Point3),
 }
 
 /// `e`'s carrier in `body`.
-fn carrier(body: &Body, e: EntityId) -> Option<Carrier> {
+pub(crate) fn carrier(body: &Body, e: EntityId) -> Option<Carrier> {
     match e {
         EntityId::Face(f) => {
             let face = body.face(f)?;

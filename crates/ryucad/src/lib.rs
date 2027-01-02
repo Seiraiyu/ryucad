@@ -130,6 +130,7 @@ pub mod mesh;
 pub mod mfg;
 pub(crate) mod missing;
 pub mod motion;
+mod moved;
 pub mod no_effect;
 pub mod notify;
 pub mod package;

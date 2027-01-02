@@ -92,6 +92,9 @@ pub struct Session {
     known: BTreeMap<(Id, Id), BTreeMap<ryukei::name::Name, Known>>,
     /// How many names `known` holds, counted as they are learnt.
     names: u64,
+    /// Where each part's references were at its last rebuild, to say when
+    /// one lands elsewhere (#2950).
+    places: crate::moved::Kept,
     /// What the session keeps only to answer faster (see [`Caches`]).
     caches: Caches,
     /// A revision's session: its files never change, and it never reads
@@ -241,6 +244,7 @@ impl Session {
             foreign_pins: BTreeMap::new(),
             known: BTreeMap::new(),
             names: 0,
+            places: Default::default(),
             caches: Caches::default(),
             frozen: false,
             revisions: Vec::new(),
@@ -445,6 +449,7 @@ impl Session {
             foreign_pins: from.foreign_pins.clone(),
             known: from.known.clone(),
             names: from.names,
+            places: Default::default(),
             caches: from.caches.for_revision(from.store.disk.clone()),
             frozen: true,
             revisions: Vec::new(),
@@ -1621,7 +1626,26 @@ impl Session {
             for (i, e) in explained {
                 result.features[i].1 = Err(e);
             }
+            self.note_moved(&id);
         }
+    }
+
+    /// Notes where part `id`'s references are in its new rebuild (#2950).
+    /// A revision's session never changes.
+    fn note_moved(&mut self, id: &Id) {
+        if let (false, Some(part), Some((_, result))) = (
+            self.frozen,
+            self.project.parts.get(id),
+            self.store.results.get(id),
+        ) {
+            self.places.rebuilt(part, result);
+        }
+    }
+
+    /// A warning for each reference that landed on another entity since
+    /// the last answer that could say so.
+    pub(crate) fn take_moved(&mut self) -> Vec<Value> {
+        self.places.take(&self.project.parts)
     }
 
     /// Every release label the project's instances reach, looked up.
