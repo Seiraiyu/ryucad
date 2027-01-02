@@ -134,6 +134,15 @@ fn wrong_beside(
     wrong
 }
 
+/// The cases at `quick` in a debug build, one or two of each kind of fault,
+/// and all of them in release, which `full.yml` runs.
+fn cases<T>(all: impl IntoIterator<Item = T>, quick: &[usize]) -> impl Iterator<Item = T> {
+    all.into_iter()
+        .enumerate()
+        .filter(move |(i, _)| !cfg!(debug_assertions) || quick.contains(i))
+        .map(|(_, case)| case)
+}
+
 /// Cuts, keeps and joins the box, and holds each to `shared`'s volume and
 /// to points beside the box's sides. The refusals, if any.
 fn held(what: &str, solid: &Body, inside: Inside, size: [f64; 3], place: &Rigid) -> Vec<String> {
@@ -196,6 +205,10 @@ fn a_small_box_is_cut_into_a_cones_side() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "seconds in a debug build, where the small box stands for it"
+)]
 fn a_two_millimetre_box_is_cut_into_a_large_cones_side() {
     all_held(0.1, 0.1, [2e-3, 2e-3, 0.03], [0.08, -1e-3, 0.01]);
 }
@@ -210,9 +223,13 @@ fn a_post_joined_to_a_cone_is_not_dropped() {
 /// One side 0 to 0.2 mm past the plane through the axis: refused, or the
 /// whole block for an intersection, on both sides of 0.1 mm.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "tens of seconds in a debug build, where the post joined to a cone stands for it"
+)]
 fn a_large_block_nearly_on_the_axis_plane_is_cut() {
     let all = [9e-5, 1.1e-4, 0.0, 1e-5, 5e-5, 1e-4, 2e-4];
-    for &past in &all[..if cfg!(debug_assertions) { 2 } else { 7 }] {
+    for past in all {
         all_held(0.1, 0.1, [0.02, 0.05, 0.2], [0.04, -past, 5e-3]);
     }
 }
@@ -252,7 +269,7 @@ fn a_lid_just_under_a_touch_is_cut_and_joined() {
         ([10.0, 50.0], [1.6, 0.8, 4.0], [6.4, -0.16, 6.0], 30.0),
         ([10.0, 100.0], [1.6, 0.8, 8.0], [6.4, -0.16, 12.0], 50.0),
     ];
-    for (i, ([r, h], size, [x, y, z], under)) in all.into_iter().enumerate() {
+    for (i, ([r, h], size, [x, y, z], under)) in cases(all.into_iter().enumerate(), &[2]) {
         let (body, inside) = cone(r * 1e-3, h * 1e-3);
         let place = at(x * 1e-3, y * 1e-3, z * 1e-3 - under * 1e-9);
         let what = format!("r {r} h {h}, {under} nm under");
@@ -309,6 +326,10 @@ fn grazing([w, l, h]: [f64; 3], p: Point3, n: Vector3, t: Vector3, phi: f64, off
 /// a cut ended inside a face, and an intersection gave the whole box, a
 /// unite the bare solid or nothing, a subtraction the solid or nothing.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "minutes in a debug build, where the box near a sphere stands for it"
+)]
 fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
     let r = 0.05;
     let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
@@ -505,7 +526,8 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
             3,
         ),
     ];
-    for (r, size, [x, y, z], a, c, refusals) in all {
+    // In a debug build a refused one; the micrometre-thick box is cut there.
+    for (r, size, [x, y, z], a, c, refusals) in cases(all, &[3, 5]) {
         let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
         let inside = move |p: Point3| r - (p - Point3::ORIGIN).length();
         let v = |[x, y, z]: [f64; 3]| Vector3::new(x, y, z);
@@ -592,54 +614,57 @@ fn post(size: [f64; 3], [x, y, z]: [f64; 3], (c, s): (f64, f64)) -> (Rigid, Body
 /// within tolerance of the lid's edge, and cut those walls all the same.
 #[test]
 fn a_lid_whose_corners_stand_out_of_a_cylinder_is_cut() {
-    for (r, size, at, turn, faces) in [
-        (
-            0.04186627332915175,
-            [
-                0.011719314892680268,
-                0.0071027509179489665,
-                0.008388853726428794,
-            ],
-            [
-                0.025049862310355196,
-                -0.016920887595585635,
-                0.05648005899428757,
-            ],
-            (0.8983127440513383, -0.43935659079494277),
-            [9, 8, 11],
-        ),
-        (
-            0.019652966688509632,
-            [
-                8.423692713299768e-05,
-                9.214109259856766e-05,
-                9.12769167037256e-05,
-            ],
-            [
-                -0.0036147316402663854,
-                0.01923202824506908,
-                0.02515226642892668,
-            ],
-            (-0.1870108753554338, 0.9823578434047312),
-            [8, 6, 10],
-        ),
-        // One of its cuts is between one and four tolerances off an edge.
-        (
-            0.012342245144838762,
-            [
-                6.396596569371017e-5,
-                8.580784067327454e-5,
-                6.630319904088365e-5,
-            ],
-            [
-                -0.003920589052697838,
-                0.011635590562108476,
-                0.0140649616963841,
-            ],
-            (-0.3218664957187718, 0.94678506480284),
-            [8, 6, 8],
-        ),
-    ] {
+    for (r, size, at, turn, faces) in cases(
+        [
+            (
+                0.04186627332915175,
+                [
+                    0.011719314892680268,
+                    0.0071027509179489665,
+                    0.008388853726428794,
+                ],
+                [
+                    0.025049862310355196,
+                    -0.016920887595585635,
+                    0.05648005899428757,
+                ],
+                (0.8983127440513383, -0.43935659079494277),
+                [9, 8, 11],
+            ),
+            (
+                0.019652966688509632,
+                [
+                    8.423692713299768e-05,
+                    9.214109259856766e-05,
+                    9.12769167037256e-05,
+                ],
+                [
+                    -0.0036147316402663854,
+                    0.01923202824506908,
+                    0.02515226642892668,
+                ],
+                (-0.1870108753554338, 0.9823578434047312),
+                [8, 6, 10],
+            ),
+            // One of its cuts is between one and four tolerances off an edge.
+            (
+                0.012342245144838762,
+                [
+                    6.396596569371017e-5,
+                    8.580784067327454e-5,
+                    6.630319904088365e-5,
+                ],
+                [
+                    -0.003920589052697838,
+                    0.011635590562108476,
+                    0.0140649616963841,
+                ],
+                (-0.3218664957187718, 0.94678506480284),
+                [8, 6, 8],
+            ),
+        ],
+        &[2],
+    ) {
         let h = 4.0 * r;
         let rod = primitive::cylinder(OpKey(1), r, h, &Rigid::IDENTITY)
             .unwrap()
@@ -955,6 +980,9 @@ fn a_box_a_micron_thick_is_cut_by_a_round_surface() {
     ];
     let inside = move |p: Point3| r - (p - Point3::ORIGIN).length();
     held_small("the first", &ball(r), &inside, size, &place);
+    if cfg!(debug_assertions) {
+        return; // Minutes: the rest are release's.
+    }
     let r = 0.005;
     let rod = primitive::cylinder(OpKey(1), r, 0.02, &at(0.0, 0.0, -0.01));
     let ring = primitive::torus(OpKey(1), r, 0.0015, &Rigid::IDENTITY);
@@ -1004,7 +1032,7 @@ fn a_corner_cut_off_within_a_touch_is_refused_not_lost() {
         ([20.0, 10.0], [0.3, 9.0, 1.6], [3.7, 0.0, 6.4], 15.0),
         ([100.0, 100.0], [26.1, 27.7, 20.0], [33.9, 0.0, 20.0], 40.0),
     ];
-    for ([r, h], size, [x, y, z], up) in all {
+    for ([r, h], size, [x, y, z], up) in cases(all, &[1]) {
         let pose = (
             [r * 1e-3, h * 1e-3],
             size.map(|v| v * 1e-3),
@@ -1014,7 +1042,7 @@ fn a_corner_cut_off_within_a_touch_is_refused_not_lost() {
             uncertain(cut(op, pose), &format!("r {r} h {h}, {up} nm up, {op:?}"));
         }
     }
-    for up in [0.0, 10.0, 200.0, 1000.0] {
+    for up in cases([0.0, 10.0, 200.0, 1000.0], &[2]) {
         let z = 0.045 + up * 1e-9;
         all_held(0.1, 0.1, [0.0464, 0.0607, 0.045], [-0.0364, -0.0607, z]);
     }
@@ -1026,10 +1054,12 @@ fn a_corner_cut_off_within_a_touch_is_refused_not_lost() {
 /// base. That was taken for an outline crossing itself (#2408), so every
 /// unite here was refused, and all three of the fifth's. None crosses.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "minutes in a debug build, where the edge tangent at a vertex stands for it"
+)]
 fn a_box_with_its_edge_beside_a_tip_is_not_crossed() {
-    // Every fourth in a debug build, the fifth among them.
-    let step = if cfg!(debug_assertions) { 4 } else { 1 };
-    for (k, row) in BESIDE_A_TIP.into_iter().enumerate().step_by(step) {
+    for (k, row) in BESIDE_A_TIP.into_iter().enumerate() {
         let ([r, h], [w, d, l], turn, about, lean, [dx, dy], under) = row;
         // As they were found: the tip at the origin of a frame, and the box
         // placed as a tool.
@@ -1263,11 +1293,14 @@ const BESIDE_A_TIP: [Beside; 11] = [
 #[test]
 fn edges_tangent_at_a_vertex_are_not_crossed() {
     let (solid, inside) = cone(0.01, 0.01);
-    for ([w, d, l], [x, y, z]) in [
-        ([1e-3, 3e-3, 2e-3], [1e-3, -1.5e-3, 6e-3]),
-        ([1e-3, 3e-3, 3.2e-3], [1e-3, -1.5e-3, 4.8e-3]),
-        ([2e-3, 2e-3, 2e-3], [0.0, -1e-3, 6e-3]),
-    ] {
+    for ([w, d, l], [x, y, z]) in cases(
+        [
+            ([1e-3, 3e-3, 2e-3], [1e-3, -1.5e-3, 6e-3]),
+            ([1e-3, 3e-3, 3.2e-3], [1e-3, -1.5e-3, 4.8e-3]),
+            ([2e-3, 2e-3, 2e-3], [0.0, -1e-3, 6e-3]),
+        ],
+        &[0],
+    ) {
         let place = at(x, y, z);
         let both = shared(&inside, [w, d, l], &place);
         let tool = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
@@ -1397,6 +1430,10 @@ fn a_section_left_open_is_refused() {
 /// tolerances off an edge, taken for a touch (#2592): one's floor is 30 nm out
 /// of the cone at its far edge. What box and cone share is from the formulas.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "tens of seconds in a debug build, where the lid whose corners stand out stands for it"
+)]
 fn a_cut_between_one_and_four_tolerances_off_an_edge_closes_the_section() {
     let poses: [(Pose, f64, [usize; 3]); 2] = [
         (
@@ -1515,11 +1552,19 @@ fn row(r: f64, h: f64, rho: f64, widths: &[f64]) {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "seconds in a debug build, where the small box stands for it"
+)]
 fn boxes_near_a_flat_cones_axis() {
     row(0.010, 0.003, 1e-3, &[2e-5, 5e-5, 1e-4]);
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "ten seconds in a debug build, where the small box stands for it"
+)]
 fn boxes_a_third_out_on_a_steep_cone() {
     row(0.010, 0.020, 3e-3, &[1e-5, 1e-4, 2e-4]);
 }
@@ -1652,6 +1697,10 @@ proptest! {
 /// holds the box whole: the box can't matter, so the result is the cube's
 /// own, whichever tool comes first (#2504).
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "most of a minute in a debug build, where the cut past a face's edge stands for it"
+)]
 fn a_grazing_box_inside_another_tool_is_not_refused() {
     let (r, w) = (0.05f64, 0.03);
     let (s, c) = (math::sin(0.3), math::cos(0.3));
@@ -1818,6 +1867,10 @@ fn a_strip_a_volume_cannot_show_is_not_lost() {
 /// outside all four. The unite once lost it and the intersect kept it
 /// (#2504, layout 84319 of its comparison).
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "tens of seconds in a debug build, where the strip between two stands for it"
+)]
 fn a_strip_between_four_tools_is_not_lost() {
     let i = &Rigid::IDENTITY;
     let ball = primitive::sphere(OpKey(1), 0.04, i).unwrap().0;
