@@ -1733,3 +1733,35 @@ fn a_point_of_another_piece_refuses_nothing() {
         assert!((got - want).abs() < within, "{op:?}: {got:e}");
     }
 }
+
+/// A plain notch in a block's edge, its tool overshooting both faces by
+/// less than a micrometre (#2957): the block came back whole.
+#[test]
+fn a_notch_that_barely_overshoots_flat_faces_is_cut() {
+    let block = primitive::block(OpKey(1), 20e-3, 20e-3, 20e-3, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    for (size, x) in [
+        ([4e-3, 3e-3, 5e-3], 8e-3),
+        ([2.34e-3, 0.117e-3, 0.705e-3], 8e-3),
+    ] {
+        let [w, d, h] = size;
+        for out in [1e-7, 5e-7, 9e-7] {
+            let place = at(x, -out, 20e-3 - h + out);
+            let tool = primitive::block(OpKey(2), w, d, h, &place).unwrap().0;
+            let notch = w * (d - out) * (h - out);
+            for (op, right) in [
+                (BooleanOp::Subtract, 8e-6 - notch),
+                (BooleanOp::Intersect, notch),
+                (BooleanOp::Unite, 8e-6 + w * d * h - notch),
+            ] {
+                let got = run(op, &block, &tool).unwrap();
+                let off = volume(&got) - right;
+                assert!(
+                    off.abs() < 1e-6 * notch,
+                    "{size:?} out {out:e} {op:?}: {off:e}"
+                );
+            }
+        }
+    }
+}
