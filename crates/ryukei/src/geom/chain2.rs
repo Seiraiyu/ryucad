@@ -179,6 +179,13 @@ fn nurbs(n: &NurbsCurve2, t0: f64, t1: f64) -> Vec<Piece2> {
             }
         }
     }
+    // A range wholly off a clamped curve's domain: an edge a blend carried
+    // a little past a pcurve that still fits it, halved by the
+    // self-intersection check (#2972). The curve carried on, as `eval`
+    // reads it there.
+    if out.is_empty() {
+        out.push(past(n, [lo, hi]));
+    }
     if t1 < t0 {
         out.reverse();
         for p in &mut out {
@@ -187,6 +194,44 @@ fn nurbs(n: &NurbsCurve2, t0: f64, t1: f64) -> Vec<Piece2> {
         }
     }
     out
+}
+
+/// The end piece of `n` nearer `[lo, hi]`, carried on over it: de
+/// Casteljau's points at parameters off the piece are the same
+/// polynomial's. Where a weight comes out not positive, which has no hull,
+/// or there is nothing to carry (an empty range), the segment between the
+/// curve's points at both ends.
+fn past(n: &NurbsCurve2, [lo, hi]: [f64; 2]) -> Piece2 {
+    let own = n.pieces();
+    let end = if hi <= n.domain()[0] {
+        own.iter().next()
+    } else {
+        own.iter().last()
+    };
+    if let Some(piece) = end
+        && hi > lo
+    {
+        let [a, b] = piece.range;
+        let (u0, u1) = ((lo - a) / (b - a), (hi - a) / (b - a));
+        let mut out = piece.owned();
+        if u0 < 0.0 {
+            let [_, right] = out.split(u0);
+            let [left, _] = right.split((u1 - u0) / (1.0 - u0));
+            out = left;
+        } else {
+            let [left, _] = out.split(u1);
+            let [_, right] = left.split(u0 / u1);
+            out = right;
+        }
+        out.range = [lo, hi];
+        if out.pts.iter().all(|h| h.w > 0.0) {
+            return out;
+        }
+    }
+    Piece2 {
+        range: [lo, hi],
+        pts: [lo, hi].map(|t| hom(n.point(t).to_vector(), 1.0)).to_vec(),
+    }
 }
 
 /// True when `t` is within [`KNOT_SNAP`] of the knot `k`.
@@ -364,6 +409,40 @@ mod tests {
             let c = chain(&s);
             let (first, last) = (c.pieces.first().unwrap(), c.pieces.last().unwrap());
             assert_eq!([first.range[0], last.range[1]], [t0, t1], "{t0}..{t1}");
+        }
+    }
+
+    /// A range wholly off a clamped curve's domain (#2972) is the curve
+    /// carried on there, where it had no pieces and panicked.
+    #[test]
+    fn nurbs_past_either_end_are_carried_on() {
+        let n = Curve2::Nurbs2(Arc::new(wavy()));
+        for (t0, t1) in [
+            (2.5 + 1e-7, 2.5 + 3e-7),
+            (2.5, 2.5 + 2e-7),
+            (2.5 + 1e-3, 2.5),
+            (-3e-7, -1e-7),
+            (0.0, -1e-3),
+            (-1e-3, 0.0),
+        ] {
+            let s = seg(n.clone(), t0, t1);
+            let c = chain(&s);
+            assert_eq!(c.pieces.len(), 1, "{t0}..{t1}");
+            assert_eq!(c.pieces[0].range, [t0, t1]);
+            follows(&s, &c, |t| t);
+        }
+        // So far off that the weights turn: still a piece, its ends the
+        // curve's.
+        for (t0, t1) in [(40.0, 60.0), (-60.0, -40.0), (3.0, 3.0), (-1.0, -1.0)] {
+            let s = seg(n.clone(), t0, t1);
+            let c = chain(&s);
+            assert_eq!(c.pieces.len(), 1, "{t0}..{t1}");
+            assert!(c.pieces[0].pts.iter().all(|h| h.w > 0.0));
+            let off = (c.start() - s.curve.point(t0).to_vector()).length();
+            assert!(
+                off <= 1e-9 * s.curve.point(t0).to_vector().length(),
+                "{off}"
+            );
         }
     }
 

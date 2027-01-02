@@ -2247,7 +2247,17 @@ fn rebuild_with(
         tool,
         run,
     };
-    crate::feature::kind_of(f).rebuild(&cx, f)
+    crate::work::caught("build", id.as_str(), || {
+        crate::feature::kind_of(f).rebuild(&cx, f)
+    })
+    .unwrap_or_else(|panic| {
+        let ty = f.type_name();
+        let e = Error::new(
+            Code::Internal,
+            format!("{ty} {id}: internal error while it was built: {panic}"),
+        );
+        (Err(e.with("feature", id).with("panic", panic)), None)
+    })
 }
 
 /// The hash of everything a feature's result depends on: ryucad's and
