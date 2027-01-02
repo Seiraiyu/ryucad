@@ -131,6 +131,10 @@ pub(crate) struct Table {
     /// it the tool's cut failed or came out wrong, so with it the whole cut
     /// is new, and where it goes wrong may be on an edge of any of them.
     pub(crate) suspect: BTreeSet<GeId>,
+    /// The edges along a curve that passes a touch without the touch's
+    /// vertex on it, in a first look: sound or not, by how far past it the
+    /// curve runs (#2939).
+    pub(crate) passing: BTreeSet<GeId>,
     /// Built for one body's listed pairs (a self-union), not operands.
     pub(crate) one: bool,
 }
@@ -773,7 +777,9 @@ pub(crate) fn build_capped(
     // or the outline along the edge and back along the curve crosses
     // itself between the vertices either side. Joined there, faces that
     // only pass near one another can touch at a vertex, which refuses
-    // cuts that are right without it: so a second look's rule.
+    // cuts that are right without it: so a second look's rule, and the
+    // first look's body is judged along such a curve (#2939).
+    let mut passed: BTreeSet<usize> = BTreeSet::new();
     for (h, g) in touched {
         let hit = &hits[h];
         let beside = self::edge_faces(&ops[hit.edge.op], hit.edge.edge);
@@ -794,8 +800,12 @@ pub(crate) fn build_capped(
                 {
                     let c = stretch_carrier[&(pi, k)];
                     let at = new_point(&carriers[c], hit.point, g, &table.vertices);
-                    if let Some(t) = at.filter(|_| m.may_look_again()) {
-                        carriers[c].points.push((t, g));
+                    if let Some(t) = at {
+                        if m.may_look_again() {
+                            carriers[c].points.push((t, g));
+                        } else {
+                            passed.insert(c);
+                        }
                     }
                 }
             }
@@ -897,6 +907,26 @@ pub(crate) fn build_capped(
         }
     }
     share_points(&mut carriers, &related, &table.vertices);
+    // A way round from a vertex back to it that doesn't close gets a
+    // vertex halfway.
+    let halves: Vec<(usize, f64, Point3)> = (0..carriers.len())
+        .flat_map(|k| {
+            open_loops(&carriers[k], &table.vertices)
+                .into_iter()
+                .map(move |(t, p)| (k, t, p))
+        })
+        .collect();
+    for (k, t, point) in halves {
+        let on = carried_by(ops, &pairs, carriers[k].member);
+        carriers[k].points.push((t, table.vertices.len()));
+        table.vertices.push(Gv {
+            point,
+            tolerance: carriers[k].tolerance.max(LINEAR_RESOLUTION),
+            originals: Vec::new(),
+            faces: on.into_iter().collect(),
+        });
+    }
+    share_points(&mut carriers, &related, &table.vertices);
     // Pieces, and the global edges they make.
     let mut pieces: Vec<Piece> = Vec::new();
     let mut carrier_pieces: Vec<Vec<usize>> = vec![Vec::new(); carriers.len()];
@@ -964,13 +994,7 @@ pub(crate) fn build_capped(
         for &(t, g) in &c.points {
             let v = &table.vertices[g];
             if c.curve.point(t).distance(v.point) > v.tolerance {
-                let on = match c.member {
-                    Member::Edge(e) => self::edge_faces(&ops[e.op], e.edge)
-                        .into_iter()
-                        .map(|face| FaceRef { op: e.op, face })
-                        .collect(),
-                    Member::Stretch { pair, .. } => vec![pairs[pair].a, pairs[pair].b],
-                };
+                let on = carried_by(ops, &pairs, c.member);
                 table.off.extend(on.into_iter().map(|f| (g, f)));
             }
         }
@@ -1000,6 +1024,9 @@ pub(crate) fn build_capped(
                 .any(|op| suspects.contains(op))
         {
             table.suspect.insert(piece_ge[pi]);
+        }
+        if passed.contains(&piece.carrier) {
+            table.passing.insert(piece_ge[pi]);
         }
     }
     for (g, gap) in gaps {
@@ -1996,6 +2023,43 @@ fn overlapping(a: &Carrier, b: &Carrier, reach: f64) -> bool {
         }
     }
     false
+}
+
+/// The faces a carrier lies on: its edge's, or the two it is a stretch of.
+fn carried_by(ops: &[Body], pairs: &[Pair], member: Member) -> Vec<FaceRef> {
+    match member {
+        Member::Edge(e) => edge_faces(&ops[e.op], e.edge)
+            .into_iter()
+            .map(|face| FaceRef { op: e.op, face })
+            .collect(),
+        Member::Stretch { pair, .. } => vec![pairs[pair].a, pairs[pair].b],
+    }
+}
+
+/// The middles of a carrier's ways round from one of its vertices back to
+/// it that don't close: the curve's two ends are two points the vertex
+/// took in, as where a pin's side leaves a cone's hole by a few
+/// nanometres of its rim and comes back a few micrometres on (#2939). No
+/// edge runs from a vertex to itself but round a closed curve, so such a
+/// way is two edges, with a vertex halfway.
+fn open_loops(c: &Carrier, gvs: &[Gv]) -> Vec<(f64, Point3)> {
+    if c.closed || c.points.len() < 2 {
+        return Vec::new();
+    }
+    let mut points = c.points.clone();
+    points.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    let reach = c.tolerance.max(LINEAR_RESOLUTION) * 4.0 + SLACK;
+    points
+        .windows(2)
+        .filter(|w| w[0].1 == w[1].1 && !super::merge::goes_round(&c.curve, [w[0].0, w[1].0]))
+        .filter_map(|w| {
+            let t = 0.5 * (w[0].0 + w[1].0);
+            let mid = c.curve.point(t);
+            let within = reach.max(gvs[w[0].1].tolerance + SLACK);
+            let far = |u: f64| mid.distance(c.curve.point(u)) > within;
+            (far(w[0].0) && far(w[1].0)).then_some((t, mid))
+        })
+        .collect()
 }
 
 /// Shares vertices between related carriers until nothing changes.
