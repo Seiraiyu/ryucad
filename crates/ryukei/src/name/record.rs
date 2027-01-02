@@ -180,7 +180,11 @@ impl Derivations {
                     parents[r.clone()].sort();
                 }
                 // Noted again, so a name derived again can be again.
-                super::derived(key, d.role, &parents, d.sorted.clone())
+                let r = super::derived(key, d.role, &parents, d.sorted.clone());
+                if let Some(z) = super::zz_get(n) {
+                    super::zz_mark(r, z.0, z.1, z.3);
+                }
+                r
             }
             None => n,
         };

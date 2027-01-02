@@ -541,6 +541,7 @@ fn derived(
     }
     let name = Name::from_u128(siphash128(&NAME_KEY, &bytes));
     record::name(name, key, role, parents, sorted);
+    zz_derived(name, parents);
     name
 }
 
@@ -788,5 +789,30 @@ mod tests {
             Role::SheetMetal(SheetMetalRole::FormCut).to_string(),
             "form-cut"
         );
+    }
+}
+
+/// Prototype only: what each name's own group needed to be told apart.
+pub static ZZ: std::sync::Mutex<std::collections::BTreeMap<Name, (char, u8, u8, usize)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// (kind, own level, inherited level, group size)
+pub fn zz_get(n: Name) -> Option<(char, u8, u8, usize)> {
+    ZZ.lock().unwrap().get(&n).copied()
+}
+pub(crate) fn zz_mark(n: Name, kind: char, level: u8, size: usize) {
+    let mut z = ZZ.lock().unwrap();
+    let e = z.entry(n).or_insert((kind, 0, 0, size));
+    e.0 = kind;
+    e.1 = e.1.max(level);
+    e.3 = e.3.max(size);
+}
+fn zz_derived(n: Name, parents: &[Name]) {
+    let mut z = ZZ.lock().unwrap();
+    let t = parents.iter().filter_map(|p| z.get(p)).map(|e| e.1.max(e.2)).max().unwrap_or(0);
+    let side = parents.iter().filter_map(|p| z.get(p)).any(|e| e.3 >= 1000);
+    if t > 0 || side {
+        let e = z.entry(n).or_insert(('d', 0, 0, 0));
+        e.2 = e.2.max(t);
+        if side { e.3 = e.3.max(1000); }
     }
 }

@@ -151,6 +151,8 @@ pub(crate) fn name(
     // Each kept piece's name.
     let mut piece_name: Vec<Name> = vec![Name::from_u128(0); kept.len()];
     let mut parents_seen: BTreeMap<Vec<Name>, usize> = BTreeMap::new();
+    let mut zz: Vec<(char, Vec<Name>, Name, String, String, String)> = Vec::new();
+    let zk = Zz { ops, table, kept, face_name: &face_name };
     for (f, list) in &pieces_of {
         if whole.contains(f) {
             for &k in list {
@@ -176,6 +178,7 @@ pub(crate) fn name(
             let mut parents = vec![face_name(*f)];
             let cut = 1..1 + cutters.len();
             parents.extend(cutters);
+            let zb = parents.clone();
             let ordinal = parents_seen.entry(parents.clone()).or_insert(0);
             if *ordinal > 0 {
                 parents.push(Name::from_u128(*ordinal as u128));
@@ -188,6 +191,7 @@ pub(crate) fn name(
                 &parents,
                 cut,
             );
+            zz.push(('p', zb, piece_name[k], String::new(), zk.piece(k), zk.piece2(k)));
         }
     }
     // Faces.
@@ -320,23 +324,27 @@ pub(crate) fn name(
                     let mut parents = vec![own];
                     let cut = 1..1 + cutters.len();
                     parents.extend(cutters);
+                    let zb = parents.clone();
                     let ordinal = by_cut.entry(parents.clone()).or_insert(0);
                     if *ordinal > 0 {
                         parents.push(Name::from_u128(*ordinal as u128));
                     }
                     *ordinal += 1;
-                    body.derive_name_sorted(
+                    let n = body.derive_name_sorted(
                         "boolean",
                         key,
                         Role::Boolean(BooleanRole::Cut),
                         &parents,
                         cut,
-                    )
+                    );
+                    zz.push(('c', zb, n, String::new(), zk.ends(g), zk.far(g)));
+                    n
                 }
             }
             Member::Stretch { pair, .. } => {
                 let (a, b) = pair_faces(table, pair);
                 let mut parents = vec![face_name(a), face_name(b)];
+                let zb = parents.clone();
                 let ordinal = by_pair.entry((a, b)).or_insert(0);
                 if *ordinal > 0 {
                     parents.push(Name::from_u128(*ordinal as u128));
@@ -349,6 +357,7 @@ pub(crate) fn name(
                     &parents,
                 );
                 journal.push(Event::Created(n));
+                zz.push(('e', zb, n, zk.side(g, a, b), zk.edge(g, a, b), zk.far(g)));
                 n
             }
         };
@@ -425,6 +434,7 @@ pub(crate) fn name(
                 parents.sort();
                 parents.dedup();
                 let set = 0..parents.len();
+                let zb = parents.clone();
                 let ordinal = by_faces.entry(parents.clone()).or_insert(0);
                 if *ordinal > 0 {
                     parents.push(Name::from_u128(*ordinal as u128));
@@ -438,6 +448,7 @@ pub(crate) fn name(
                     set,
                 );
                 journal.push(Event::Created(n));
+                zz.push(('v', zb, n, zk.hand(g), zk.corner(g), zk.corner2(g)));
                 n
             }
         };
@@ -452,7 +463,269 @@ pub(crate) fn name(
             }
         }
     }
+    // A piece some of whose siblings are cut by all its cutters and more,
+    // or by some of them: their own edges tell them apart.
+    let bases: Vec<Vec<Name>> = zz.iter().filter(|z| z.0 == 'p').map(|z| z.1.clone()).collect();
+    for z in zz.iter_mut().filter(|z| z.0 == 'p') {
+        let within = |a: &[Name], b: &[Name]| a.iter().all(|x| b.contains(x));
+        if bases.iter().any(|b| b[0] == z.1[0] && *b != z.1 && (within(b, &z.1) || within(&z.1, b))) {
+            z.3 = z.4.clone();
+        }
+    }
+    let new = zz_sum(zz, key);
+    if std::env::var("RYUKEI_NAMES").is_ok_and(|v| v == "2") {
+        let all: Vec<(EntityId, Name)> = body.faces().map(|f| (EntityId::Face(f), body.faces[f].name))
+            .chain(body.edges().map(|e| (EntityId::Edge(e), body.edges[e].name)))
+            .chain(body.vertices().map(|v| (EntityId::Vertex(v), body.vertices[v].name))).collect();
+        for (x, n) in all {
+            if let Some(m) = new.get(&n) { body.rename(x, *m); }
+        }
+        journal = journal.renamed(|n| new.get(&n).copied().unwrap_or(n));
+    }
     journal
+}
+
+
+struct Zz<'a, F: Fn(FaceRef) -> Name> {
+    ops: &'a [Body],
+    table: &'a Table,
+    kept: &'a [Kept],
+    face_name: &'a F,
+}
+impl<F: Fn(FaceRef) -> Name> Zz<'_, F> {
+    fn faces_of(&self, g: GeId) -> BTreeSet<FaceRef> {
+        let mut out = BTreeSet::new();
+        for m in &self.table.edges[g].members {
+            match *m {
+                Member::Stretch { pair, .. } => {
+                    let (a, b) = self.table.pairs[pair];
+                    out.insert(a);
+                    out.insert(b);
+                }
+                Member::Edge(e) => {
+                    let b = &self.ops[e.op];
+                    for fin in b.edge_fins(e.edge) {
+                        out.insert(FaceRef { op: e.op, face: b.loops[b.fins[fin].loop_].face });
+                    }
+                }
+            }
+        }
+        out
+    }
+    fn names(&self, it: impl IntoIterator<Item = FaceRef>) -> String {
+        let s: BTreeSet<Name> = it.into_iter().map(|f| (self.face_name)(f)).collect();
+        format!("{s:?}")
+    }
+    /// Senses in which the kept pieces of `f` run `g`.
+    fn senses(&self, g: GeId, f: FaceRef) -> Vec<bool> {
+        let mut v = Vec::new();
+        for k in self.kept.iter().filter(|k| k.piece.face == f) {
+            for l in &k.piece.loops {
+                if let Boundary::Arcs(a) = l {
+                    for (h, s) in a {
+                        if *h == g {
+                            v.push(*s == crate::topo::Sense::Forward);
+                        }
+                    }
+                }
+            }
+        }
+        v
+    }
+    fn ends(&self, g: GeId) -> String {
+        let e = &self.table.edges[g];
+        let own = self.faces_of(g);
+        let f = |v: GvId| self.names(self.table.vertices[v].faces.iter().copied().filter(|f| !own.contains(f)));
+        format!("{}>{}", f(e.start), f(e.end))
+    }
+    fn turn(&self, g: GeId, f: FaceRef) -> i32 {
+        use crate::geom::Surface;
+        let b = &self.ops[f.op];
+        let s: &Surface = &b.surfaces[b.faces[f.face].surface];
+        let fr = match s {
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => s.frame(),
+            _ => None,
+        };
+        let Some(fr) = fr else { return 0 };
+        let e = &self.table.edges[g];
+        let (x, y) = (fr.x().get(), fr.y().get());
+        let mut total = 0.0;
+        let mut last: Option<f64> = None;
+        for i in 0..=64 {
+            let t = e.interval[0] + (e.interval[1] - e.interval[0]) * i as f64 / 64.0;
+            let d = e.curve.point(t) - fr.origin();
+            let a = crate::math::atan2(d.dot(y), d.dot(x));
+            if let Some(l) = last {
+                let mut w = a - l;
+                if w > std::f64::consts::PI { w -= 2.0 * std::f64::consts::PI }
+                if w < -std::f64::consts::PI { w += 2.0 * std::f64::consts::PI }
+                total += w;
+            }
+            last = Some(a);
+        }
+        (total / (2.0 * std::f64::consts::PI)).round() as i32
+    }
+    /// The edge run so that its first face's kept side is on its left:
+    /// where it starts and ends, or how it goes round its faces.
+    fn edge(&self, g: GeId, a: FaceRef, b: FaceRef) -> String {
+        let s = self.senses(g, a);
+        let t = self.senses(g, b);
+        let run = match (s.as_slice(), t.as_slice()) {
+            ([x], _) => Some(*x),
+            (_, [y]) => Some(!*y),
+            _ => None,
+        };
+        let e = &self.table.edges[g];
+        let own = self.faces_of(g);
+        let f = |v: GvId| self.names(self.table.vertices[v].faces.iter().copied().filter(|f| !own.contains(f)));
+        let (p, q, k) = (f(e.start), f(e.end), if e.start == e.end { (self.turn(g, a), self.turn(g, b)) } else { (0, 0) });
+        match run {
+            Some(true) => format!("{p}>{q} {k:?}"),
+            Some(false) => format!("{q}>{p} {:?}", (-k.0, -k.1)),
+            None => format!("? {} {}", p.clone().min(q.clone()), p.max(q)),
+        }
+    }
+    /// Which of the crossings two surfaces can have this one is: the way
+    /// the edge runs along a cylinder's or cone's ruling, or how it turns.
+    fn side(&self, g: GeId, a: FaceRef, b: FaceRef) -> String {
+        use crate::geom::{Curve, Surface};
+        let run = match (self.senses(g, a).as_slice(), self.senses(g, b).as_slice()) {
+            ([x], _) => if *x { 1 } else { -1 },
+            (_, [y]) => if *y { -1 } else { 1 },
+            _ => return String::new(),
+        };
+        let e = &self.table.edges[g];
+        let mut out = String::new();
+        for f in [a, b] {
+            let o = &self.ops[f.op];
+            let s: &Surface = &o.surfaces[o.faces[f.face].surface];
+            if let (Curve::Line(_), Surface::Cylinder(_) | Surface::Cone(_)) = (&e.curve, s) {
+                let d = e.curve.point(e.interval[1]) - e.curve.point(e.interval[0]);
+                let up = d.dot(s.frame().unwrap().z().get()) > 0.0;
+                out += &format!("l{}", if up { run } else { -run });
+            }
+            let t = if e.start == e.end { self.turn(g, f) * run } else { 0 };
+            if t != 0 { out += &format!("t{t}"); }
+        }
+        out
+    }
+    /// The way three faces go round a vertex.
+    fn hand(&self, v: GvId) -> String {
+        use crate::geom::Surface;
+        let fs: Vec<FaceRef> = self.table.vertices[v].faces.iter().copied().collect();
+        let curved = fs.iter().any(|f| !matches!(&self.ops[f.op].surfaces[self.ops[f.op].faces[f.face].surface], Surface::Plane(_)));
+        if fs.len() != 3 || !curved { return String::new(); }
+        self.corner(v)
+    }
+    /// The faces met along the edges on from each end.
+    fn far(&self, g: GeId) -> String {
+        let e = &self.table.edges[g];
+        let f = |v: GvId| {
+            let mut out: Vec<String> = self.table.edges.iter().enumerate()
+                .filter(|(h, x)| *h != g && (x.start == v || x.end == v))
+                .map(|(h, x)| format!("{}{}", self.names(self.faces_of(h)),
+                    self.names(self.table.vertices[if x.start == v { x.end } else { x.start }].faces.iter().copied())))
+                .collect();
+            out.sort();
+            out.concat()
+        };
+        let (p, q) = (f(e.start), f(e.end));
+        format!("{} {}", p.clone().min(q.clone()), p.max(q))
+    }
+    /// How the kept pieces turn round a vertex: each piece's face, the
+    /// face beyond the edge it comes in by and beyond the one it leaves by.
+    fn corner(&self, v: GvId) -> String {
+        let mut out: Vec<String> = Vec::new();
+        for k in self.kept {
+            for l in &k.piece.loops {
+                let Boundary::Arcs(a) = l else { continue };
+                for i in 0..a.len() {
+                    let (g, s) = a[i];
+                    let (h, _) = a[(i + 1) % a.len()];
+                    let e = &self.table.edges[g];
+                    let end = if s == crate::topo::Sense::Forward { e.end } else { e.start };
+                    if end == v {
+                        let x = |g: GeId| self.names(self.faces_of(g).into_iter().filter(|f| *f != k.piece.face));
+                        out.push(format!("{:?}:{}>{};", (self.face_name)(k.piece.face), x(g), x(h)));
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.concat()
+    }
+    fn corner2(&self, v: GvId) -> String {
+        let mut out: Vec<String> = self.table.edges.iter()
+            .enumerate()
+            .filter(|(_, x)| x.start == v || x.end == v)
+            .map(|(h, x)| format!("{}{}", self.names(self.faces_of(h)),
+                self.names(self.table.vertices[if x.start == v { x.end } else { x.start }].faces.iter().copied())))
+            .collect();
+        out.sort();
+        out.concat()
+    }
+    /// The edges round a piece, by their faces.
+    fn piece(&self, k: usize) -> String {
+        let p = &self.kept[k].piece;
+        let mut out: Vec<String> = Vec::new();
+        for l in &p.loops {
+            if let Boundary::Arcs(a) = l {
+                for &(g, _) in a {
+                    out.push(self.names(self.faces_of(g).into_iter().filter(|f| *f != p.face)));
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out.concat()
+    }
+    fn piece2(&self, k: usize) -> String {
+        let p = &self.kept[k].piece;
+        let mut out: Vec<String> = Vec::new();
+        for l in &p.loops {
+            if let Boundary::Arcs(a) = l {
+                for &(g, s) in a {
+                    let e = &self.table.edges[g];
+                    let (x, y) = if s == crate::topo::Sense::Forward { (e.start, e.end) } else { (e.end, e.start) };
+                    let n = |v: GvId| self.names(self.table.vertices[v].faces.iter().copied());
+                    let w = if e.start == e.end { self.turn(g, p.face) * if s == crate::topo::Sense::Forward { 1 } else { -1 } } else { 0 };
+                    out.push(format!("{}{}{}{w}", self.names(self.faces_of(g).into_iter().filter(|f| *f != p.face)), n(x), n(y)));
+                }
+            }
+        }
+        out.sort();
+        out.concat()
+    }
+}
+fn zz_sum(zz: Vec<(char, Vec<Name>, Name, String, String, String)>, key: OpKey) -> BTreeMap<Name, Name> {
+    let mut groups: BTreeMap<(char, Vec<Name>), Vec<(Name, [String; 3])>> = BTreeMap::new();
+    for (k, b, n, x, y, z) in zz {
+        let y = format!("{x}|{y}");
+        let z = format!("{y}|{z}");
+        groups.entry((k, b)).or_default().push((n, [x, y, z]));
+    }
+    let mut new = BTreeMap::new();
+    for ((k, base), v) in groups {
+        for (i, (n, d)) in v.iter().enumerate() {
+            let level = if v.len() == 1 {
+                0
+            } else {
+                1 + (0..3).find(|&i| v.iter().filter(|o| o.1[i] == d[i]).count() == 1).unwrap_or(3) as u8
+            };
+            let size = v.len() + if d[0].is_empty() { 0 } else { 1000 };
+            crate::name::zz_mark(*n, k, level, size);
+            let tell = match level { 0 | 1 => d[0].clone(), 2 => d[1].clone(), _ => format!("{}tied{i}", d[1]) };
+            if !tell.is_empty() {
+                use crate::name::Derive;
+                let mut p = base.clone();
+                p.push(Name::from_u128(OpKey::from_bytes(tell.as_bytes()).0));
+                let m = Name::derive(key, Role::Boolean(BooleanRole::Merged), &p);
+                crate::name::zz_mark(m, k, level, size);
+                new.insert(*n, m);
+            }
+        }
+    }
+    new
 }
 
 /// The faces of other operands whose curves bound a piece of face `own`
