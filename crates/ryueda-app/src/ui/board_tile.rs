@@ -9,6 +9,7 @@ use crate::core::window::BoardShown;
 use crate::core::window::{Mode, Window};
 use crate::ui::board::{Frame, Gpu};
 use crate::ui::canvas::REACH;
+use crate::ui::plain;
 use eframe::egui;
 use eframe::egui_wgpu::{RenderState, wgpu};
 use ryu_app::canvas::{Camera, navigate};
@@ -17,6 +18,8 @@ use ryu_app::canvas::{Camera, navigate};
 #[derive(Default)]
 pub struct Kept {
     gpu: Option<Gpu>,
+    /// Why this card can't draw the board, once it has refused.
+    cant: Option<String>,
     texture: Option<egui::TextureId>,
     /// Where the last plain click landed and what it took: the next one
     /// there, the board not moved since, takes the next thing (#2016).
@@ -453,7 +456,9 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         {
             clicked = Some((Some(u), false));
         }
-        if let Some(rs) = gpu {
+        if let Some(why) = &kept.cant {
+            plain::cant_draw(ui, rect, "boards", why);
+        } else if let Some(rs) = gpu {
             let marks = board_marks(
                 scene,
                 &w.nav,
@@ -490,31 +495,37 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 (rect.width() * ppp).round().max(1.0) as u32,
                 (rect.height() * ppp).round().max(1.0) as u32,
             ];
-            let pass = kept
-                .gpu
-                .get_or_insert_with(|| Gpu::new(&rs.device, &rs.adapter));
-            let view = pass.render(&rs.device, &rs.queue, size_px, &frame);
-            let mut renderer = rs.renderer.write();
-            let id = match kept.texture {
-                Some(id) => {
-                    renderer.update_egui_texture_from_wgpu_texture(
-                        &rs.device,
-                        view,
-                        wgpu::FilterMode::Linear,
-                        id,
-                    );
-                    id
+            let gpu = &mut kept.gpu;
+            let picture = plain::tried(&rs.device, || {
+                gpu.get_or_insert_with(|| Gpu::new(&rs.device, &rs.adapter))
+                    .render(&rs.device, &rs.queue, size_px, &frame)
+            });
+            match picture {
+                Ok(view) => {
+                    let mut renderer = rs.renderer.write();
+                    let id = match kept.texture {
+                        Some(id) => {
+                            renderer.update_egui_texture_from_wgpu_texture(
+                                &rs.device,
+                                view,
+                                wgpu::FilterMode::Linear,
+                                id,
+                            );
+                            id
+                        }
+                        None => *kept.texture.insert(renderer.register_native_texture(
+                            &rs.device,
+                            view,
+                            wgpu::FilterMode::Linear,
+                        )),
+                    };
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter_at(rect)
+                        .image(id, rect, uv, egui::Color32::WHITE);
+                    drawn = true;
                 }
-                None => *kept.texture.insert(renderer.register_native_texture(
-                    &rs.device,
-                    view,
-                    wgpu::FilterMode::Linear,
-                )),
-            };
-            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ui.painter_at(rect)
-                .image(id, rect, uv, egui::Color32::WHITE);
-            drawn = true;
+                Err(why) => plain::cant_draw(ui, rect, "boards", kept.cant.insert(why)),
+            }
         }
         // Comments' and assumptions' pins on this board (ryueda 19.A),
         // and an area being dragged out for a comment.
