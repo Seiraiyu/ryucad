@@ -18,6 +18,9 @@
         "lint": {
           "added": [],
           "delta": 0,
+          "leaves_out": [
+            "pcb_plane_fragmented: pours' narrow necks, which only `board lint` looks for"
+          ],
           "removed": [],
           "score": 92
         },
@@ -289,6 +292,9 @@
         "lint": {
           "added": [],
           "delta": 0,
+          "leaves_out": [
+            "pcb_plane_fragmented: pours' narrow necks, which only `board lint` looks for"
+          ],
           "removed": [],
           "score": 92
         },
@@ -562,6 +568,9 @@
         "lint": {
           "added": [],
           "delta": 0,
+          "leaves_out": [
+            "pcb_plane_fragmented: pours' narrow necks, which only `board lint` looks for"
+          ],
           "removed": [],
           "score": 92
         },
