@@ -106,7 +106,7 @@ fn truth(c: &Case, h: i64) -> Option<Vec<f64>> {
 #[test]
 fn rv_section() {
     let seeds: Vec<u64> = std::env::var("RV_SEEDS").unwrap().split(',').map(|s| s.parse().unwrap()).collect();
-    let r: Vec<String> = seeds.into_par_iter().filter_map(|s| { let c = case(s); let t = truth(&c, 25_000)?; let i = run(&c, 100_000, false).map(|x| x.1);
+    let r: Vec<String> = seeds.into_par_iter().filter_map(|s| { let c = case(s); let t = truth(&c, std::env::var("RV_H").map_or(25_000, |v| v.parse().unwrap()))?; let i = run(&c, 100_000, false).map(|x| x.1);
         Some((0..c.strips.len()).map(|k| format!("S {s} {k} {:.3} {} {}\n", t[k], i.as_ref().map_or("none".into(), |i| format!("{:.3}", i[k])), show(&c))).collect::<String>()) }).collect();
     print!("{}", r.concat());
 }
