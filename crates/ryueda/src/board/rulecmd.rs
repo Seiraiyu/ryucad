@@ -1228,7 +1228,8 @@ pub fn set(
     let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
     let p = session.project();
-    let w = overridden_warnings(&rules::of(p, &p.boards[&id])?);
+    let b = &p.boards[&id];
+    let w = overridden_warnings(&rules::of(p, b)?, b);
     if !w.is_empty() {
         v["warnings"] = json!(w);
     }
@@ -1267,14 +1268,29 @@ fn group(f: &mut RulesFile, class: Option<&str>, id: &str, value: Option<&str>) 
 }
 
 /// The `rule_overridden` warnings for every set `pair.width` the
-/// impedance solve gives way (ryueda 15.E, #1266).
-fn overridden_warnings(r: &rules::Rules) -> Vec<Value> {
-    r.overridden()
-        .iter()
-        .map(|o| {
-            let layer = super::file::CopperLayer::at(o.layer, r.copper).short();
-            serde_json::to_value(o.warning(&layer)).unwrap_or(Value::Null)
-        })
+/// impedance solve gives way (ryueda 15.E, #1266), and every thermal gap
+/// and spoke set that a pour's own limits raise (#2677).
+fn overridden_warnings(r: &rules::Rules, b: &super::load::BoardFiles) -> Vec<Value> {
+    let pairs = r.overridden().into_iter().map(|o| {
+        let layer = super::file::CopperLayer::at(o.layer, r.copper).short();
+        serde_json::to_value(o.warning(&layer)).unwrap_or(Value::Null)
+    });
+    let pours = (b.pours.iter())
+        .filter_map(|(id, l)| Some((id, l.item.as_ref().ok()?)))
+        .flat_map(|(id, p)| thermal_warnings(r, &b.id, id, p));
+    pairs.chain(pours).collect()
+}
+
+/// What `p`'s limits raise of the thermals asked of it, as warnings.
+pub(super) fn thermal_warnings(
+    r: &rules::Rules,
+    board: &Id,
+    id: &Id,
+    p: &super::pour::Pour,
+) -> Vec<Value> {
+    r.thermal_overridden(&format!("{board}:pour/{id}"), p)
+        .into_iter()
+        .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
         .collect()
 }
 
@@ -1298,15 +1314,36 @@ fn commit_rules(
     if let Some(rule) = rule.filter(|_| !session.batching)
         && let Ok(c) = session.board_check(id)
     {
-        let w: Vec<Value> = (c.findings.iter())
+        let mut w: Vec<Value> = (c.findings.iter())
             .filter(|f| f.code == Code::RuleScopeEmpty && f.details["rule"] == rule.as_str())
             .map(|f| json!({"code": f.code, "message": f.message, "details": f.details}))
             .collect();
+        w.extend(raised_by(&c.shapes, rule));
         if !w.is_empty() {
             v["warnings"] = json!(w);
         }
     }
     Ok(v)
+}
+
+/// What each pour raises of the thermal gap and spokes the scoped rule
+/// `rule` asks (#2677): one `rule_overridden` warning a pour and field.
+fn raised_by(s: &super::shapes::BoardShapes, rule: &Id) -> Vec<Value> {
+    let source = format!("rule:{rule}");
+    let mut out = Vec::new();
+    for p in &s.pours {
+        let me = format!("{}:pour/{}", s.id, p.id);
+        for (key, flag, gap) in [
+            ("connect.gap", "clearance", true),
+            ("connect.spoke", "min-width", false),
+        ] {
+            let raised = (p.thermals.iter())
+                .filter_map(|t| if gap { &t.gap_raised } else { &t.spoke_raised }.as_ref())
+                .find(|r| r.asked.source == source);
+            out.extend(raised.map(|r| json!(r.warning(key, flag, &me, &p.net))));
+        }
+    }
+    out
 }
 
 fn open(
@@ -1851,7 +1888,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             }
         }
     }
-    let w = overridden_warnings(&r);
+    let w = overridden_warnings(&r, &p.boards[&id]);
     if !w.is_empty() {
         v["warnings"] = json!(w);
     }

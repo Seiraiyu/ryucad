@@ -5,13 +5,17 @@
 
 use super::super::drc::{BoardCheck, Ctx, Finding};
 use super::super::pi;
+use super::super::pour::PourInfo;
+use super::super::shapes::BoardShapes;
 use super::routing::far;
 use super::{Lints, scoped};
 use crate::error::Code;
 use crate::query::Kind;
 use rayon::prelude::*;
 use ryu_board::geom::Point;
+use ryu_copper::poly::Polygons;
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
@@ -111,13 +115,45 @@ pub(crate) fn necks(c: &BoardCheck, lints: &Lints) -> Necks {
             if least <= 0 {
                 return None;
             }
-            let at: Vec<Point> = ryu_copper::fill::necks(&p.polygons, least)
+            let at: Vec<Point> = ryu_copper::fill::necks(&spokeless(s, p, least), least)
                 .into_iter()
                 .map(|k| k.at)
                 .collect();
             (!at.is_empty()).then(|| (me, (layer(p.layer, n), p.net.clone(), at)))
         })
         .collect()
+}
+
+/// A pour's fill without the spokes of its thermal pads narrower than
+/// `least` (#2677): a spoke is narrow on purpose, and no neck of the plane.
+/// What lies within a thermal pad's gap is nothing but spokes, so that is
+/// what goes; a neck between two pads' gaps stays.
+fn spokeless<'a>(s: &BoardShapes, p: &'a PourInfo, least: i64) -> Cow<'a, Polygons> {
+    use ryu_copper::poly;
+    let o = ryu_copper::fill::opts();
+    let gaps: BTreeMap<&str, i64> = (p.thermals.iter())
+        .filter(|t| t.kept > 0 && t.spoke_nm < least)
+        .map(|t| (t.pad.as_str(), t.gap_nm))
+        .collect();
+    if gaps.is_empty() {
+        return Cow::Borrowed(&p.polygons);
+    }
+    let n = s.n();
+    let pads = (s.pads.iter())
+        .filter_map(|x| Some((*gaps.get(x.reference.as_str())?, x.copper_on(p.layer, n)?)));
+    let vias = s.vias.iter().filter_map(|v| {
+        let gap = gaps.get(format!("{}:via/{}", s.id, v.id).as_str())?;
+        Some((*gap, v.copper_on(p.layer, n)?))
+    });
+    let mut cut = poly::Rings::default();
+    for (gap, copper) in pads.chain(vias) {
+        let flat = poly::merge_layer(&poly::flatten_shape(copper, &o), &[]);
+        let r = poly::grow(&flat, gap, &o).rings();
+        cut.bound = cut.bound.max(r.bound);
+        cut.rings.extend(r.rings);
+    }
+    let cut = poly::simplify(&cut, poly::FillRule::NonZero);
+    Cow::Owned(poly::difference(&p.polygons, &cut))
 }
 
 /// `pcb_swiss_cheese`: a pour whose voids take more than `share_max` of
@@ -655,6 +691,66 @@ mod tests {
             .or_default()
             .insert("neck_min_nm".into(), 0);
         assert!(judge(4, false, &off).is_empty());
+    }
+
+    /// #2677: a thermal pad's spokes aren't necks; a bridge as narrow
+    /// beside it is.
+    #[test]
+    fn a_thermal_pads_spokes_are_no_necks() {
+        let (_d, p, id) = placed_on(4, &[]);
+        let base = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let judge = |thermal: bool, bridge: bool| {
+            // Two halves, a pad in the 2 mm between them, and its spokes to
+            // both; perhaps a bridge past it.
+            let mut s = (*base.shapes).clone();
+            let mut pad = (s.pads.iter())
+                .find(|x| x.copper_on(0, 4).is_some())
+                .unwrap()
+                .clone();
+            let at = Point::new(11 * MM, 5 * MM);
+            let shape = std::sync::Arc::new(rect(at, MM, MM));
+            pad.at = at;
+            pad.size = [MM, MM];
+            pad.net = Some("sig".into());
+            pad.copper = shape.clone();
+            pad.layers = vec![Some(shape), None, None, None];
+            let mut parts = vec![
+                rect(Point::new(5 * MM, 5 * MM), 10 * MM, 10 * MM),
+                rect(Point::new(17 * MM, 5 * MM), 10 * MM, 10 * MM),
+                rect(at, 3 * MM, MM / 4),
+            ];
+            if bridge {
+                parts.push(rect(Point::new(11 * MM, 8 * MM), 4 * MM, MM / 4));
+            }
+            let flat: Vec<_> = (parts.iter())
+                .flat_map(|r| ryu_copper::poly::flatten_shape(r, &ryu_copper::fill::opts()))
+                .collect();
+            let fill = ryu_copper::poly::merge_layer(&flat, &[]);
+            let mut pour = pour("p", "sig", 0, fill.clone(), fill);
+            if thermal {
+                pour.thermals.push(crate::board::pour::Thermal {
+                    pad: pad.reference.clone(),
+                    kept: 2,
+                    wanted: 2,
+                    source: "ryueda".into(),
+                    gap_nm: MM / 2,
+                    spoke_nm: MM / 4,
+                    gap_raised: None,
+                    spoke_raised: None,
+                });
+            }
+            s.pads = vec![pad];
+            s.pours = vec![pour];
+            let conn = std::sync::Arc::new(crate::board::connect::connect("b", &s));
+            let b = &p.boards[&id];
+            let c = crate::board::drc::check_with(&p, b, s.into(), conn, None, None, None).unwrap();
+            necks(&c, &Lints::default())
+                .get(&format!("{id}:pour/p"))
+                .map_or(0, |x| x.2.len())
+        };
+        assert_eq!(judge(false, false), 1);
+        assert_eq!(judge(true, false), 0);
+        assert_eq!(judge(true, true), 1);
     }
 
     #[test]

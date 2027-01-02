@@ -2052,6 +2052,7 @@ details! {
         key("set", Num, "For a set rule the solve gave way: the value set, in nanometres."),
         key("used", Num, "The value used instead, in nanometres."),
         key("source", Str, "What the used value came from, such as `impedance:coupled-coated-microstrip`."),
+        key("pour", Str, "The pour whose clearance or least width is used: `<board>:pour/<id>`."),
         key("net", Str, "The net it was solved for."),
         key("layer", Str, "The copper layer it was solved on."),
     ],
@@ -2415,6 +2416,10 @@ details! {
         ),
         key("gap_nm", Num, "The connection's thermal gap (ryueda 15.E)."),
         key("spoke_nm", Num, "The connection's spoke width (ryueda 15.E)."),
+        key("gap_asked_nm", Num, "The gap asked, when the pour's clearance raised it."),
+        key("gap_held_by", Str, "Where that clearance came from, as `rule`'s."),
+        key("spoke_asked_nm", Num, "The spoke width asked, when the pour's least width raised it."),
+        key("spoke_held_by", Str, "Where that least width came from, as `rule`'s."),
     ],
     PourNeck => [
         key("net", Str, "The pour's net."),
