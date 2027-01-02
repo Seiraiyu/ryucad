@@ -36875,6 +36875,73 @@ fn board_lint_finds_decoupling_and_idioms_apart() {
     assert_eq!(c5(&lint), Vec::<Value>::new(), "{lint}");
 }
 
+/// A loop past PI's own limit keeps its lint finding (#2872): with PI's at
+/// 2 mm and lint's at 1 mm, each of the buck's loops PI measures past 1 mm
+/// is `pcb_decap_far`, one with a half over 2 mm said to be over it, and no
+/// finding is gone that the looser limit had.
+#[test]
+fn a_loop_past_pis_limit_keeps_its_lint_finding() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let far = |v: &Value| -> std::collections::BTreeMap<String, Value> {
+        let of = v["findings"].as_array().unwrap().iter();
+        of.filter(|f| f["code"] == "pcb_decap_far")
+            .map(|f| {
+                let cap = f["details"]["capacitor"].as_str().unwrap();
+                (cap.to_owned(), f.clone())
+            })
+            .collect()
+    };
+    let limit = ["--param", "pcb_decap_far.loop_max=1mm"];
+    p.ok(&[&["board", "lint", "configure", id], &limit[..]].concat());
+    let loose = far(&p.ok(&["board", "lint", id]));
+    assert!(loose.values().all(|f| f["details"].get("over").is_none()));
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pi.decoupling_loop_max=2mm",
+        "--allow-errors",
+    ]);
+    let pi = p.ok(&["board", "pi", "run", id]);
+    let tight = far(&p.ok(&["board", "lint", id]));
+    assert_eq!(
+        tight.keys().collect::<Vec<_>>(),
+        loose.keys().collect::<Vec<_>>()
+    );
+    let mut overs = 0;
+    for c in pi["decoupling"].as_array().unwrap() {
+        let cap = c["capacitor"].as_str().unwrap();
+        let nm = |key: &str| c[key].as_i64().unwrap();
+        let Some(f) = tight.get(cap) else {
+            assert!(nm("loop_nm") <= 1_000_000, "{c}");
+            continue;
+        };
+        let d = &f["details"];
+        let over: Vec<&str> = [("supply", "supply_nm"), ("return", "return_nm")]
+            .into_iter()
+            .filter(|(_, key)| nm(key) > 2_000_000)
+            .map(|(name, key)| {
+                assert_eq!(d[key], json!(2_000_000), "{f}");
+                name
+            })
+            .collect();
+        let said = f["message"].as_str().unwrap();
+        if over.is_empty() {
+            assert!(d.get("over").is_none(), "{f}");
+            assert_eq!(d["loop_nm"], c["loop_nm"], "{f}");
+        } else {
+            overs += 1;
+            assert_eq!(d["over"], json!(over), "{f}");
+            assert!(d["loop_nm"].as_i64().unwrap() <= nm("loop_nm"), "{f}");
+            assert!(said.contains(" is over ") && said.contains("over 2.00 mm"));
+        }
+        assert_eq!(f["id"], loose[cap]["id"], "the same finding");
+    }
+    assert!(overs > 0, "{pi}");
+}
+
 /// PI finds the way to a capacitor standing on a track its pin's own meets
 /// part-way (the breakout's C1), and to one whose ground goes through a
 /// plated pad and the plane under it (C2) (#2915): both had no loop.
@@ -36893,6 +36960,43 @@ fn pi_finds_a_loop_through_a_tracks_middle_and_a_plated_pad() {
     };
     about("C1", "supply_nm", 2_465_000);
     about("C2", "return_nm", 11_555_000);
+}
+
+/// A capacitor on the track between its pin and a plane's via isn't called
+/// too far because that track runs on (#2923's review): on the breakout,
+/// C1's supply goes on into a pour of 3V3, and then its ground runs 14 mm
+/// past a via beside it, each joined part-way.
+#[test]
+fn a_close_capacitor_on_copper_that_runs_on_is_not_too_far() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let id = breakout_board::BOARD;
+    let run = |args: &[&str]| p.ok(&[args, &["--allow-errors"]].concat());
+    let near = |half: &str, want: i64| {
+        let pi = p.ok(&["board", "pi", "run", id]);
+        let caps = pi["decoupling"].as_array().unwrap();
+        let c1 = caps.iter().find(|c| c["capacitor"] == "C1").unwrap();
+        let way = c1[half].as_i64().unwrap_or_else(|| panic!("{c1}"));
+        assert!((way - want).abs() < 50_000, "{half}: {c1}");
+        let lint = p.ok(&["board", "lint", id, "--code", "pcb_decap_far"]);
+        let mut of = lint["findings"].as_array().unwrap().iter();
+        assert!(of.all(|f| f["details"]["capacitor"] != "C1"), "{lint}");
+    };
+    run(&["board", "track", "delete", id, "v33_u1_8"]);
+    #[rustfmt::skip]
+    run(&["board", "track", "edit", id, "v33_main", "--path", "U1/8", "14.5,8.475", "14.5,9.9", "11.5,9.9"]);
+    #[rustfmt::skip]
+    run(&["board", "via", "add", id, "--net", "rail:v3v3", "--at", "11.5,9.9", "--id", "v_p"]);
+    #[rustfmt::skip]
+    run(&["board", "pour", "add", id, "--net", "rail:v3v3", "--layer", "bottom", "--id", "p33", "--rect", "0.5,0.5,15.8,10.2"]);
+    near("supply_nm", 2_466_000);
+    #[rustfmt::skip]
+    run(&["board", "track", "edit", id, "gnd_c1", "--path", "C1/2", "15.46,10.3", "1.0,10.3"]);
+    #[rustfmt::skip]
+    run(&["board", "via", "add", id, "--net", "rail:gnd", "--at", "14.4,10.3", "--id", "v_g"]);
+    near("return_nm", 1_940_000);
 }
 
 /// `board lint` on the buck (ryueda 16.H Task 11): its score is its
