@@ -1,0 +1,26 @@
+name: scratch-wf-write-cap2
+on:
+  push:
+    branches: [scratch-wf-write-cap2]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix: {side: [old, new]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - if: matrix.side == 'old'
+        run: git checkout 72df25f765b2a51fb11f55135951eb3d12851388 -- crates/ryueda/src
+      - run: cargo test -p ryueda --test cli --no-fail-fast -- past_the_cap every_answer_the_cap --nocapture
+      - if: always() && matrix.side == 'new'
+        run: cargo test -p ryueda --lib
+      - if: always() && matrix.side == 'new'
+        run: cargo clippy -p ryueda --all-targets -- -D warnings
