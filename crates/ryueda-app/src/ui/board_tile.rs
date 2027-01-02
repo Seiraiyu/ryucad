@@ -19,7 +19,7 @@ use ryu_app::canvas::{Camera, navigate};
 pub struct Kept {
     gpu: Option<Gpu>,
     /// Why this card can't draw the board, once it has refused.
-    cant: Option<String>,
+    cant: plain::Refusal,
     texture: Option<egui::TextureId>,
     /// Where the last plain click landed and what it took: the next one
     /// there, the board not moved since, takes the next thing (#2016).
@@ -456,7 +456,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         {
             clicked = Some((Some(u), false));
         }
-        if let Some(why) = &kept.cant {
+        if let Some(why) = kept.cant.of(rect.size(), &scene.revision) {
             plain::cant_draw(ui, rect, "boards", why);
         } else if let Some(rs) = gpu {
             let marks = board_marks(
@@ -524,7 +524,12 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                         .image(id, rect, uv, egui::Color32::WHITE);
                     drawn = true;
                 }
-                Err(why) => plain::cant_draw(ui, rect, "boards", kept.cant.insert(why)),
+                Err(why) => {
+                    // What it had made by then may be no good.
+                    kept.gpu = None;
+                    let why = kept.cant.keep(rect.size(), &scene.revision, why);
+                    plain::cant_draw(ui, rect, "boards", why);
+                }
             }
         }
         // Comments' and assumptions' pins on this board (ryueda 19.A),

@@ -200,6 +200,26 @@ pub fn cant_draw(ui: &mut egui::Ui, rect: egui::Rect, what: &str, why: &str) {
     );
 }
 
+/// Why a card refused a tile's picture, kept so it isn't asked every
+/// frame, and what it was asked for: it may be asked again for another
+/// size or another picture, as the cause may have been a moment's want of
+/// memory.
+#[derive(Default)]
+pub struct Refusal(Option<(egui::Vec2, String, String)>);
+
+impl Refusal {
+    /// Why `of` at `size` was refused; `None` when it wasn't, or not that.
+    pub fn of(&self, size: egui::Vec2, of: &str) -> Option<&str> {
+        let (at, what, why) = self.0.as_ref()?;
+        (*at == size && what == of).then_some(why)
+    }
+
+    /// Keeps why `of` at `size` was refused, and gives it back.
+    pub fn keep(&mut self, size: egui::Vec2, of: &str, why: String) -> &str {
+        &self.0.insert((size, of.to_owned(), why)).2
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -283,6 +303,17 @@ pub(crate) mod tests {
         let why = texture(1 << 30).unwrap_err();
         assert!(why.contains("too wide"), "{why}");
         assert!(texture(16).is_ok());
+    }
+
+    #[test]
+    fn a_refused_picture_is_asked_for_again_at_another_size_or_of_another_board() {
+        let (small, large) = (egui::vec2(300.0, 200.0), egui::vec2(900.0, 200.0));
+        let mut r = Refusal::default();
+        assert_eq!(r.of(large, "a"), None);
+        assert_eq!(r.keep(large, "a", "no memory".into()), "no memory");
+        assert_eq!(r.of(large, "a"), Some("no memory"));
+        assert_eq!(r.of(small, "a"), None);
+        assert_eq!(r.of(large, "b"), None);
     }
 
     #[test]

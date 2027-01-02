@@ -1444,7 +1444,7 @@ impl Gpu3d {
 pub struct Kept {
     gpu: Option<Gpu3d>,
     /// Why this card can't draw the board, once it has refused.
-    cant: Option<String>,
+    cant: plain::Refusal,
     texture: Option<egui::TextureId>,
     ryucad: Option<Option<std::path::PathBuf>>,
     opening: Option<std::sync::mpsc::Receiver<ryu_doc::error::Result<std::path::PathBuf>>>,
@@ -1722,7 +1722,9 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             (r.interact_pointer_pos().and_then(under), add)
         });
-        if let Some(why) = &kept.cant {
+        // The parts and their models arrive after the board.
+        let of = format!("{} {:?} {}", model.board, model.token, model.meshes.len());
+        if let Some(why) = kept.cant.of(rect.size(), &of) {
             plain::cant_draw(ui, rect, "boards in 3D", why);
         } else if let Some(rs) = gpu {
             // A schematic component marks the parts it is placed as (#2015).
@@ -1783,7 +1785,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                         .image(id, rect, uv, egui::Color32::WHITE);
                     drawn = true;
                 }
-                Err(why) => plain::cant_draw(ui, rect, "boards in 3D", kept.cant.insert(why)),
+                Err(why) => {
+                    kept.gpu = None;
+                    let why = kept.cant.keep(rect.size(), &of, why);
+                    plain::cant_draw(ui, rect, "boards in 3D", why);
+                }
             }
         }
         w.view3d.orbit = Some(orbit);

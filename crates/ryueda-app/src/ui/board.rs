@@ -15,6 +15,7 @@
 //! exactly one of them, so the rays from the anchor leave no seam.
 
 use crate::core::board::{Board, Cut, Fans, Layers, OVERLAYS, Side};
+use crate::core::outline::{self, Coarse};
 use eframe::wgpu;
 use ryu_app::canvas::Camera;
 use std::collections::BTreeMap;
@@ -182,9 +183,9 @@ pub struct Gpu {
     /// One uniform buffer and bind group per draw, grown as needed.
     uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     /// The fans uploaded, by layer: the layer's fans they hold (kept, so
-    /// a later cut that shares them is known by pointer), and their vertex
-    /// count. A write re-uploads only the layers it changed.
-    buffers: BTreeMap<String, (Arc<Fans>, wgpu::Buffer, u32)>,
+    /// a later cut that shares them is known by pointer), and a large
+    /// layer's thinned ones. A write re-uploads only the layers it changed.
+    buffers: BTreeMap<String, Uploaded>,
     /// All of clip space, for the covers.
     quad: wgpu::Buffer,
     /// The overlays' triangles, rewritten every frame, and its capacity
@@ -192,6 +193,36 @@ pub struct Gpu {
     overlays: Option<(wgpu::Buffer, usize)>,
     plain: super::plain::Plain,
     target: Option<Target>,
+}
+
+struct Uploaded {
+    fans: Arc<Fans>,
+    buffer: wgpu::Buffer,
+    thinned: Thinned,
+}
+
+/// A large layer's thinned fans, drawn instead where nobody could tell
+/// (#2951). They are made beside the window, which draws the whole fans
+/// until then: neither opening a board nor a write waits for them.
+enum Thinned {
+    No,
+    Making(std::sync::mpsc::Receiver<Coarse>),
+    Made(Coarse, wgpu::Buffer),
+}
+
+impl Thinned {
+    fn start(fans: &Arc<Fans>) -> Thinned {
+        if fans.len() < outline::LARGE {
+            return Thinned::No;
+        }
+        let (send, made) = std::sync::mpsc::channel();
+        let fans = Arc::clone(fans);
+        std::thread::spawn(move || {
+            // Nobody left to take it when the layer changed meanwhile.
+            let _ = send.send(Coarse::of(&fans));
+        });
+        Thinned::Making(made)
+    }
 }
 
 struct Target {
@@ -203,10 +234,19 @@ struct Target {
     stencil: wgpu::TextureView,
 }
 
+fn upload(device: &wgpu::Device, vertices: &[[f32; 2]]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("ryueda board fans"),
+        contents: bytemuck::cast_slice(vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    })
+}
+
 /// A draw of the pass.
 enum Draw {
-    /// Add the winding of `vertices` of a layer's fans to the stencil.
-    Mark(String, std::ops::Range<u32>),
+    /// Add the winding of `vertices` of a layer's fans to the stencil, of
+    /// its thinned ones when true.
+    Mark(String, std::ops::Range<u32>, bool),
     /// Set the stencil under `vertices` of the overlays.
     Fill(std::ops::Range<u32>),
     /// Colour where the stencil is nonzero, and clear it.
@@ -383,22 +423,39 @@ impl Gpu {
                 .or_else(|| extra.iter().find(|(name, _)| name == layer).map(|(_, f)| f))
         };
         self.buffers
-            .retain(|layer, (fans, _, _)| held(layer).is_some_and(|f| Arc::ptr_eq(f, fans)));
-        for (layer, fans) in cut
-            .layers
-            .iter()
-            .chain(extra.iter().map(|(name, f)| (name, f)))
-        {
+            .retain(|layer, u| held(layer).is_some_and(|f| Arc::ptr_eq(f, &u.fans)));
+        // The strokes among the layers aren't outlines to thin.
+        let layers = cut.layers.iter().map(|(name, f)| (name, f, true));
+        let strokes = extra.iter().map(|(name, f)| (name, f, false));
+        for (layer, fans, outlines) in layers.chain(strokes) {
             if fans.is_empty() || self.buffers.contains_key(layer) {
                 continue;
             }
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ryueda board fans"),
-                contents: bytemuck::cast_slice(&fans.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            self.buffers
-                .insert(layer.clone(), (Arc::clone(fans), buffer, fans.len() as u32));
+            let uploaded = Uploaded {
+                fans: Arc::clone(fans),
+                buffer: upload(device, &fans.vertices),
+                thinned: if outlines {
+                    Thinned::start(fans)
+                } else {
+                    Thinned::No
+                },
+            };
+            self.buffers.insert(layer.clone(), uploaded);
+        }
+        for u in self.buffers.values_mut() {
+            let Thinned::Making(made) = &u.thinned else {
+                continue;
+            };
+            match made.try_recv() {
+                Ok(mut c) => {
+                    let buffer = upload(device, &c.vertices);
+                    // On the card now: only where its owners are is asked.
+                    c.vertices = Vec::new();
+                    u.thinned = Thinned::Made(c, buffer);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => u.thinned = Thinned::No,
+            }
         }
     }
 
@@ -522,8 +579,23 @@ impl Gpu {
             offset: [0.0, 0.0],
             colour,
         };
+        // The texture's pixels a millimetre, its finer way.
+        let pixels = frame.camera.zoom
+            * (f64::from(size[0]) / frame.screen[0].max(1e-9))
+                .max(f64::from(size[1]) / frame.screen[1].max(1e-9));
+        let thinned = outline::enough(pixels);
+        // `r` of a layer's fans, thinned where it can't be told. A mark's
+        // too: it covers just what its layer drew.
+        let mark = |name: &str, u: &Uploaded, r: std::ops::Range<usize>| {
+            let coarse = match &u.thinned {
+                Thinned::Made(c, _) if thinned => c.range(&r),
+                _ => None,
+            };
+            let (r, thin) = coarse.map_or((r, false), |c| (c, true));
+            Draw::Mark(name.to_owned(), r.start as u32..r.end as u32, thin)
+        };
         for (name, colour, alpha, cuts) in &frame.layers {
-            let Some((_, _, n)) = self.buffers.get(name) else {
+            let Some(u) = self.buffers.get(name) else {
                 continue;
             };
             let ink = if *cuts {
@@ -534,11 +606,10 @@ impl Gpu {
             match frame.only.get(name) {
                 Some(runs) => {
                     for r in runs.iter().filter(|r| !r.is_empty()) {
-                        let r = r.start as u32..r.end as u32;
-                        draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
+                        draws.push((mark(name, u, r.clone()), at([0.0; 4])));
                     }
                 }
-                None => draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4]))),
+                None => draws.push((mark(name, u, 0..u.fans.len()), at([0.0; 4]))),
             }
             draws.push((Draw::Cover, full(ink)));
         }
@@ -551,9 +622,10 @@ impl Gpu {
         let marks = frame.marks.iter().map(|(o, c)| (o, *c, 255));
         for (owner, colour, alpha) in tints.chain(marks) {
             for (name, _, _, _) in &frame.layers {
-                if let Some(r) = frame.cut.range(name, owner).filter(|r| !r.is_empty()) {
-                    let r = r.start as u32..r.end as u32;
-                    draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
+                if let Some(r) = frame.cut.range(name, owner).filter(|r| !r.is_empty())
+                    && let Some(u) = self.buffers.get(name)
+                {
+                    draws.push((mark(name, u, r), at([0.0; 4])));
                     draws.push((Draw::Cover, full(linear(colour, alpha))));
                 }
             }
@@ -634,8 +706,12 @@ impl Gpu {
                 // A fill replaces with 1; a cover tests against 0.
                 pass.set_stencil_reference(u32::from(matches!(d, Draw::Fill(_))));
                 match d {
-                    Draw::Mark(layer, r) => {
-                        let (_, buffer, _) = &self.buffers[layer];
+                    Draw::Mark(layer, r, thin) => {
+                        let u = &self.buffers[layer];
+                        let buffer = match &u.thinned {
+                            Thinned::Made(_, buffer) if *thin => buffer,
+                            _ => &u.buffer,
+                        };
                         pass.set_pipeline(&self.mark);
                         pass.set_vertex_buffer(0, buffer.slice(..));
                         pass.draw(r.clone(), 0..1);
@@ -790,6 +866,119 @@ mod tests {
             "the outline"
         );
         assert_eq!(at(&px, 50, 50), board.background, "the hole");
+    }
+
+    /// #2951: a large layer is drawn thinned where that is within an eighth
+    /// of a pixel. Pads a pixel apart stay apart, a small hole stays open,
+    /// and the picture is the whole outlines' but for a shade at edges;
+    /// zoomed in past that, it is theirs exactly.
+    #[test]
+    fn a_large_layer_thinned_keeps_its_gaps_and_holes() {
+        use crate::core::outline;
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = gpu() else {
+            return;
+        };
+        // 2,025 pads of 160 points each, half a millimetre wide and a
+        // pixel apart at the closest zoom thinned, each with a hole.
+        let zoom = outline::PIXEL / f64::from(outline::WITHIN) * 0.99;
+        let pitch = 0.5 + 1.0 / zoom;
+        let side = 45;
+        let mut fans = Fans::default();
+        let ring = |at: [f64; 2], radius: f64, turned: bool, v: &mut Vec<[f32; 2]>| {
+            let p = |i: u32| {
+                let t = f64::from(i) / 160.0 * std::f64::consts::TAU;
+                let (x, y) = (ryu_math::cos(t), ryu_math::sin(t));
+                [(at[0] + radius * x) as f32, (at[1] + radius * y) as f32]
+            };
+            for i in 1..159 {
+                let (a, b) = if turned { (i + 1, i) } else { (i, i + 1) };
+                v.extend([p(0), p(a), p(b)]);
+            }
+        };
+        let middle = |i: usize| (i as f64 - (side - 1) as f64 / 2.0) * pitch;
+        for i in 0..side * side {
+            let start = fans.vertices.len();
+            let at = [middle(i % side), middle(i / side)];
+            ring(at, 0.25, false, &mut fans.vertices);
+            ring(at, 0.08, true, &mut fans.vertices);
+            let range = start..fans.vertices.len();
+            fans.owners.insert(format!("p{i:04}"), range);
+        }
+        let fans = Arc::new(fans);
+        assert!(fans.len() >= outline::LARGE);
+        let thinned = outline::Coarse::of(&fans);
+        assert!(thinned.vertices.len() * 2 < fans.len());
+        let cut = Cut {
+            layers: BTreeMap::from([("copper.top".to_owned(), Arc::clone(&fans))]),
+            ..Cut::default()
+        };
+        // The same fans among the strokes, which are never thinned.
+        let size = [700u32, 700];
+        let mut g = Gpu::new(&device, &adapter);
+        let four = g.samples() == 4;
+        let mut draw = |layer: &str, zoom: f64| {
+            let frame = Frame {
+                cut: &cut,
+                background: [0, 0, 0],
+                layers: vec![(layer.to_owned(), [255, 255, 255], 255, false)],
+                camera: Camera {
+                    centre: [0.0, 0.0],
+                    zoom,
+                },
+                screen: [700.0, 700.0],
+                mirror: false,
+                marks: Vec::new(),
+                tints: Vec::new(),
+                compare: Vec::new(),
+                extra: vec![("whole".to_owned(), Arc::clone(&fans))],
+                only: BTreeMap::new(),
+            };
+            // Drawn whole till its thinned fans are made.
+            let start = std::time::Instant::now();
+            loop {
+                let px = g.render_and_read(&device, &queue, size, &frame);
+                let made = matches!(g.buffers["copper.top"].thinned, Thinned::Made(..));
+                if made {
+                    break px;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(60));
+            }
+        };
+        // The first picture after they are made is the first drawn thinned.
+        draw("copper.top", zoom);
+        let (now, whole) = (draw("copper.top", zoom), draw("whole", zoom));
+        assert_ne!(now, whole, "drawn thinned");
+        // Coverage, from sRGB.
+        let lit = |px: &[u8], at: [f64; 2]| {
+            let x = (350.0 + at[0] * zoom) as usize;
+            let y = (350.0 - at[1] * zoom) as usize;
+            linear([px[(y * 700 + x) * 4]; 3], 255)[0]
+        };
+        for i in 0..14 {
+            for j in 0..14 {
+                let at = [middle(16 + i), middle(16 + j)];
+                let gap = [at[0] + pitch / 2.0, at[1]];
+                assert_eq!(lit(&now, at), 0.0, "a hole closed at {at:?}");
+                assert!(
+                    lit(&now, gap) <= lit(&whole, gap) + 0.01,
+                    "two pads nearer at {gap:?}"
+                );
+            }
+        }
+        // At most two of a pixel's four samples move, and that is rare.
+        let moved: Vec<f32> = (now.as_chunks::<4>().0.iter())
+            .zip(whole.as_chunks::<4>().0)
+            .map(|(a, b)| (linear([a[0]; 3], 255)[0] - linear([b[0]; 3], 255)[0]).abs())
+            .collect();
+        let most = moved.iter().copied().fold(0.0, f32::max);
+        let beyond = moved.iter().filter(|m| **m > 0.27).count();
+        if four {
+            assert!(most < 0.52, "{most}");
+            assert!(beyond * 1000 < moved.len(), "{beyond} pixels");
+        }
+        let past = zoom * 1.02;
+        assert_eq!(draw("copper.top", past), draw("whole", past));
     }
 
     /// #2952: OpenGL has no plain view of an sRGB texture, which ended

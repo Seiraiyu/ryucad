@@ -22,6 +22,7 @@ pub mod lintrules;
 pub mod lists;
 pub mod merge;
 pub mod nav;
+pub mod outline;
 pub mod paint;
 #[cfg(test)]
 mod palette_search;

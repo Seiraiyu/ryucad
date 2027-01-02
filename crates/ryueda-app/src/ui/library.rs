@@ -29,7 +29,7 @@ pub struct Kept {
     lists: Lists,
     gpu: Option<Gpu>,
     /// Why this card can't draw the footprint, once it has refused.
-    cant: Option<String>,
+    cant: plain::Refusal,
     texture: Option<egui::TextureId>,
     /// The footprint's cut, by the reference it was cut for.
     cut: Option<(String, crate::core::board::Cut)>,
@@ -414,17 +414,17 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
         }
         return;
     };
-    if let Some(why) = &kept.cant {
-        return plain::cant_draw(ui, rect, "footprints", why);
-    }
     // By the footprint: every footprint.scene names its board "" (#1966).
     let key = format!(
         "{} {}",
         board.revision,
         w.library.page.footprint_of.as_deref().unwrap_or_default()
     );
+    if let Some(why) = kept.cant.of(rect.size(), &key) {
+        return plain::cant_draw(ui, rect, "footprints", why);
+    }
     if kept.cut.as_ref().is_none_or(|(k, _)| *k != key) {
-        kept.cut = Some((key, crate::core::board::Cut::of(board)));
+        kept.cut = Some((key.clone(), crate::core::board::Cut::of(board)));
     }
     let cut = &kept.cut.as_ref().expect("just cut").1;
     let ppp = ui.ctx().pixels_per_point();
@@ -440,7 +440,11 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
     });
     let view = match drawn {
         Ok(view) => view,
-        Err(why) => return plain::cant_draw(ui, rect, "footprints", kept.cant.insert(why)),
+        Err(why) => {
+            kept.gpu = None;
+            let why = kept.cant.keep(rect.size(), &key, why);
+            return plain::cant_draw(ui, rect, "footprints", why);
+        }
     };
     let mut renderer = rs.renderer.write();
     let id = match kept.texture {
