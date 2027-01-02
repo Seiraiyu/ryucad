@@ -1,0 +1,18 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy: {fail-fast: false, matrix: {s: [0, 1, 2]}}
+    env: {CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          cargo test --release -p ryukei --test rv_over --no-run
+          RV_SECS=450 RV_FROM=$((1+100000*${{ matrix.s }})) cargo test --release -p ryukei --test rv_over -- --nocapture > n.txt
+          git checkout -q 2abdcf37bf9a58782ebeee1a71f5d2557fdccb53 -- crates/ryukei/src
+          RV_SECS=450 RV_FROM=$((1+100000*${{ matrix.s }})) cargo test --release -p ryukei --test rv_over -- --nocapture > m.txt
+          python3 rv/ov.py m.txt n.txt | cut -c1-900
