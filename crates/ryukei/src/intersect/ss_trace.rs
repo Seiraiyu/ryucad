@@ -53,7 +53,7 @@ const MAX_DEPTH: u32 = 16;
 const MAX_LEAVES: usize = 1 << 18;
 
 /// The singular leaves of one patch after which it is asked, once, whether
-/// the surfaces touch all along one of its lines ([`touches_along`]).
+/// the surfaces touch all along one of its rulings ([`touches_along`]).
 const LINE_LEAVES: usize = 64;
 
 /// The topology of an intersection: its branches as ordered points on
@@ -157,7 +157,8 @@ fn attempt(p: &Surface, imp: &Implicit, region: &Box3, m: &Meter) -> Result<Topo
     };
     let (nurbs, _) = p.to_nurbs(ranges).map_err(|_| Failure::Uncertain)?;
     let periodic = [p.periods().0.is_some(), p.periods().1.is_some()];
-    let mut topo = Tracer::new(&nurbs, imp, periodic, region, m).run()?;
+    let rulings = matches!(p, Surface::Cylinder(_) | Surface::Cone(_));
+    let mut topo = Tracer::new(&nurbs, imp, periodic, rulings, region, m).run()?;
     topo.points.retain(|&x| !imp.beyond_apex(x));
     Ok(topo)
 }
@@ -253,6 +254,11 @@ struct Tracer<'a> {
     region: Box3,
     polys: Vec<Option<Bernstein2>>,
     leaves: Vec<Leaf>,
+    /// The traced surface's `s` lines are rulings: a cylinder or a cone.
+    /// Only they are asked about by [`touches_along`]. A touch along a
+    /// circle (a cylinder carrying on a torus's tube) is traced on: what
+    /// its trace spends decides what is tried after it.
+    rulings: bool,
     /// The singular leaves of the patch being subdivided.
     singular: usize,
     /// Crossings found so far, and, per piece of a line, the ones on it.
@@ -266,6 +272,7 @@ impl<'a> Tracer<'a> {
         nurbs: &'a NurbsSurface,
         imp: &'a Implicit,
         periodic: [bool; 2],
+        rulings: bool,
         region: &Box3,
         meter: &'a Meter<'a>,
     ) -> Self {
@@ -284,6 +291,7 @@ impl<'a> Tracer<'a> {
             region: region.grow(LINEAR_RESOLUTION),
             polys: vec![None; patches.len()],
             leaves: Vec::new(),
+            rulings,
             singular: 0,
             crossings: Vec::new(),
             pieces: BTreeMap::new(),
@@ -341,12 +349,10 @@ impl<'a> Tracer<'a> {
                 kind: Kind::Singular,
             });
             self.singular += 1;
-            if self.singular == LINE_LEAVES {
+            if self.rulings && self.singular == LINE_LEAVES {
                 let whole = self.polys[patch].as_ref().expect("a traced patch");
                 let mid = |x: [f64; 2]| (x[0] + x[1]) / 2.0;
-                if touches_along(whole, Dir::S, mid(s), mid(t))
-                    || touches_along(whole, Dir::T, mid(t), mid(s))
-                {
+                if touches_along(whole, mid(s), mid(t)) {
                     return Err(Failure::Uncertain);
                 }
             }
@@ -820,53 +826,39 @@ impl<'a> Tracer<'a> {
     }
 }
 
-/// True when the surfaces touch all along the patch's line at `x` of `dir`
-/// (`s = x` or `t = x`), from one side of the patch to the other, as far as
-/// `F`'s rounding can tell: near `x`, `F` and its derivative along the line
+/// True when the surfaces touch all along the patch's line `s`, a ruling of
+/// a cylinder or a cone, from one end of the patch to the other, as far as
+/// `F`'s rounding can tell: near `s`, `F` and its derivative along the line
 /// hold zero there in every coefficient, and the derivative across it
-/// passes zero within a strip of 2e-12 about it. `y` is where along the
-/// line `x` is refined.
+/// passes zero within a strip of 2e-12 about it. `t` is where along the
+/// line `s` is refined.
 ///
 /// No trace certifies there: every cell on the line is singular, all of
 /// them one cluster, and a line of critical points has no certified one
 /// ([`Tracer::critical`]'s Krawczyk test needs a Hessian that isn't
 /// singular). Subdividing it takes 65,536 leaves a patch to say so (a pin
 /// leaning along a cone's ruling, #2934).
-fn touches_along(f: &Bernstein2, dir: Dir, mut x: f64, y: f64) -> bool {
+fn touches_along(f: &Bernstein2, mut s: f64, t: f64) -> bool {
     let mid = |v: Interval| (v.lo() + v.hi()) / 2.0;
-    let (across, along) = match dir {
-        Dir::S => (f.deriv_s(), f.deriv_t()),
-        Dir::T => (f.deriv_t(), f.deriv_s()),
-    };
-    let line = |g: &Bernstein2, x: f64| match dir {
-        Dir::S => g.at_s(x),
-        Dir::T => g.at_t(x),
-    };
-    let second = match dir {
-        Dir::S => across.deriv_s(),
-        Dir::T => across.deriv_t(),
-    };
+    let (across, along) = (f.deriv_s(), f.deriv_t());
+    let second = across.deriv_s();
     for _ in 0..8 {
-        let slope = mid(line(&second, x).eval(y));
+        let slope = mid(second.at_s(s).eval(t));
         if slope == 0.0 {
             return false;
         }
-        x = (x - mid(line(&across, x).eval(y)) / slope).clamp(0.0, 1.0);
+        s = (s - mid(across.at_s(s).eval(t)) / slope).clamp(0.0, 1.0);
     }
     let zero = |g: &Bernstein| {
         g.coefficients()
             .iter()
             .all(|c| c.lo() <= 0.0 && c.hi() >= 0.0)
     };
-    if !(zero(&line(f, x)) && zero(&line(&along, x))) {
+    if !(zero(&f.at_s(s)) && zero(&along.at_s(s))) {
         return false;
     }
-    let strip = [x - 1e-12, x + 1e-12];
-    let near = match dir {
-        Dir::S => across.part(strip, [0.0, 1.0]),
-        Dir::T => across.part([0.0, 1.0], strip),
-    };
-    let (before, after) = (line(&near, 0.0), line(&near, 1.0));
+    let near = across.part([s - 1e-12, s + 1e-12], [0.0, 1.0]);
+    let (before, after) = (near.at_s(0.0), near.at_s(1.0));
     let rises = |a: &Bernstein, b: &Bernstein| {
         a.coefficients().iter().all(|c| c.lo() <= 0.0)
             && b.coefficients().iter().all(|c| c.hi() >= 0.0)
