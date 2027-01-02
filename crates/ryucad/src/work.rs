@@ -28,6 +28,30 @@ pub fn stopped(e: &ryukei::Error, job: &Job) -> Option<Error> {
     }
 }
 
+/// What `f`, the step `step` (`build`, `mesh`, `check`, `thin`) on `of`, a
+/// feature or a body's hash, gives, or the message it panicked with
+/// (#2972): a fault of the kernel's stops the feature it is in, never the
+/// command, which still answers for every other. `f` must leave nothing
+/// half changed: a step reads its inputs and gives a result.
+#[cfg_attr(not(test), expect(unused_variables, reason = "the tests' panics"))]
+pub(crate) fn caught<T>(
+    step: &str,
+    of: &str,
+    f: impl FnOnce() -> T,
+) -> std::result::Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        assert!(of != format!("panics-in-{step}"), "a panic for the tests");
+        f()
+    }))
+    .map_err(|p| {
+        p.downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

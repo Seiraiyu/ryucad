@@ -779,16 +779,28 @@ fn make_with(
     }
     let work = crate::work::work(job);
     KERNEL_MESHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mesh = ryukei::mesh::tessellate_with(&built.body, &params, &work).map_err(|e| {
-        if let Some(stopped) = crate::work::stopped(&e, job) {
-            return stopped;
-        }
-        let err = Error::new(Code::MeshFailed, format!("can't mesh the body: {e}"))
-            .with("kernel", format!("{e:?}"));
-        match e {
-            ryukei::Error::MeshTooLarge { triangles } => err.with("triangles", triangles),
-            _ => err,
-        }
+    let made = crate::work::caught("mesh", &built.hash, || {
+        ryukei::mesh::tessellate_with(&built.body, &params, &work)
+    });
+    let mesh = made.map_err(|panic| {
+        Error::new(
+            Code::MeshFailed,
+            format!("can't mesh the body: internal error: {panic}"),
+        )
+        .with("kernel", panic)
+    });
+    let mesh = mesh.and_then(|r| {
+        r.map_err(|e| {
+            if let Some(stopped) = crate::work::stopped(&e, job) {
+                return stopped;
+            }
+            let err = Error::new(Code::MeshFailed, format!("can't mesh the body: {e}"))
+                .with("kernel", format!("{e:?}"));
+            match e {
+                ryukei::Error::MeshTooLarge { triangles } => err.with("triangles", triangles),
+                _ => err,
+            }
+        })
     });
     if let (Some(d), Ok(m)) = (disk, &mesh) {
         d.put(Kind::Mesh, &input, &ryukei::codec::encode_mesh(m));
@@ -1890,6 +1902,17 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(e.code, Code::MeshFailed);
         assert!(e.details["triangles"].as_u64().unwrap() > 10, "{e:?}");
+    }
+
+    /// A panic in the mesher is that body's `mesh_failed` (#2972).
+    #[test]
+    fn a_mesher_that_panics_fails_its_body() {
+        let (_, mut built) = sphere("5");
+        built.hash = "panics-in-mesh".to_owned();
+        let m = make_with(None, &built, Quality::Normal.params(1.0), &Job::default());
+        let e = m.mesh.unwrap_err();
+        assert_eq!(e.code, Code::MeshFailed);
+        assert_eq!(e.details["kernel"], "a panic for the tests");
     }
 
     #[test]

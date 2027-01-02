@@ -34,3 +34,10 @@ The design is document 1606 in the Coxswain planning project `ryucad-ryukei`.
 - **The evidence.** A patch member cites the run URL and the summary's first line, `e2e <product> <tag> at <sha12> — PASS`. The coxswain's "CI e2e is green" means that line says PASS for the pre-release about to be made final. A FAIL is a `bug` in the patch's milestone, then a new pre-release.
 - **What agent e2e keeps.** Fixes that change what the app's window shows or how it behaves, and drawing on real GPUs. `--smoke` draws one offscreen frame on the runner's lavapipe, paravirtual Metal or WARP, and no more.
 - **Testing.** `crates/ryueda/tests/release.rs` (`e2e_*`) checks the wiring. `scripts/test-e2e-summary.sh` and `scripts/test-e2e-skills.sh`, run in full.yml beside shellcheck, check the summary and the skills rule.
+
+## A kernel panic stays in its feature (#2972)
+
+- **Why.** One fillet whose build panicked made `check`, `inspect`, `export`, `rebuild` and `doctor` of the whole project answer `internal`, naming no feature.
+- **The rule.** `work::caught` guards each step on one body. A feature whose build panics (`rebuild::rebuild_with`) fails with `internal`, its `feature` and `panic` in the details, as any failing feature does: the rest builds, and a write that causes it warns `feature_failed`. A mesh that panics is that body's `mesh_failed`, the message as `kernel`. In `check`, a body whose intersection or thin-wall check panics gets `cannot_check` with `check`, `reason: "internal"` and `panic`, and its other checks still run. None of it goes to the disk cache: a fixed version builds it again.
+- **Not guarded.** A request about one thing (a measurement, a drawing's view, an interference sweep) still answers `internal` as a whole, by the daemon's guard (#1958).
+- **Tests.** In unit tests, a feature or body hash called `panics-in-<step>` panics at that step.
