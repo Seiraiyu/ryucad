@@ -1,0 +1,16 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: {CARGO_INCREMENTAL: 0, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_TEST_OPT_LEVEL: 1, CARGO_PROFILE_DEV_OPT_LEVEL: 1}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          b() { cargo test -p ryueda --lib --no-run 2>&1 | tee /tmp/o.txt | grep -E -A9 '^error|Executable'; cp "$(grep -oE 'target/debug/deps/ryueda-[0-9a-f]+' /tmp/o.txt | head -1)" /tmp/$1; }
+          b new; cd crates/ryueda; T=board::smd::tests::a_walk_judges_as_the_whole_route_did
+          for k in 1 2 3 4; do (RV_FROM=$((k*1000000)) RV_TO=$((k*1000000+12000)) timeout 1500 /tmp/new --exact $T --nocapture 2>&1 | tail -4) & done; wait
+          cd ../..; git config user.name a; git config user.email a@b; git commit -qam x || true
+          for m in held arc once bendheld; do python3 rv/mutate.py $m; b $m; echo "MUTANT $m"; (cd crates/ryueda; /tmp/$m --exact $T 2>&1 | grep -E 'test result|seed' | cut -c1-200); git checkout -q -- crates; done

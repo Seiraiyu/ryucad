@@ -783,7 +783,7 @@ mod tests {
     #[test]
     fn a_walk_judges_as_the_whole_route_did() {
         let (mut found, mut clear, mut joined) = (0, 0, 0);
-        for seed in 0..400u64 {
+        for seed in std::env::var("RV_FROM").map_or(0, |v| v.parse().unwrap())..std::env::var("RV_TO").map_or(400u64, |v| v.parse().unwrap()) {
             let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
             let mut pick = |n: i64| -> i64 {
                 x ^= x << 13;
