@@ -553,7 +553,8 @@ fn merged(
 /// ([`table::Table::on_a_cone`]), and only for flat faces beside them whose
 /// outline crosses itself (#2353): a lid within its tolerance of the height
 /// a side touches a cone at can still come out so from curves the samples
-/// all saw.
+/// all saw. And along its curves that pass a touch
+/// ([`table::Table::passing`]).
 fn sound_beside(
     ops: &[Body],
     table: &table::Table,
@@ -569,16 +570,26 @@ fn sound_beside(
     } else {
         edges_from(sources, |g| table.on_a_cone(ops, g))
     };
+    let passing = edges_from(sources, |g| !whole && table.passing.contains(&g));
     // A body of broken topology is refused for that after.
-    if edges.is_empty() || !crate::check::check_topology(body).is_empty() {
+    if edges.is_empty() && passing.is_empty() || !crate::check::check_topology(body).is_empty() {
         return Ok(());
     }
     let had = |e: EdgeId| had_as_it_is(ops, table, body, sources, e);
+    let beside =
+        |edges: &[EdgeId], strict| crate::check::first_fault_beside(body, edges, strict, &had, m);
     let fault = if whole {
-        crate::check::first_fault_beside(body, &edges, &had, m)
+        beside(&edges, true)
     } else {
         crate::check::first_outline_fault(body, &edges, &had, m)
     };
+    // Along a curve that only passes a touch, what the whole check finds
+    // and no more, so that no sound body is refused (#2939).
+    let fault = fault.or_else(|| {
+        (!passing.is_empty())
+            .then(|| beside(&passing, false))
+            .flatten()
+    });
     match fault {
         None => Ok(()),
         Some((a, b)) => Err(Fail::Uncertain(from(a), from(b))),
