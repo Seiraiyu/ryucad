@@ -15,6 +15,7 @@
 //! exactly one of them, so the rays from the anchor leave no seam.
 
 use crate::core::board::{Board, Cut, Fans, Layers, OVERLAYS, Side};
+use crate::core::outline::{self, Coarse};
 use eframe::wgpu;
 use ryu_app::canvas::Camera;
 use std::collections::BTreeMap;
@@ -185,15 +186,22 @@ pub struct Gpu {
     /// One uniform buffer and bind group per draw, grown as needed.
     uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     /// The fans uploaded, by layer: the layer's fans they hold (kept, so
-    /// a later cut that shares them is known by pointer), and their vertex
-    /// count. A write re-uploads only the layers it changed.
-    buffers: BTreeMap<String, (Arc<Fans>, wgpu::Buffer, u32)>,
+    /// a later cut that shares them is known by pointer), and a large
+    /// layer's thinned ones. A write re-uploads only the layers it changed.
+    buffers: BTreeMap<String, Uploaded>,
     /// All of clip space, for the covers.
     quad: wgpu::Buffer,
     /// The overlays' triangles, rewritten every frame, and its capacity
     /// in vertices.
     overlays: Option<(wgpu::Buffer, usize)>,
     target: Option<Target>,
+}
+
+struct Uploaded {
+    fans: Arc<Fans>,
+    buffer: wgpu::Buffer,
+    /// Drawn instead where nobody could tell (#2951).
+    coarse: Option<(Coarse, wgpu::Buffer)>,
 }
 
 struct Target {
@@ -207,8 +215,9 @@ struct Target {
 
 /// A draw of the pass.
 enum Draw {
-    /// Add the winding of `vertices` of a layer's fans to the stencil.
-    Mark(String, std::ops::Range<u32>),
+    /// Add the winding of `vertices` of a layer's fans to the stencil, of
+    /// its thinned ones when true.
+    Mark(String, std::ops::Range<u32>, bool),
     /// Set the stencil under `vertices` of the overlays.
     Fill(std::ops::Range<u32>),
     /// Colour where the stencil is nonzero, and clear it.
@@ -384,22 +393,33 @@ impl Gpu {
                 .or_else(|| extra.iter().find(|(name, _)| name == layer).map(|(_, f)| f))
         };
         self.buffers
-            .retain(|layer, (fans, _, _)| held(layer).is_some_and(|f| Arc::ptr_eq(f, fans)));
-        for (layer, fans) in cut
-            .layers
-            .iter()
-            .chain(extra.iter().map(|(name, f)| (name, f)))
-        {
+            .retain(|layer, u| held(layer).is_some_and(|f| Arc::ptr_eq(f, &u.fans)));
+        // The strokes among the layers aren't outlines to thin.
+        let layers = cut.layers.iter().map(|(name, f)| (name, f, true));
+        let strokes = extra.iter().map(|(name, f)| (name, f, false));
+        for (layer, fans, outlines) in layers.chain(strokes) {
             if fans.is_empty() || self.buffers.contains_key(layer) {
                 continue;
             }
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ryueda board fans"),
-                contents: bytemuck::cast_slice(&fans.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
+            let upload = |vertices: &[[f32; 2]]| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ryueda board fans"),
+                    contents: bytemuck::cast_slice(vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            };
+            let coarse = outlines.then(|| Coarse::of(fans)).flatten().map(|mut c| {
+                let buffer = upload(&c.vertices);
+                // On the card now: only where its owners are is asked.
+                c.vertices = Vec::new();
+                (c, buffer)
             });
-            self.buffers
-                .insert(layer.clone(), (Arc::clone(fans), buffer, fans.len() as u32));
+            let uploaded = Uploaded {
+                fans: Arc::clone(fans),
+                buffer: upload(&fans.vertices),
+                coarse,
+            };
+            self.buffers.insert(layer.clone(), uploaded);
         }
     }
 
@@ -526,9 +546,20 @@ impl Gpu {
             offset: [0.0, 0.0],
             colour,
         };
+        // The texture's pixels a millimetre, its finer way.
+        let pixels = frame.camera.zoom
+            * (f64::from(size[0]) / frame.screen[0].max(1e-9))
+                .max(f64::from(size[1]) / frame.screen[1].max(1e-9));
+        let thinned = outline::enough(pixels);
         for (name, colour, alpha, cuts) in &frame.layers {
-            let Some((_, _, n)) = self.buffers.get(name) else {
+            let Some(u) = self.buffers.get(name) else {
                 continue;
+            };
+            // Thinned where it can't be told and the owners are known.
+            let mark = |r: std::ops::Range<usize>| {
+                let coarse = (u.coarse.as_ref().filter(|_| thinned)).and_then(|(c, _)| c.range(&r));
+                let (r, thin) = coarse.map_or((r, false), |c| (c, true));
+                Draw::Mark(name.clone(), r.start as u32..r.end as u32, thin)
             };
             let ink = if *cuts {
                 linear(frame.background, 255)
@@ -538,11 +569,10 @@ impl Gpu {
             match frame.only.get(name) {
                 Some(runs) => {
                     for r in runs.iter().filter(|r| !r.is_empty()) {
-                        let r = r.start as u32..r.end as u32;
-                        draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
+                        draws.push((mark(r.clone()), at([0.0; 4])));
                     }
                 }
-                None => draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4]))),
+                None => draws.push((mark(0..u.fans.len()), at([0.0; 4]))),
             }
             draws.push((Draw::Cover, full(ink)));
         }
@@ -557,7 +587,7 @@ impl Gpu {
             for (name, _, _, _) in &frame.layers {
                 if let Some(r) = frame.cut.range(name, owner).filter(|r| !r.is_empty()) {
                     let r = r.start as u32..r.end as u32;
-                    draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
+                    draws.push((Draw::Mark(name.clone(), r, false), at([0.0; 4])));
                     draws.push((Draw::Cover, full(linear(colour, alpha))));
                 }
             }
@@ -638,8 +668,12 @@ impl Gpu {
                 // A fill replaces with 1; a cover tests against 0.
                 pass.set_stencil_reference(u32::from(matches!(d, Draw::Fill(_))));
                 match d {
-                    Draw::Mark(layer, r) => {
-                        let (_, buffer, _) = &self.buffers[layer];
+                    Draw::Mark(layer, r, thin) => {
+                        let u = &self.buffers[layer];
+                        let buffer = match &u.coarse {
+                            Some((_, buffer)) if *thin => buffer,
+                            _ => &u.buffer,
+                        };
                         pass.set_pipeline(&self.mark);
                         pass.set_vertex_buffer(0, buffer.slice(..));
                         pass.draw(r.clone(), 0..1);
