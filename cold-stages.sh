@@ -3,7 +3,7 @@ lscpu | grep 'Model name'; nproc; df -h . | tail -1
 sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
 T=a_scale_board_is_checked_and_edited_within_its_bars
 i=0
-for v in old=f9d0b12b1d52a7b169650037f54c4af4c6bc0382 new=e8f1f8d6aafd6ac1189443d876937c4549baca74; do
+for v in old=925505a8e89c6fae4d3eac19feb8cff9106ad822 new=a358948e90dcd958e2083521e511f00d3ca5ea96; do
   n=${v%%=*}; c=${v#*=}
   git worktree add -q --detach ../w-$n "$c"
   (cd ../w-$n && CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 cargo test -q -p ryueda --release --test bar --no-run 2>&1 | tail -3
@@ -24,7 +24,7 @@ while read -r f; do
   [ -f "$d/ryueda.json" ] || continue
   for n in old new; do ../w-$n/target/release/ryueda -C "$d" board drc "$b" > ../drc-$n.json 2>/dev/null || true; done
   if cmp -s ../drc-old.json ../drc-new.json; then same=$((same+1)); else diff=$((diff+1)); echo "DRC DIFFERS $f"; fi
-  echo "DRC $b $(wc -c < ../drc-new.json) bytes, $(grep -o 'smd_to_corner' ../drc-new.json | wc -l) smd_to_corner"
+  echo "DRC $b $(wc -c < ../drc-new.json) bytes, $(grep -o 'drc_hole_clearance' ../drc-new.json | wc -l) drc_hole_clearance"
 done < <(find ../w-new/crates/ryueda/tests -name board.json -path '*/boards/*')
 echo "DRC same $same differ $diff"
 echo "DONE"
