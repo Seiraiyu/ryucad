@@ -439,7 +439,6 @@ pub fn evidence(cat: &Catalogue, day: &crate::day::Day) -> Vec<Fault> {
     let regs = &cat.manifest.compliance;
     let later = day.plus(i64::from(regs.warn_days()));
     let own = &cat.manifest.project;
-    let mut out = Vec::new();
     let one =
         |id: &Id, k: &str, d: &Declaration, at: String, out: &mut Vec<Fault>| {
             let Some(reg) = regs.regulations.get(k) else {
@@ -524,7 +523,8 @@ pub fn evidence(cat: &Catalogue, day: &crate::day::Day) -> Vec<Fault> {
                 ));
             }
         };
-    for (id, item) in &cat.items {
+    crate::judge::per_item(cat, |id, item| {
+        let mut out = Vec::new();
         for (k, d) in &item.compliance {
             one(id, k, d, format!("/compliance/{k}"), &mut out);
         }
@@ -535,8 +535,8 @@ pub fn evidence(cat: &Catalogue, day: &crate::day::Day) -> Vec<Fault> {
                 }
             }
         }
-    }
-    out
+        out
+    })
 }
 
 #[cfg(test)]
