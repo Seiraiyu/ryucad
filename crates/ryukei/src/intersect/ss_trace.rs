@@ -52,6 +52,10 @@ const MAX_DEPTH: u32 = 16;
 /// The most cells a trace may leave before it gives up.
 const MAX_LEAVES: usize = 1 << 18;
 
+/// The singular leaves of one patch after which it is asked, once, whether
+/// the surfaces touch all along one of its lines ([`touches_along`]).
+const LINE_LEAVES: usize = 64;
+
 /// The topology of an intersection: its branches as ordered points on
 /// both surfaces, and the points where the surfaces touch.
 #[derive(Clone, Debug, Default)]
@@ -249,6 +253,8 @@ struct Tracer<'a> {
     region: Box3,
     polys: Vec<Option<Bernstein2>>,
     leaves: Vec<Leaf>,
+    /// The singular leaves of the patch being subdivided.
+    singular: usize,
     /// Crossings found so far, and, per piece of a line, the ones on it.
     crossings: Vec<Crossing>,
     pieces: BTreeMap<(LineKey, u64, u64), Vec<usize>>,
@@ -278,6 +284,7 @@ impl<'a> Tracer<'a> {
             region: region.grow(LINEAR_RESOLUTION),
             polys: vec![None; patches.len()],
             leaves: Vec::new(),
+            singular: 0,
             crossings: Vec::new(),
             pieces: BTreeMap::new(),
             meter,
@@ -290,8 +297,9 @@ impl<'a> Tracer<'a> {
                 continue;
             }
             let (f, _) = self.imp.on_patch(&self.patches[k]);
+            self.polys[k] = Some(f.clone());
+            self.singular = 0;
             self.subdivide(k, &f, [0.0, 1.0], [0.0, 1.0], 0)?;
-            self.polys[k] = Some(f);
         }
         let arcs = self.arcs()?;
         self.link(arcs)
@@ -332,6 +340,16 @@ impl<'a> Tracer<'a> {
                 t,
                 kind: Kind::Singular,
             });
+            self.singular += 1;
+            if self.singular == LINE_LEAVES {
+                let whole = self.polys[patch].as_ref().expect("a traced patch");
+                let mid = |x: [f64; 2]| (x[0] + x[1]) / 2.0;
+                if touches_along(whole, Dir::S, mid(s), mid(t))
+                    || touches_along(whole, Dir::T, mid(t), mid(s))
+                {
+                    return Err(Failure::Uncertain);
+                }
+            }
             return Ok(());
         }
         let ms = s[0] + (s[1] - s[0]) * SPLIT;
@@ -580,10 +598,12 @@ impl<'a> Tracer<'a> {
             for &li in members {
                 let l = self.leaves[li];
                 for side in self.sides(&l) {
-                    for (&(line, lo, hi), found) in &self.pieces {
-                        let inside = f64::from_bits(lo) >= side.along[0]
-                            && f64::from_bits(hi) <= side.along[1];
-                        if line == side.line && inside {
+                    // The side's own pieces: parameters from 0 to 1, whose
+                    // bits are in their order.
+                    let [from, to] = side.along.map(f64::to_bits);
+                    let own = (side.line, from, 0)..=(side.line, to, u64::MAX);
+                    for (&(_, _, hi), found) in self.pieces.range(own) {
+                        if hi <= to {
                             for &c in found {
                                 at_singular.insert(c, ci);
                             }
@@ -689,35 +709,26 @@ impl<'a> Tracer<'a> {
             }
             i
         }
-        // Leaves touch on one patch where their boxes overlap: swept in
-        // order of their least `s`, each against those still open (a box
-        // whose `s` reaches it). Which pairs join doesn't depend on the
-        // order, and each group's root is its least index, so the groups
-        // are the all-pairs ones (thousands of leaves made it quadratic).
-        let mut order: Vec<usize> = (0..singular.len()).collect();
-        order.sort_by(|&x, &y| {
-            let (a, b) = (&self.leaves[singular[x]], &self.leaves[singular[y]]);
-            a.patch
-                .cmp(&b.patch)
-                .then(a.s[0].total_cmp(&b.s[0]))
-                .then(x.cmp(&y))
-        });
-        let mut open: Vec<usize> = Vec::new();
-        for &y in &order {
+        // Leaves touch on one patch where their boxes overlap. Every
+        // singular leaf is a cell of the deepest subdivision, one grid over
+        // the patch, so two touch where they share a corner, the same bits
+        // in both. Each group's root is its least index, whatever the
+        // order. Comparing boxes was quadratic where surfaces touch all
+        // along a line: 65,536 leaves in a row, minutes that no budget
+        // counted (#2934).
+        let mut corners: BTreeMap<(usize, u64, u64), usize> = BTreeMap::new();
+        for (x, &leaf) in singular.iter().enumerate() {
             self.meter.charge(1)?;
-            let b = &self.leaves[singular[y]];
-            open.retain(|&x| {
-                let a = &self.leaves[singular[x]];
-                a.patch == b.patch && b.s[0] <= a.s[1]
-            });
-            for &x in &open {
-                let a = &self.leaves[singular[x]];
-                if a.t[0] <= b.t[1] && b.t[0] <= a.t[1] {
-                    let (rx, ry) = (root(&mut group, x), root(&mut group, y));
+            let l = &self.leaves[leaf];
+            for s in l.s {
+                for t in l.t {
+                    let first = *corners
+                        .entry((l.patch, s.to_bits(), t.to_bits()))
+                        .or_insert(x);
+                    let (rx, ry) = (root(&mut group, first), root(&mut group, x));
                     group[rx.max(ry)] = rx.min(ry);
                 }
             }
-            open.push(y);
         }
         let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (x, &leaf) in singular.iter().enumerate() {
@@ -809,6 +820,60 @@ impl<'a> Tracer<'a> {
     }
 }
 
+/// True when the surfaces touch all along the patch's line at `x` of `dir`
+/// (`s = x` or `t = x`), from one side of the patch to the other, as far as
+/// `F`'s rounding can tell: near `x`, `F` and its derivative along the line
+/// hold zero there in every coefficient, and the derivative across it
+/// passes zero within a strip of 2e-12 about it. `y` is where along the
+/// line `x` is refined.
+///
+/// No trace certifies there: every cell on the line is singular, all of
+/// them one cluster, and a line of critical points has no certified one
+/// ([`Tracer::critical`]'s Krawczyk test needs a Hessian that isn't
+/// singular). Subdividing it takes 65,536 leaves a patch to say so (a pin
+/// leaning along a cone's ruling, #2934).
+fn touches_along(f: &Bernstein2, dir: Dir, mut x: f64, y: f64) -> bool {
+    let mid = |v: Interval| (v.lo() + v.hi()) / 2.0;
+    let (across, along) = match dir {
+        Dir::S => (f.deriv_s(), f.deriv_t()),
+        Dir::T => (f.deriv_t(), f.deriv_s()),
+    };
+    let line = |g: &Bernstein2, x: f64| match dir {
+        Dir::S => g.at_s(x),
+        Dir::T => g.at_t(x),
+    };
+    let second = match dir {
+        Dir::S => across.deriv_s(),
+        Dir::T => across.deriv_t(),
+    };
+    for _ in 0..8 {
+        let slope = mid(line(&second, x).eval(y));
+        if slope == 0.0 {
+            return false;
+        }
+        x = (x - mid(line(&across, x).eval(y)) / slope).clamp(0.0, 1.0);
+    }
+    let zero = |g: &Bernstein| {
+        g.coefficients()
+            .iter()
+            .all(|c| c.lo() <= 0.0 && c.hi() >= 0.0)
+    };
+    if !(zero(&line(f, x)) && zero(&line(&along, x))) {
+        return false;
+    }
+    let strip = [x - 1e-12, x + 1e-12];
+    let near = match dir {
+        Dir::S => across.part(strip, [0.0, 1.0]),
+        Dir::T => across.part([0.0, 1.0], strip),
+    };
+    let (before, after) = (line(&near, 0.0), line(&near, 1.0));
+    let rises = |a: &Bernstein, b: &Bernstein| {
+        a.coefficients().iter().all(|c| c.lo() <= 0.0)
+            && b.coefficients().iter().all(|c| c.hi() >= 0.0)
+    };
+    rises(&before, &after) || rises(&after, &before)
+}
+
 /// True when the box `(s, t)` holds no zero of `(F_s, F_t)` outside the
 /// box `avoid`: each part is inside `avoid`, has a partial of one
 /// certified sign, or is excluded by Krawczyk's test, halving to `depth`.
@@ -848,6 +913,7 @@ fn no_critical(
 mod tests {
     use super::*;
     use crate::geom::{Cone, Cylinder, Frame, Plane, Sphere, Torus};
+    use crate::math;
 
     fn region() -> Box3 {
         Box3::new(Point3::new(-6.0, -6.0, -6.0), Point3::new(6.0, 6.0, 6.0))
@@ -982,6 +1048,48 @@ mod tests {
         assert!(t.branches.is_empty(), "{t:?}");
         assert_eq!(t.points.len(), 1);
         assert!(t.points[0].distance(Point3::new(1.0, 0.0, 0.7)) < 1e-6);
+    }
+
+    #[test]
+    fn a_touch_all_along_a_line_is_told_early() {
+        // A cylinder standing along a cone's ruling, and one within
+        // another, touching at three angles round (#2934). No trace
+        // certifies there, and it took 65,536 singular leaves a patch to
+        // say so, over a million units a pair. A picometre off, the same
+        // pairs are answered as they were.
+        let region = Box3::new(
+            Point3::new(-5e-3, -5e-3, -2e-3),
+            Point3::new(5e-3, 5e-3, 2e-3),
+        );
+        let z = frame((0.0, 0.0, 0.0), (0.0, 0.0, 1.0));
+        let big = 3e-3;
+        for half in [math::atan2(1.0, 4.0), 0.0] {
+            let wall = if half == 0.0 {
+                Surface::Cylinder(Cylinder::new(z, big).unwrap())
+            } else {
+                Surface::Cone(Cone::new(z, big, half).unwrap())
+            };
+            let (sh, ch) = math::sin_cos(half);
+            for (r, turn) in [(0.4e-3, 0.0), (1e-3, 0.9), (1.7e-3, 2.6)] {
+                let (s, c) = math::sin_cos(turn);
+                let run = |gap: f64| {
+                    let inward = Vector3::new(-c * ch, -s * ch, sh);
+                    let o = Point3::new(c * big, s * big, 0.0) + inward * (r + gap);
+                    let pin = Surface::Cylinder(
+                        Cylinder::new(frame((o.x, o.y, o.z), (c * sh, s * sh, ch)), r).unwrap(),
+                    );
+                    let w = crate::work::Work::unlimited();
+                    let m = Meter::new(&w);
+                    let t = trace(&pin, &wall, &region, &m);
+                    (t, m.spent())
+                };
+                let (touching, spent) = run(0.0);
+                assert_eq!(touching.err(), Some(Failure::Uncertain), "{half} {r}");
+                assert!(spent < 50_000, "{half} {r}: {spent} units");
+                let (apart, _) = run(1e-12);
+                assert!(apart.is_ok_and(|t| t.branches.is_empty()), "{half} {r}");
+            }
+        }
     }
 
     #[test]
