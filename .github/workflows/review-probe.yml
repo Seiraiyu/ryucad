@@ -1,0 +1,27 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    env: {CARGO_INCREMENTAL: 0, CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_DEV_OPT_LEVEL: 1, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_PROFILE_TEST_OPT_LEVEL: 2}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          T="--test rv_cur --test rv_pi --test rv_void"; mkdir -p /tmp/b
+          one() { cargo test -p ryu-copper $2 --no-run 2>&1 | tee /tmp/o.txt | grep -E -A9 '^error|Executable'; for t in $3; do cp "$(grep -oE "target/debug/deps/$t-[0-9a-f]+" /tmp/o.txt | head -1)" /tmp/b/$t-$1; done; }
+          one new "$T --test pi_touch" "rv_cur rv_pi rv_void pi_touch"
+          git checkout -q f9d0b12b1d52a7b169650037f54c4af4c6bc0382 -- crates/ryu-copper/src; one main "--test rv_cur" rv_cur; sha256sum /tmp/b/*
+      - run: |
+          cd /tmp/b; export RV_N=12000 RV_M=1200
+          for t in rv_current rv_drop rv_bend rv_single; do for b in new main; do echo "== $t $b"; ./rv_cur-$b $t --exact --nocapture | cut -c1-500; done; done
+      - if: always()
+        run: |
+          cd /tmp/b; export RV_SEEDS=$(seq -s, 50000 51200),$(seq -s, 90000 90600)
+          for b in new main; do ./rv_cur-$b rv_section --exact --nocapture | grep '^S ' > s-$b.txt; RV_N=12000 ./rv_cur-$b rv_dump --exact --nocapture | grep '^K ' > k-$b.txt; done
+          python3 $GITHUB_WORKSPACE/rv/s.py | cut -c1-600; python3 $GITHUB_WORKSPACE/rv/k.py | cut -c1-600
+      - if: always()
+        run: |
+          cd /tmp/b; RV_N=30000 ./rv_pi-new --nocapture | cut -c1-700; RV_N=8000 ./rv_void-new --nocapture | cut -c1-700; ./pi_touch-new --nocapture
