@@ -457,7 +457,12 @@ pub(crate) fn contradicted(
         .into_iter()
         .collect();
     let found = m.par_map(&keys, |m, &(g, o)| {
-        sides(&ops[o], &cones.boxes[o], &table.edges[g], m)
+        let mine = match table.edges[g].members[..] {
+            [Member::Edge(e)] => e.op,
+            _ => o,
+        };
+        let depth = cones.depth(mine, o, table.edges[g].tolerance);
+        sides(&ops[o], &cones.boxes[o], &table.edges[g], depth, m)
     });
     asked.into_iter().find_map(|(piece, face, inside, key)| {
         let [out, into] = found[keys.binary_search(&key).ok()?];
@@ -469,7 +474,9 @@ pub(crate) fn contradicted(
                     && t != mine
                     && classes[piece][t] == Some(Class::In)
                     && own(piece).all(|g| {
-                        sides(&ops[t], &cones.boxes[t], &table.edges[g], m) == [false, true]
+                        let e = &table.edges[g];
+                        let depth = crate::tol::touch_reach(e.tolerance);
+                        sides(&ops[t], &cones.boxes[t], e, depth, m) == [false, true]
                     })
             })
         };
@@ -656,9 +663,23 @@ struct Cones {
     /// Each body's partners, in order, with a cone's face whose box is
     /// in, or a touch's reach from, the other's box.
     partners: BTreeMap<usize, BTreeMap<usize, FaceRef>>,
+    /// The bodies with a near curve noted between them, both ways about.
+    noted: BTreeSet<(usize, usize)>,
 }
 
 impl Cones {
+    /// How far past the body `o` an edge of the body `mine` must be to
+    /// contradict a class: a touch's reach, or four tolerances where a near
+    /// curve was noted between them, since the sliver it cuts off may be
+    /// thinner than that reach every way (#2592).
+    fn depth(&self, mine: usize, o: usize, tolerance: f64) -> f64 {
+        if self.noted.contains(&(mine, o)) {
+            2.0 * tolerance.max(LINEAR_RESOLUTION)
+        } else {
+            crate::tol::touch_reach(tolerance)
+        }
+    }
+
     fn of(ops: &[Body], skipped: &[(FaceRef, FaceRef)]) -> Self {
         let mut cones: Vec<(FaceRef, Box3)> = Vec::new();
         for (op, b) in ops.iter().enumerate() {
@@ -690,12 +711,18 @@ impl Cones {
                 }
             }
         }
+        let mut noted = BTreeSet::new();
         for &(a, b) in skipped {
             for (x, y) in [(a, b), (b, a)] {
                 partners.entry(x.op).or_default().entry(y.op).or_insert(y);
+                noted.insert((x.op, y.op));
             }
         }
-        Self { boxes, partners }
+        Self {
+            boxes,
+            partners,
+            noted,
+        }
     }
 }
 
@@ -713,9 +740,8 @@ fn clear_of(bx: &Option<Box3>, p: Point3, depth: f64) -> bool {
 
 /// Whether an operand's edge piece is certified to be outside `body`
 /// somewhere, and inside it somewhere, each by more than a touch's reach.
-fn sides(body: &Body, bx: &Option<Box3>, e: &Ge, m: &Meter) -> [bool; 2] {
+fn sides(body: &Body, bx: &Option<Box3>, e: &Ge, depth: f64, m: &Meter) -> [bool; 2] {
     let mut out = [false; 2];
-    let depth = crate::tol::touch_reach(e.tolerance);
     for p in samples(e) {
         let inside = if clear_of(bx, p, depth) {
             Some(false)

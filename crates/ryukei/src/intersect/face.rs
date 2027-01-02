@@ -632,7 +632,16 @@ pub(super) fn placed(
                 continue;
             }
             if beside.contains(&Some(Beside::Near)) {
-                let clear = round && !br.tangent && cross_clearly([sa, sb], br.curve.point(mid));
+                // Beside a cone only well away from its tip (#2355).
+                let at = br.curve.point(mid);
+                let tipless = [sa, sb].iter().all(|s| match (s, s.frame()) {
+                    (Surface::Cone(c), Some(f)) => {
+                        let tip = f.origin() + f.z().get() * c.apex_v();
+                        tip.distance(at) > 10.0 * crate::tol::touch_reach(LINEAR_RESOLUTION)
+                    }
+                    _ => true,
+                });
+                let clear = tipless && !br.tangent && cross_clearly([sa, sb], at);
                 if clear {
                     skipped = true;
                     m.leave_out();
