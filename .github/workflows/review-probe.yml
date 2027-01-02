@@ -1,0 +1,41 @@
+name: review-probe
+on: push
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy: {fail-fast: false, matrix: {side: [new, main], t: [loops, rims, lost]}}
+    env: {CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          if [ ${{ matrix.side }} = main ]; then git checkout -q 607886a6029f3bb7163ac974b183e6e651550660 -- crates/ryukei/src; fi
+          cargo test --release -p ryukei --test rv_${{ matrix.t }} --no-run
+          RV_SECS=1500 RV_FROM=5000001 cargo test --release -p ryukei --test rv_${{ matrix.t }} -- --nocapture > out.txt; wc -l out.txt; grep -c '^X' out.txt || true
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.t }}-${{ matrix.side }}", path: out.txt}
+  first:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: {CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          cargo test --release -p ryukei --test rv_loops --no-run
+          RV_SECS=200 RV_FROM=1 cargo test --release -p ryukei --test rv_loops -- --nocapture > n.txt
+          git checkout -q 607886a6029f3bb7163ac974b183e6e651550660 -- crates/ryukei/src
+          RV_SECS=200 RV_FROM=1 cargo test --release -p ryukei --test rv_loops -- --nocapture > m.txt
+          python3 rv/cmpl.py m.txt n.txt | cut -c1-2500
+  compare:
+    needs: run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {path: o}
+      - run: |
+          python3 rv/cmpl.py o/loops-main/out.txt o/loops-new/out.txt | cut -c1-2500
+          for t in rims lost; do echo "######## $t"; python3 rv/cmp45.py o/$t-main/out.txt o/$t-new/out.txt; done
