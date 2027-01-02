@@ -276,8 +276,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.154
-      - name: a software graphics adapter (lavapipe) for the apps' tests
-        run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: software graphics adapters (lavapipe, and llvmpipe's OpenGL) for the apps' tests
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers libegl1 libgl1-mesa-dri
       - uses: actions/download-artifact@v4
         # It once stood still until the job's limit, 24 minutes. A slow one
         # has taken 12, and most take 1 to 5.
@@ -315,6 +315,8 @@ jobs:
           # Linux has lavapipe, so the apps' drawing tests must run here.
           RYUCAD_REQUIRE_GPU: 1
           RYUPLM_REQUIRE_GPU: 1
+          # And an OpenGL card, for the boards drawn without Vulkan (#2952).
+          RYUEDA_REQUIRE_OPENGL: 1
           # skills_run's Python blocks and tests/python.rs must run here.
           RYUCAD_REQUIRE_PYTHON: 1
           # The ryucad, ryueda and ryuplm the two builds made are beside the
