@@ -912,6 +912,76 @@ pub(crate) fn box_off_face(
     true
 }
 
+/// The most parts [`face_within`] examines.
+const WITHIN_PARTS: usize = 1 << 12;
+
+/// Whether all of `face` that lies in `bx` is certified within `limit` of
+/// the surface `other`: every part of its parameters ([`face_cell`]) has
+/// its surface's box missing `bx`, or `other`'s implicit form over it
+/// bounds its distance by `limit` ([`Implicit::distance_bound`]), each
+/// part quartered until one holds. `false` where that can't be told:
+/// `other` has no implicit form, an enclosure fails, or the parts
+/// ([`WITHIN_PARTS`]) or the quarterings ([`OFF_DEPTH`]) run out.
+pub(crate) fn face_within(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    bx: &Box3,
+    limit: f64,
+    m: &Meter,
+) -> bool {
+    let (Some(imp), Some(whole)) = (Implicit::of(other), face_cell(body, face)) else {
+        return false;
+    };
+    let field = Field {
+        sheet: Sheet::of(&body.surfaces[body.faces[face].surface]),
+        form: Form::Implicit(&imp),
+        table: m.enclosures(),
+        memo: None,
+    };
+    let mut stack = vec![(whole, 0u32)];
+    let mut parts = WITHIN_PARTS;
+    while let Some((c, depth)) = stack.pop() {
+        if parts == 0 || m.charge(field.sheet.cost()).is_err() {
+            return false;
+        }
+        parts -= 1;
+        if let Some(j) = field.sheet.jet_box_in(c, m.enclosures()) {
+            let here = image_box(&j);
+            if !here.intersects(bx) {
+                continue;
+            }
+            let (lo, hi) = (here.min(), here.max());
+            let mut local = imp.local(lo.to_vector());
+            for k in 1..8 {
+                let x = if k & 1 == 0 { lo.x } else { hi.x };
+                let y = if k & 2 == 0 { lo.y } else { hi.y };
+                let z = if k & 4 == 0 { lo.z } else { hi.z };
+                let corner = imp.local(Point3::new(x, y, z).to_vector());
+                local = core::array::from_fn(|i| local[i].hull(corner[i]));
+            }
+            let f = field.enclose(c).map(|e| e.v.lo().abs().max(e.v.hi().abs()));
+            if f.is_some_and(|f| imp.distance_bound(f, local) <= limit) {
+                continue;
+            }
+        }
+        if depth == OFF_DEPTH {
+            return false;
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        let (um, vm) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+        for q in [
+            [[u0, um], [v0, vm]],
+            [[um, u1], [v0, vm]],
+            [[u0, um], [vm, v1]],
+            [[um, u1], [vm, v1]],
+        ] {
+            stack.push((q, depth + 1));
+        }
+    }
+    true
+}
+
 /// The boundary of a face for [`outside`]: each fin's pcurve over its
 /// range; `None` where a fin has none.
 fn boundary_of(body: &Body, face: FaceId) -> Option<Rim<'_>> {
