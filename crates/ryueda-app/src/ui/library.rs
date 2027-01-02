@@ -424,7 +424,7 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
         return plain::cant_draw(ui, rect, "footprints", why);
     }
     if kept.cut.as_ref().is_none_or(|(k, _)| *k != key) {
-        kept.cut = Some((key, crate::core::board::Cut::of(board)));
+        kept.cut = Some((key.clone(), crate::core::board::Cut::of(board)));
     }
     let cut = &kept.cut.as_ref().expect("just cut").1;
     let ppp = ui.ctx().pixels_per_point();

@@ -198,8 +198,31 @@ pub struct Gpu {
 struct Uploaded {
     fans: Arc<Fans>,
     buffer: wgpu::Buffer,
-    /// Drawn instead where nobody could tell (#2951).
-    coarse: Option<(Coarse, wgpu::Buffer)>,
+    thinned: Thinned,
+}
+
+/// A large layer's thinned fans, drawn instead where nobody could tell
+/// (#2951). They are made beside the window, which draws the whole fans
+/// until then: neither opening a board nor a write waits for them.
+enum Thinned {
+    No,
+    Making(std::sync::mpsc::Receiver<Coarse>),
+    Made(Coarse, wgpu::Buffer),
+}
+
+impl Thinned {
+    fn start(fans: &Arc<Fans>) -> Thinned {
+        if fans.len() < outline::LARGE {
+            return Thinned::No;
+        }
+        let (send, made) = std::sync::mpsc::channel();
+        let fans = Arc::clone(fans);
+        std::thread::spawn(move || {
+            // Nobody left to take it when the layer changed meanwhile.
+            let _ = send.send(Coarse::of(&fans));
+        });
+        Thinned::Making(made)
+    }
 }
 
 struct Target {
@@ -209,6 +232,14 @@ struct Target {
     shown: super::plain::Shown,
     msaa: Option<wgpu::TextureView>,
     stencil: wgpu::TextureView,
+}
+
+fn upload(device: &wgpu::Device, vertices: &[[f32; 2]]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("ryueda board fans"),
+        contents: bytemuck::cast_slice(vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    })
 }
 
 /// A draw of the pass.
@@ -400,25 +431,31 @@ impl Gpu {
             if fans.is_empty() || self.buffers.contains_key(layer) {
                 continue;
             }
-            let upload = |vertices: &[[f32; 2]]| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("ryueda board fans"),
-                    contents: bytemuck::cast_slice(vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-            };
-            let coarse = outlines.then(|| Coarse::of(fans)).flatten().map(|mut c| {
-                let buffer = upload(&c.vertices);
-                // On the card now: only where its owners are is asked.
-                c.vertices = Vec::new();
-                (c, buffer)
-            });
             let uploaded = Uploaded {
                 fans: Arc::clone(fans),
-                buffer: upload(&fans.vertices),
-                coarse,
+                buffer: upload(device, &fans.vertices),
+                thinned: if outlines {
+                    Thinned::start(fans)
+                } else {
+                    Thinned::No
+                },
             };
             self.buffers.insert(layer.clone(), uploaded);
+        }
+        for u in self.buffers.values_mut() {
+            let Thinned::Making(made) = &u.thinned else {
+                continue;
+            };
+            match made.try_recv() {
+                Ok(mut c) => {
+                    let buffer = upload(device, &c.vertices);
+                    // On the card now: only where its owners are is asked.
+                    c.vertices = Vec::new();
+                    u.thinned = Thinned::Made(c, buffer);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => u.thinned = Thinned::No,
+            }
         }
     }
 
@@ -550,7 +587,10 @@ impl Gpu {
         // `r` of a layer's fans, thinned where it can't be told. A mark's
         // too: it covers just what its layer drew.
         let mark = |name: &str, u: &Uploaded, r: std::ops::Range<usize>| {
-            let coarse = (u.coarse.as_ref().filter(|_| thinned)).and_then(|(c, _)| c.range(&r));
+            let coarse = match &u.thinned {
+                Thinned::Made(c, _) if thinned => c.range(&r),
+                _ => None,
+            };
             let (r, thin) = coarse.map_or((r, false), |c| (c, true));
             Draw::Mark(name.to_owned(), r.start as u32..r.end as u32, thin)
         };
@@ -668,8 +708,8 @@ impl Gpu {
                 match d {
                     Draw::Mark(layer, r, thin) => {
                         let u = &self.buffers[layer];
-                        let buffer = match &u.coarse {
-                            Some((_, buffer)) if *thin => buffer,
+                        let buffer = match &u.thinned {
+                            Thinned::Made(_, buffer) if *thin => buffer,
                             _ => &u.buffer,
                         };
                         pass.set_pipeline(&self.mark);
@@ -866,7 +906,8 @@ mod tests {
             fans.owners.insert(format!("p{i:04}"), range);
         }
         let fans = Arc::new(fans);
-        let thinned = outline::Coarse::of(&fans).expect("large");
+        assert!(fans.len() >= outline::LARGE);
+        let thinned = outline::Coarse::of(&fans);
         assert!(thinned.vertices.len() * 2 < fans.len());
         let cut = Cut {
             layers: BTreeMap::from([("copper.top".to_owned(), Arc::clone(&fans))]),
@@ -893,8 +934,19 @@ mod tests {
                 extra: vec![("whole".to_owned(), Arc::clone(&fans))],
                 only: BTreeMap::new(),
             };
-            g.render_and_read(&device, &queue, size, &frame)
+            // Drawn whole till its thinned fans are made.
+            let start = std::time::Instant::now();
+            loop {
+                let px = g.render_and_read(&device, &queue, size, &frame);
+                let made = matches!(g.buffers["copper.top"].thinned, Thinned::Made(..));
+                if made {
+                    break px;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(60));
+            }
         };
+        // The first picture after they are made is the first drawn thinned.
+        draw("copper.top", zoom);
         let (now, whole) = (draw("copper.top", zoom), draw("whole", zoom));
         assert_ne!(now, whole, "drawn thinned");
         // Coverage, from sRGB.

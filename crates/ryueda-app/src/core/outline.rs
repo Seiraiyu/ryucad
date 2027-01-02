@@ -31,15 +31,15 @@ pub struct Coarse {
 
 impl Coarse {
     /// `f` with its rings thinned within [`WITHIN`], its owners shared
-    /// between threads; `None` for a layer under [`LARGE`].
-    pub fn of(f: &Fans) -> Option<Coarse> {
-        (f.len() >= LARGE).then(|| Coarse::within(f, WITHIN))
+    /// between a few threads.
+    pub fn of(f: &Fans) -> Coarse {
+        Coarse::within(f, WITHIN)
     }
 
     fn within(f: &Fans, within: f32) -> Coarse {
         let mut owners: Vec<Range<usize>> = f.owners.values().cloned().collect();
         owners.sort_by_key(|r| r.start);
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(2, 8) / 2);
         // Shared out by vertices: one plane may be half a layer.
         let each = f.len() / (threads * 4) + 1;
         let mut shares: Vec<&[Range<usize>]> = Vec::new();
@@ -277,7 +277,6 @@ mod tests {
         let all = 0..f.len();
         assert_eq!(c.range(&all), Some(0..c.vertices.len()));
         assert_eq!(c.range(&(3..f.len())), None);
-        assert!(Coarse::of(&f).is_none(), "a small layer keeps one copy");
     }
 
     #[test]
