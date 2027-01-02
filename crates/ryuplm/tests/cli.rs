@@ -1397,6 +1397,23 @@ fn costs_from_the_cli() {
     assert_eq!(v["result"]["item"]["cost"]["amount"], "1", "{v}");
 }
 
+/// `daemon status`, as `ask` runs it, once the daemon isn't busy. Status
+/// never waits: while anything holds the session, if only the goodbye of a
+/// client that has just left, it answers `busy` and nothing of the
+/// session. Anything else missing from it isn't waited for.
+fn status_of(ask: impl Fn() -> (i32, Value)) -> Value {
+    let start = std::time::Instant::now();
+    loop {
+        let (code, v) = ask();
+        assert_eq!(code, 0, "{v}");
+        if v["result"]["busy"] != true {
+            return v;
+        }
+        assert!(start.elapsed().as_secs() < 10, "always busy: {v}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A daemon's session watches its catalogue (ryucad 34.A, #1018): after
 /// a request, `daemon status` says so, and a write from outside is seen.
 #[test]
@@ -1407,13 +1424,14 @@ fn a_daemon_watches_its_catalogue() {
     assert_eq!(code, 0, "{v}");
     let (code, v) = p.run_in(&p.daemon, &["info"]);
     assert_eq!(code, 0, "{v}");
-    let out = ryuplm(&p.run)
-        .current_dir(&root)
-        .args(["daemon", "status"])
-        .output()
-        .unwrap();
-    let (code, v) = parse(out, &p.daemon);
-    assert_eq!(code, 0, "{v}");
+    let v = status_of(|| {
+        let out = ryuplm(&p.run)
+            .current_dir(&root)
+            .args(["daemon", "status"])
+            .output()
+            .unwrap();
+        parse(out, &p.daemon)
+    });
     let w = &v["result"]["session"]["watch"];
     assert_eq!(w["watching"], true, "{v}");
     assert_eq!(w["full_checks"], 1, "{v}");

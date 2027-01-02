@@ -247,11 +247,12 @@ fn attempt(
     // orientation stands.
     let mut unoriented = false;
     let mut t = s.clone();
-    match orient::loops(&mut t, &names) {
+    match orient::loops(&mut t, &names, m) {
         Ok(reversed) => {
             report.reversed = reversed;
             s = t;
         }
+        Err(_) if m.halted() => return Err(fail),
         Err(_) => unoriented = true,
     }
     let mut t = s.clone();

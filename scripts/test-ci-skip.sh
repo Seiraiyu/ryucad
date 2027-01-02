@@ -62,7 +62,7 @@ git checkout -q -b main2 "$base"; echo x >>crates/a/lib.rs; git commit -qam "mai
 # hide removes the listed paths, from any folder, and nothing else.
 git reset -q --hard "$base"
 (cd crates/a && bash "$here/ci-skip.sh" hide)
-left=$(git ls-files -d | sort | tr '\n' ' ')
+left=$(git ls-files -d | LC_ALL=C sort | tr '\n' ' ')
 [ "$left" = ".github/ISSUE_TEMPLATE/bug.yml CLAUDE.md README.md assets/app.gif " ] || { echo "hid: $left" >&2; exit 1; }
 
 # Each listed path is there: one renamed or deleted leaves the list too, and
@@ -76,12 +76,12 @@ grep -q "if: github.event_name == 'pull_request' && github.event.pull_request.ba
   "$here/../.github/workflows/ci.yml" || { echo "ci.yml may skip a pull request that isn't onto main" >&2; exit 1; }
 
 # Every job but these waits for the answer, and hides the paths first if it
-# checks out: a job added without either is caught here. (A test job whose
-# build was skipped is skipped with it.)
+# checks out: a job added without either is caught here. (A test job runs
+# unless its build was skipped, and main-red runs only for main.)
 wf="$here/../.github/workflows/ci.yml"
 awk '
   function done_() {
-    if (job == "" || job == "changes") return
+    if (job == "" || job == "changes" || job == "main-red") return
     if (!asks) { print job " doesn'"'"'t ask changes, nor a job that does"; bad = 1 }
     if (job != "fmt" && out && hide != out + 1) { print job " builds or tests without hiding the listed paths right after its checkout"; bad = 1 }
   }
@@ -90,7 +90,8 @@ awk '
   /^  [a-z0-9-]+:$/ { done_(); job = $1; sub(":", "", job); asks = out = hide = n = 0; jobs++; next }
   /^    needs: changes$/ { needs = job }
   /^    if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.full != .false. \}\}$/ { if (needs == job) asks = 1 }
-  /^    needs: build-(linux-x64|windows)$/ { asks = 1 }
+  /^    needs: build-(linux-x64|windows)$/ { build = job; on_build = $2 }
+  /^    if: / { if (build == job && $0 == "    if: ${{ !cancelled() && needs." on_build ".result != \047skipped\047 }}") asks = 1 }
   /^      - uses:|^      - run:|^      - name:|^      - if:/ { n++ }
   /^      - uses: actions\/checkout/ { out = n }
   /^      - run: bash scripts\/ci-skip.sh hide$/ { hide = n }

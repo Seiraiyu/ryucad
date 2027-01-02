@@ -45,6 +45,7 @@ fn rail(seed: u64) -> (Problem, f64, f64) {
             r += (hi - lo) as f64 / span_g;
             p.barrels.push(Barrel {
                 at,
+                land_nm: 0,
                 layers: (lo..=hi).collect(),
                 g: vec![span_g; hi - lo],
             });

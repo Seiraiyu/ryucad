@@ -1740,6 +1740,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
                 "reference": full,
                 "kind": "hole",
                 "net": net,
+                "plated": h.plated,
                 "hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, false, &of)),
                 "inner_hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, true, &of)),
             }));

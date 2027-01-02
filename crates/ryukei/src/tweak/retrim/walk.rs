@@ -155,21 +155,89 @@ fn kept_using(
         .count()
 }
 
-/// Drains `state`, then branches on its first waiting arc; closures go
-/// into `found` (two are enough to stop), the first failure into `first`.
-/// Only a halt is an error. Pieces are tried kept reversed only with
-/// `reverse`.
+/// Where a state stops once nothing in it is forced.
+enum Settled {
+    /// Every edge the kept pieces use is taken back.
+    Closed,
+    /// It can't close; why went into `first`.
+    Failed,
+    /// An arc's partner isn't forced: the pieces to try, in order, each
+    /// with whether it is kept reversed.
+    Choose(Vec<(usize, bool)>),
+}
+
+/// The search from `state`: what is forced, then each choice in turn and
+/// all that follows from it before the next; closures go into `found`
+/// (two are enough to stop), the first failure into `first`. Only a halt
+/// is an error. Pieces are tried kept reversed only with `reverse`.
+///
+/// A loop over the states with choices left, never a call for each: a
+/// choice is made for every piece brought in, some 4,000 deep on a plate
+/// of 2,000 holes, which as calls took 1.9 MB of a worker's 2 MiB stack
+/// (#2733). A state's last choice takes it rather than a copy, so a run
+/// of single choices, the usual one, holds only one.
 #[allow(clippy::too_many_arguments)]
 fn search(
     arr: &Arrangement,
     users: &BTreeMap<(usize, bool), Vec<usize>>,
-    mut st: State,
+    state: State,
     m: &Meter,
     tries: &mut usize,
     found: &mut Vec<Vec<Option<bool>>>,
     first: &mut Option<WalkError>,
     reverse: bool,
 ) -> Result<(), WalkError> {
+    let mut st = state;
+    let mut open: Vec<(State, std::vec::IntoIter<(usize, bool)>)> = Vec::new();
+    loop {
+        match settle(arr, users, &mut st, m, first, reverse)? {
+            Settled::Closed => {
+                found.push(st.kept);
+                if found.len() > 1 {
+                    return Ok(());
+                }
+            }
+            Settled::Failed => {}
+            Settled::Choose(choices) => open.push((st, choices.into_iter())),
+        }
+        // The next choice of the innermost state with one left.
+        st = loop {
+            let Some((state, left)) = open.last_mut() else {
+                return Ok(());
+            };
+            let Some((q, reversed)) = left.next() else {
+                open.pop();
+                continue;
+            };
+            *tries += 1;
+            if *tries > CHOICES {
+                found.push(Vec::new());
+                found.push(Vec::new());
+                return Ok(());
+            }
+            m.charge(1).map_err(|_| WalkError::Halted { piece: q })?;
+            let mut next = if left.len() == 0 {
+                open.pop().expect("the last").0
+            } else {
+                state.clone()
+            };
+            next.kept[q] = Some(reversed);
+            next.queue.push(q);
+            break next;
+        };
+    }
+}
+
+/// Drains `st`, taking forced partners as they come, up to its first
+/// waiting arc whose partner isn't forced.
+fn settle(
+    arr: &Arrangement,
+    users: &BTreeMap<(usize, bool), Vec<usize>>,
+    st: &mut State,
+    m: &Meter,
+    first: &mut Option<WalkError>,
+    reverse: bool,
+) -> Result<Settled, WalkError> {
     let fail = |e: WalkError, first: &mut Option<WalkError>| {
         first.get_or_insert(e);
     };
@@ -181,11 +249,11 @@ fn search(
                 let s = as_kept(raw, r);
                 if arr.clipped.contains(&g) {
                     fail(WalkError::Clipped { piece: p }, first);
-                    return Ok(());
+                    return Ok(Settled::Failed);
                 }
                 if kept_using(users, &st.kept, g, s) > 1 {
                     fail(WalkError::Ambiguous { piece: p }, first);
-                    return Ok(());
+                    return Ok(Settled::Failed);
                 }
                 if arr.laminar.contains(&g) {
                     continue;
@@ -198,14 +266,13 @@ fn search(
                     }
                     _ => {
                         fail(WalkError::Ambiguous { piece: p }, first);
-                        return Ok(());
+                        return Ok(Settled::Failed);
                     }
                 }
             }
         }
         let Some(&arc) = st.pending.iter().next() else {
-            found.push(st.kept);
-            return Ok(());
+            return Ok(Settled::Closed);
         };
         st.pending.remove(&arc);
         let (_, g, forward, p) = arc;
@@ -243,25 +310,9 @@ fn search(
         }
         if choices.is_empty() {
             fail(WalkError::Open { piece: p }, first);
-            return Ok(());
+            return Ok(Settled::Failed);
         }
-        for (q, reversed) in choices {
-            *tries += 1;
-            if *tries > CHOICES {
-                found.push(Vec::new());
-                found.push(Vec::new());
-                return Ok(());
-            }
-            m.charge(1).map_err(|_| WalkError::Halted { piece: q })?;
-            let mut next = st.clone();
-            next.kept[q] = Some(reversed);
-            next.queue.push(q);
-            search(arr, users, next, m, tries, found, first, reverse)?;
-            if found.len() > 1 {
-                return Ok(());
-            }
-        }
-        return Ok(());
+        return Ok(Settled::Choose(choices));
     }
 }
 
@@ -424,6 +475,229 @@ mod tests {
             walk(&a, &[0], &free()),
             Err(WalkError::Ambiguous { .. })
         ));
+    }
+
+    /// The search as it was written first, a call for every choice: what
+    /// the loop must do step for step.
+    #[allow(clippy::too_many_arguments)]
+    fn search_by_calls(
+        arr: &Arrangement,
+        users: &BTreeMap<(usize, bool), Vec<usize>>,
+        mut st: State,
+        m: &Meter,
+        tries: &mut usize,
+        found: &mut Vec<Vec<Option<bool>>>,
+        first: &mut Option<WalkError>,
+        reverse: bool,
+    ) -> Result<(), WalkError> {
+        let fail = |e: WalkError, first: &mut Option<WalkError>| {
+            first.get_or_insert(e);
+        };
+        loop {
+            while let Some(p) = st.queue.pop() {
+                m.charge(1).map_err(|_| WalkError::Halted { piece: p })?;
+                let r = st.kept[p].expect("queued pieces are kept");
+                for &(g, raw) in &arr.pieces[p].1 {
+                    let s = as_kept(raw, r);
+                    if arr.clipped.contains(&g) {
+                        fail(WalkError::Clipped { piece: p }, first);
+                        return Ok(());
+                    }
+                    if kept_using(users, &st.kept, g, s) > 1 {
+                        fail(WalkError::Ambiguous { piece: p }, first);
+                        return Ok(());
+                    }
+                    if arr.laminar.contains(&g) {
+                        continue;
+                    }
+                    match kept_using(users, &st.kept, g, flip(s)) {
+                        1 => {}
+                        0 => {
+                            st.pending
+                                .insert((!arr.old.contains(&g), g, s == Sense::Forward, p));
+                        }
+                        _ => {
+                            fail(WalkError::Ambiguous { piece: p }, first);
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            let Some(&arc) = st.pending.iter().next() else {
+                found.push(st.kept);
+                return Ok(());
+            };
+            st.pending.remove(&arc);
+            let (_, g, forward, p) = arc;
+            let s = if forward {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            if kept_using(users, &st.kept, g, flip(s)) == 1 {
+                continue;
+            }
+            let face = arr.pieces[p].0;
+            // Undecided pieces of other faces: the other way as they are,
+            // then the same way kept reversed.
+            let mut choices: Vec<(usize, bool)> = Vec::new();
+            // The face's own piece across the edge first: a working surface
+            // cutting through a face leaves its pieces either side of a line
+            // where, in the result, the face may simply run on.
+            let rp = st.kept[p].expect("pending pieces are kept");
+            let raw = if rp { s } else { flip(s) };
+            for &q in users.get(&(g, raw == Sense::Forward)).into_iter().flatten() {
+                if st.kept[q].is_none() && arr.pieces[q].0 == face {
+                    choices.push((q, rp));
+                }
+            }
+            for (raw, reversed) in [(flip(s), false), (s, true)] {
+                if reversed && !reverse {
+                    continue;
+                }
+                for &q in users.get(&(g, raw == Sense::Forward)).into_iter().flatten() {
+                    if st.kept[q].is_none() && arr.pieces[q].0 != face {
+                        choices.push((q, reversed));
+                    }
+                }
+            }
+            if choices.is_empty() {
+                fail(WalkError::Open { piece: p }, first);
+                return Ok(());
+            }
+            for (q, reversed) in choices {
+                *tries += 1;
+                if *tries > CHOICES {
+                    found.push(Vec::new());
+                    found.push(Vec::new());
+                    return Ok(());
+                }
+                m.charge(1).map_err(|_| WalkError::Halted { piece: q })?;
+                let mut next = st.clone();
+                next.kept[q] = Some(reversed);
+                next.queue.push(q);
+                search_by_calls(arr, users, next, m, tries, found, first, reverse)?;
+                if found.len() > 1 {
+                    return Ok(());
+                }
+            }
+            return Ok(());
+        }
+    }
+
+    /// Both searches of one arrangement from `seeds`, tried with and
+    /// without reversed pieces under `budget` units: what each found, its
+    /// first failure, its tries and its units.
+    fn both(arr: &Arrangement, seeds: &[usize], budget: u64, tried: usize) -> bool {
+        let mut users: BTreeMap<(usize, bool), Vec<usize>> = BTreeMap::new();
+        for (i, (_, arcs)) in arr.pieces.iter().enumerate() {
+            for &(g, s) in arcs {
+                users.entry((g, s == F)).or_default().push(i);
+            }
+        }
+        let mut state = State {
+            kept: vec![None; arr.pieces.len()],
+            queue: seeds.to_vec(),
+            pending: BTreeSet::new(),
+        };
+        for &s in seeds {
+            state.kept[s] = Some(false);
+        }
+        let mut branched = false;
+        for reverse in [false, true] {
+            let run = |calls: bool| {
+                let w = crate::work::Work::unlimited().with_budget(budget);
+                let m = Meter::new(&w);
+                let (mut tries, mut found, mut first) = (tried, Vec::new(), None);
+                let f = if calls { search_by_calls } else { search };
+                let r = f(
+                    arr,
+                    &users,
+                    state.clone(),
+                    &m,
+                    &mut tries,
+                    &mut found,
+                    &mut first,
+                    reverse,
+                );
+                (r, tries, found, first, m.spent())
+            };
+            let (calls, looped) = (run(true), run(false));
+            assert_eq!(looped, calls, "{arr:?} from {seeds:?}, {reverse}");
+            branched |= calls.1 > tried + 1;
+        }
+        branched
+    }
+
+    /// The loop visits what the calls did, in their order, on seeded
+    /// arrangements: shuffled grids with pieces that fit at some edges and
+    /// pieces left out, whole, out of units and out of tries.
+    #[test]
+    fn the_loop_is_the_calls_step_for_step() {
+        let mut x = 0x2733u64;
+        let mut next = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let mut branched = 0;
+        for _ in 0..4000 {
+            // Closed rings of pieces, each edge used once each way, then
+            // strangers on some of their edges.
+            let n = 3 + next(8);
+            let mut pieces: Vec<(usize, Vec<(usize, Sense)>)> = (0..n)
+                .map(|i| (i / (1 + next(2)), vec![(i, F), ((i + 1) % n, R)]))
+                .collect();
+            for _ in 0..next(6) {
+                let sense = |k| if k == 0 { F } else { R };
+                let arcs = (0..1 + next(3)).map(|_| (next(n + 2), sense(next(2))));
+                let arcs: BTreeMap<usize, Sense> = arcs.collect();
+                let at = next(pieces.len() + 1);
+                pieces.insert(at, (next(n + 3), arcs.into_iter().collect()));
+            }
+            let mut a = arrangement(pieces);
+            a.old = (0..next(4)).map(|_| next(n)).collect();
+            if next(4) == 0 {
+                a.laminar.insert(next(n + 2));
+            }
+            if next(8) == 0 {
+                a.clipped.insert(next(n + 2));
+            }
+            let seeds = [next(a.pieces.len())];
+            branched += usize::from(both(&a, &seeds, u64::MAX, 0));
+            both(&a, &seeds, next(12) as u64, 0);
+            both(&a, &seeds, u64::MAX, CHOICES - next(6));
+        }
+        assert!(branched > 1000, "{branched} with more than one try");
+    }
+
+    /// #2733: a part of thousands of pieces is searched thousands of
+    /// choices deep, on a stack of 128 KiB: the calls took 1.9 MB.
+    #[test]
+    fn a_deep_search_takes_no_stack() {
+        for others in [false, true] {
+            // A chain, each piece bringing in the next; with `others`, each
+            // edge has a second piece to try that closes nothing.
+            let n = CHOICES - 1;
+            let mut pieces = vec![(0, vec![(0, F)])];
+            pieces.extend((1..=n).map(|k| (k, vec![(k - 1, R), (k, F)])));
+            pieces.push((n + 1, vec![(n, R)]));
+            if others {
+                pieces.extend((0..n).map(|k| (n + 2 + k, vec![(k, R), (n + 1 + k, F)])));
+            }
+            let a = arrangement(pieces);
+            let small = std::thread::Builder::new().stack_size(128 << 10);
+            let got = small.spawn(move || walk(&a, &[0], &free())).unwrap();
+            let got = got.join().unwrap();
+            if others {
+                // The first closure is whole; trying the others then
+                // passes `CHOICES`.
+                assert!(matches!(got, Err(WalkError::Ambiguous { .. })), "{got:?}");
+            } else {
+                assert_eq!(got.unwrap(), vec![Some(false); n + 2]);
+            }
+        }
     }
 
     #[test]

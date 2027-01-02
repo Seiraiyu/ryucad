@@ -303,6 +303,9 @@ pub fn package(
     if check.waived() > 0 {
         drc["waived"] = json!(check.waived());
     }
+    if let Some(r) = check.import_rounding(&[], 0) {
+        drc["import_rounding"] = r;
+    }
     // #2769: what a refusal's `findings` leave out, and its counts don't.
     if !check.truncated.is_empty() {
         drc["truncated"] = json!(check.cut());

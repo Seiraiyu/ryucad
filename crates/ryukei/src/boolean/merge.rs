@@ -20,7 +20,7 @@ use super::table::{GeId, GvId};
 use crate::euler;
 use crate::geom::{Curve, Point2, Surface};
 use crate::name::OpKey;
-use crate::tol::{LINEAR_RESOLUTION, Tolerance};
+use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{Body, EdgeId, FaceId, Pcurve, Sense, VertexId};
 use crate::work::Meter;
 use std::collections::{BTreeMap, BTreeSet};
@@ -344,7 +344,11 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
         if x.interval[1] != y.interval[0] {
             return Ok(false);
         }
-        return share_pcurves(body, e1, e2);
+        let whole = [x.interval[0], y.interval[1]];
+        if x.start == y.end && !goes_round(body.curve(x.curve).expect("live"), whole) {
+            return Ok(false);
+        }
+        return Ok(share_pcurves(body, e1, e2)? && cover_second(body, e1, e2)?);
     }
     let (cx, cy) = (
         body.curve(x.curve).expect("live").clone(),
@@ -382,7 +386,7 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
             end -= p;
         }
     }
-    if end <= start {
+    if end <= start || (x.start == y.end && !goes_round(&cx, [x.interval[0], end])) {
         return Ok(false);
     }
     let saved = body.clone();
@@ -394,12 +398,64 @@ fn onto(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
     // On e1's curve, e2 is as far from its faces as its own tolerance and
     // the curves' distance, and JEKV keeps e1's tolerance for both: where
     // the curves really differ, both take what covers them. Curves within
-    // the resolution (every exact body's) change nothing.
+    // the resolution (every exact body's) change nothing, unless e2 was
+    // itself wider than e1: two pins over one place on a rim (#2946).
     if apart > LINEAR_RESOLUTION {
         let needed = x.tolerance.get().max(y.tolerance.get() + apart);
         let t = Tolerance::new(needed).map_err(|_| Fail::Inconsistent)?;
         euler::set_edge_tolerance(body, e1, t).map_err(|_| Fail::Inconsistent)?;
         euler::set_edge_tolerance(body, e2, t).map_err(|_| Fail::Inconsistent)?;
+        return Ok(true);
+    }
+    cover_second(body, e1, e2)
+}
+
+/// Whether `range` is once round the closed `curve`: what an edge from a
+/// vertex back to it runs along, and nothing less (`check`'s rule). Two
+/// ends a vertex took in micrometres apart are no closed edge (#2939,
+/// #2941).
+pub(super) fn goes_round(curve: &Curve, range: [f64; 2]) -> bool {
+    let [t0, t1] = range;
+    match curve.period() {
+        Some(p) => (t1 - t0 - p).abs() <= ANGULAR_RESOLUTION,
+        None => {
+            let [d0, d1] = curve.domain();
+            curve.is_closed()
+                && (t0 - d0).abs() <= ANGULAR_RESOLUTION
+                && (t1 - d1).abs() <= ANGULAR_RESOLUTION
+        }
+    }
+}
+
+/// Gives `e1` the tolerance of `e2`, on the same curve, where `e2` lies
+/// farther than `e1`'s from a face of theirs: JEKV keeps `e1`'s for both.
+/// A pin's rim and a cone's within a few resolutions of each other are one
+/// edge there, tolerant, beside an exact piece of the cone's rim (#2935).
+/// Where `e1`'s covers both, nothing changes. Always true.
+fn cover_second(body: &mut Body, e1: EdgeId, e2: EdgeId) -> Result<bool, Fail> {
+    let (x, y) = (
+        body.edge(e1).expect("live").clone(),
+        body.edge(e2).expect("live").clone(),
+    );
+    if y.tolerance.get() <= x.tolerance.get() {
+        return Ok(true);
+    }
+    let curve = body.curve(y.curve).expect("live");
+    let off = body.edge_fins(e2).any(|f| {
+        let face = body
+            .loop_(body.fin(f).expect("live").loop_)
+            .expect("live")
+            .face;
+        let surface = body
+            .surface(body.face(face).expect("live").surface)
+            .expect("live");
+        (0..=16).any(|k| {
+            let t = y.interval[0] + (y.interval[1] - y.interval[0]) * f64::from(k) / 16.0;
+            surface.distance(curve.point(t)) > x.tolerance.get()
+        })
+    });
+    if off {
+        euler::set_edge_tolerance(body, e1, y.tolerance).map_err(|_| Fail::Inconsistent)?;
     }
     Ok(true)
 }

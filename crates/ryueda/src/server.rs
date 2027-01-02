@@ -126,11 +126,11 @@ fn with_schema(mut a: Answer) -> Answer {
 
 /// The dates a title block reads (plan 18.A): the last commit's, only
 /// when something reads `{commit_date}`, and `output --date`'s.
-fn title_dates(session: &Session, output: Option<&str>) -> Result<crate::title_block::Dates> {
-    let p = session.project();
+fn title_dates(session: &mut Session, output: Option<&str>) -> Result<crate::title_block::Dates> {
     Ok(crate::title_block::Dates {
-        commit: if crate::title_block::wants(p, "commit_date") {
-            crate::git::commit_date(session.root(), &session.files())
+        commit: if crate::title_block::wants(session.project(), "commit_date") {
+            let (root, files) = (session.root().to_path_buf(), session.files());
+            crate::git::commit_date(&root, &files, &mut session.histories)
         } else {
             String::new()
         },
@@ -264,10 +264,21 @@ pub fn prepare(
             Box::new(move |s: &mut Session| s.fetched = Some(made))
         }));
     }
-    if let Request::HistoryLog { limit } = req {
+    let limit = match req {
+        Request::HistoryLog { limit } => Some(Some(limit.unwrap_or(crate::git::HISTORY))),
+        // What draws a title block at the files as they are (#2631).
+        Request::Render { rev: None, .. }
+        | Request::Output { rev: None, .. }
+        | Request::Scene { rev: None, .. }
+            if crate::title_block::wants(session.project(), "commit_date") =>
+        {
+            Some(None)
+        }
+        _ => None,
+    };
+    if let Some(limit) = limit {
         let (root, files) = (session.root().to_path_buf(), session.files());
         let known = session.histories.known();
-        let limit = limit.unwrap_or(crate::git::HISTORY);
         return Some(Box::new(move || {
             let made = crate::git::ahead(&root, files, known, limit);
             Box::new(move |s: &mut Session| {
@@ -1012,12 +1023,12 @@ pub(crate) fn working(
             paper,
             ..
         } => {
+            let dates = title_dates(session, None)?;
             let at = frame_projects(session, &frame)?;
             let frames: Vec<&Project> = at
                 .iter()
                 .map(|p| p.as_deref().unwrap_or(session.project()))
                 .collect();
-            let dates = title_dates(session, None)?;
             crate::schemcmd::render(
                 session.project(),
                 design.as_deref(),
@@ -1111,13 +1122,16 @@ pub(crate) fn working(
             layers,
             date,
             ..
-        } => crate::output::output(
-            session.project(),
-            design.as_deref(),
-            layers.unwrap_or_default(),
-            &title_dates(session, date.as_deref())?,
-        )
-        .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes)),
+        } => {
+            let dates = title_dates(session, date.as_deref())?;
+            crate::output::output(
+                session.project(),
+                design.as_deref(),
+                layers.unwrap_or_default(),
+                &dates,
+            )
+            .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes))
+        }
         Request::Scene {
             design,
             block,
@@ -1126,18 +1140,21 @@ pub(crate) fn working(
             theme,
             compare: Some(rev),
             ..
-        } => crate::scene::answer_compare(
-            session,
-            &crate::scene::Ask {
-                design,
-                block,
-                sheet,
-                layer,
-                theme: theme.unwrap_or_default(),
-                dates: title_dates(session, None)?,
-            },
-            &rev,
-        ),
+        } => {
+            let dates = title_dates(session, None)?;
+            crate::scene::answer_compare(
+                session,
+                &crate::scene::Ask {
+                    design,
+                    block,
+                    sheet,
+                    layer,
+                    theme: theme.unwrap_or_default(),
+                    dates,
+                },
+                &rev,
+            )
+        }
         Request::Scene {
             design,
             block,
@@ -1145,17 +1162,20 @@ pub(crate) fn working(
             layer,
             theme,
             ..
-        } => crate::scene::answer(
-            session,
-            &crate::scene::Ask {
-                design,
-                block,
-                sheet,
-                layer,
-                theme: theme.unwrap_or_default(),
-                dates: title_dates(session, None)?,
-            },
-        ),
+        } => {
+            let dates = title_dates(session, None)?;
+            crate::scene::answer(
+                session,
+                &crate::scene::Ask {
+                    design,
+                    block,
+                    sheet,
+                    layer,
+                    theme: theme.unwrap_or_default(),
+                    dates,
+                },
+            )
+        }
         Request::ReleasePackage {
             part,
             label,
@@ -5440,6 +5460,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                 let moved = seen.is_none_or(|s| {
                     s.lint.as_ref().is_none_or(|w| !w.same(&lint))
                         || s.findings.len() != c.findings.len()
+                        || s.rounded != c.rounded.len()
                         || (s.findings.iter().zip(&c.findings)).any(|(a, b)| !same(a, b))
                 });
                 if !moved {
@@ -5459,7 +5480,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     .filter(|b| !c.findings.iter().any(|f| same(b, f)))
                     .map(|b| b.id.as_str())
                     .collect();
-                let params = json!({
+                let mut params = json!({
                     "board": board,
                     "revision": revision,
                     "delta": {"added": added, "removed": removed},
@@ -5468,12 +5489,16 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     "waived": c.waived(),
                     "lint": lint.since(seen.and_then(|s| s.lint.as_ref()), false),
                 });
+                if let Some(r) = c.import_rounding(&[], 0) {
+                    params["import_rounding"] = r;
+                }
                 live.hub.send(Topic::Boards, "board.checked", &params);
                 live.seen.boards.insert(
                     id.to_string(),
                     BoardTold {
                         revision,
                         findings: c.findings.clone(),
+                        rounded: c.rounded.len(),
                         lint: Some(lint),
                         from,
                     },
@@ -5493,6 +5518,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     BoardTold {
                         revision,
                         findings: Vec::new(),
+                        rounded: 0,
                         lint: None,
                         from: None,
                     },

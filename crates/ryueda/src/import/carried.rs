@@ -4,6 +4,7 @@
 //! never the source's), and marked on every list of findings after.
 
 use super::record::{Carried, Options};
+use super::rounded::Rounded;
 use crate::board::rules::RulesFile;
 use crate::board::shapes::BoardShapes;
 use crate::error::{Code, Result};
@@ -37,15 +38,19 @@ thread_local! {
 /// Each part's footprint, by its reference in findings (`<board>:R1`).
 pub type Footprints = BTreeMap<String, String>;
 
-/// The source's findings, and the footprints of the parts they name.
-pub type Judged = (Vec<Carried>, Footprints);
+/// The source's findings, the footprints of the parts they name, and the
+/// gaps that are only the import's rounding (#2501), which aren't among
+/// them.
+pub type Judged = (Vec<Carried>, Footprints, Vec<Rounded>);
 
 /// What a record holds of `judged`: no footprints where its findings name
 /// no part, so its format stays 3.
-pub fn recorded(judged: Option<Judged>) -> (Option<Vec<Carried>>, Option<Footprints>) {
+pub fn recorded(
+    judged: Option<Judged>,
+) -> (Option<Vec<Carried>>, Option<Footprints>, Vec<Rounded>) {
     match judged {
-        Some((f, parts)) => (Some(f), Some(parts).filter(|p| !p.is_empty())),
-        None => (None, None),
+        Some((f, parts, rounded)) => (Some(f), Some(parts).filter(|p| !p.is_empty()), rounded),
+        None => (None, None, Vec::new()),
     }
 }
 
@@ -211,6 +216,7 @@ pub fn kept(
     session: &crate::session::Session,
     findings: &[Carried],
     footprints_then: Option<&Footprints>,
+    rounded: &[Rounded],
     planned: &super::write::Planned,
 ) -> Result<Judged> {
     let parts = match footprints_then {
@@ -227,7 +233,7 @@ pub fn kept(
             named(findings, &all)
         }
     };
-    Ok((findings.to_vec(), parts))
+    Ok((findings.to_vec(), parts, rounded.to_vec()))
 }
 
 /// Whether a finding's reference is a track's, via's, hole's, pour's or
@@ -378,6 +384,7 @@ pub fn of_planned(
     JUDGED.with(|c| c.set(c.get() + 1));
     let mut view = None;
     let mut out = Vec::new();
+    let mut rounded = Vec::new();
     let mut parts = Footprints::new();
     let mut place = |bid: &Id, rules: &crate::board::rules::Rules| {
         // Each part as `Occ::label` names it.
@@ -388,8 +395,11 @@ pub fn of_planned(
             }
         }
     };
-    for (n, k) in m.boards.keys().enumerate() {
+    for (n, (k, mb)) in m.boards.iter().enumerate() {
         let bid = super::write::board_id(name, k, n, opts)?;
+        let mut round = |c: &crate::board::drc::BoardCheck| {
+            rounded.extend(super::rounded::of_board(name, &bid, mb, c));
+        };
         // A fork differs from the plan only in its waivers, which no rule
         // reads (ryueda 23.E): its raw findings under the planned rules
         // file are the plan's, without the view or a second carry.
@@ -397,6 +407,7 @@ pub fn of_planned(
             && let Some(rules) = planned_rules(planned, &bid)?
         {
             place(&bid, &live.check().rules);
+            round(live.check());
             out.extend(carried_of(&crate::board::drc::findings_with(
                 live.check(),
                 &rules,
@@ -414,18 +425,23 @@ pub fn of_planned(
         match planned_check(session, view, b, built.remove(&bid))? {
             Planned::Carried(live) => {
                 place(&bid, &live.check().rules);
+                round(live.check());
                 out.extend(carried_of(&live.check().findings));
             }
             Planned::Whole(check) => {
                 place(&bid, &check.rules);
+                round(&check);
                 out.extend(carried_of(&check.findings));
             }
         }
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out.dedup_by(|a, b| a.id == b.id);
+    rounded.sort_by(|a, b| a.id.cmp(&b.id));
+    // The source has none of these: only the import does.
+    out.retain(|c| rounded.binary_search_by(|r| r.id.cmp(&c.id)).is_err());
     let parts = named(&out, &parts);
-    Ok(Some((out, parts)))
+    Ok(Some((out, parts, rounded)))
 }
 
 /// Board `bid`'s rules file as `planned` writes it; `None` where the plan

@@ -51,6 +51,9 @@ pub struct Work<'a> {
     budget: u64,
     spent: AtomicU64,
     projections: AtomicU64,
+    /// The projection that sets the cancel flag
+    /// ([`Work::cancelling_at_projection`]).
+    cancel_at: u64,
     /// Whether a call keeps the enclosures it works out ([`Enclosures`]).
     remembers: bool,
 }
@@ -69,6 +72,7 @@ impl<'a> Work<'a> {
             budget: u64::MAX,
             spent: AtomicU64::new(0),
             projections: AtomicU64::new(0),
+            cancel_at: u64::MAX,
             remembers: true,
         }
     }
@@ -93,6 +97,15 @@ impl<'a> Work<'a> {
         self
     }
 
+    /// Sets the cancel flag as the `n`th projection counted
+    /// ([`Work::projections`]) begins, to test what a call still does
+    /// after a cancel by counting it, whatever the machine's speed.
+    #[doc(hidden)]
+    pub fn cancelling_at_projection(mut self, n: u64) -> Self {
+        self.cancel_at = n;
+        self
+    }
+
     /// The table for one call.
     fn table(&self) -> Enclosures {
         if self.remembers {
@@ -114,7 +127,8 @@ impl<'a> Work<'a> {
 
     /// How many points the calls given this `Work` found the feet of by
     /// a global projection onto a surface, where they count them: a fit's
-    /// samples and an offset's traced closing edges (plan 15.C, #408). A
+    /// samples, an offset's traced closing edges (plan 15.C, #408) and
+    /// the samples healing reads loops at (#2674). A
     /// count, not units: no unit is charged for it, since one projection's
     /// cost depends on the surface (seconds on a spline's offset), so it
     /// changes no budget, cap or result. A test can watch it while a call
@@ -420,14 +434,19 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    /// Counts one global projection ([`Work::projections`]).
+    pub(crate) fn projected(&self) {
+        let n = self.work.projections.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == self.work.cancel_at
+            && let Some(flag) = self.work.cancel
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Halts once cancelled, charging nothing: for work that must not
     /// count (debug builds' input checks), so units are the same in every
     /// build while a cancel still stops it.
-    /// Counts one global projection ([`Work::projections`]).
-    pub(crate) fn projected(&self) {
-        self.work.projections.fetch_add(1, Ordering::Relaxed);
-    }
-
     pub(crate) fn poll(&self) -> Result<(), Halt> {
         if self.halted.get() {
             return Err(Halt::Stopped);

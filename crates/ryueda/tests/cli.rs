@@ -4158,15 +4158,32 @@ fn the_rp2040_searched_open_fixture_is_round_3s_board() {
     }
 }
 
+/// `daemon status`, as `ask` runs it, once the daemon isn't busy. Status
+/// never waits: while anything holds the session, if only the goodbye of a
+/// client that has just left, it answers `busy` and nothing of the
+/// session. Anything else missing from it isn't waited for.
+fn status_of(ask: impl Fn() -> (i32, Value)) -> Value {
+    let start = std::time::Instant::now();
+    loop {
+        let (code, v) = ask();
+        assert_eq!(code, 0, "{v}");
+        if v["result"]["busy"] != true {
+            return v;
+        }
+        assert!(start.elapsed().as_secs() < 10, "always busy: {v}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
 /// says so; a project reading a library from a folder checks every file
 /// while it does, and so does a daemon told not to watch.
 #[test]
 fn a_daemon_watches_its_project() {
     let watch = |p: &Pair| -> Value {
-        let (code, v) = p.run_in(&p.daemon, "board", &["daemon", "status"]);
-        assert_eq!(code, 0, "{v}");
-        v["result"]["session"]["watch"].clone()
+        status_of(|| p.run_in(&p.daemon, "board", &["daemon", "status"]))["result"]["session"]
+            ["watch"]
+            .clone()
     };
     let p = Pair::new();
     assert_eq!(p.run_in(&p.daemon, "board", &["init"]).0, 0);
@@ -14539,6 +14556,33 @@ fn rules_explain_answers_a_holes_clearance() {
         it["inner_hole_clearance"]["value_nm"].as_i64().unwrap() > 0,
         "{v}"
     );
+    assert_eq!(it["plated"], h["plated"], "{v} {h}");
+    // A plated hole of no part says so, with its net (#2890).
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        id,
+        "--at",
+        "-20,-20",
+        "--drill",
+        "0.8",
+        "--plated",
+        "--pad",
+        "1.4",
+        "--net",
+        "rail:gnd",
+        "--id",
+        "zz",
+        "--allow-errors",
+    ]);
+    let v = p.ok(&["board", "rules", "explain", id, "hole/zz"]);
+    let it = &v["items"][0];
+    assert_eq!(
+        (&it["plated"], &it["net"]),
+        (&json!(true), &json!("rail:gnd")),
+        "{v}"
+    );
 }
 
 fn searched_round_start() -> Pair {
@@ -23922,6 +23966,14 @@ fn a_kicad_design_imports_colliding_model_file_is_renamed_once() {
     let name = a["name"].as_str().unwrap();
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
     assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+    // Forgotten and imported again, the file is found under that name
+    // (#2954): no third, and the components are as they were.
+    let before = ryueda_files(&p.direct.join("board"));
+    p.ok(&["import", "forget", name]);
+    p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let after = ryueda_files(&p.direct.join("board"));
+    assert!(before.keys().eq(after.keys()), "{:?}", after.keys());
+    assert!(!p.direct.join("board/library/spice/diodes-3.lib").exists());
 }
 
 /// A pair of projects at `board`, the Altium fixture project copied into
@@ -24062,6 +24114,35 @@ fn an_import_waives_the_vias_in_pads_its_source_never_judged() {
     assert_eq!(f[0]["from_source"], true, "{d}");
     let name = a["name"].as_str().unwrap();
     assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+}
+
+/// A board whose rules file holds the import's waivers alone is picked up
+/// with it, and refused once somebody edits it (#2954's review).
+#[test]
+fn a_rules_file_of_the_imports_waivers_alone_is_its_own_until_edited() {
+    let p = with_via_in_pad_fixture("VIA");
+    let import = ["import", "design", "../src/via-in-pad.xml"];
+    let a = p.ok(&import);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let rules = format!("boards/{board}/rules.json");
+    p.ok(&["import", "forget", &name]);
+    let again = p.ok(&import);
+    assert!(again["resumed"]["already_there"].as_u64().unwrap() > 0);
+    assert!((again["written"].as_array().unwrap()).contains(&json!(rules)));
+    p.ok(&["import", "forget", &name]);
+    let mut edited = String::new();
+    for top in [&p.direct, &p.daemon] {
+        let at = top.join("board").join(&rules);
+        edited = format!("{}\n", fs::read_to_string(&at).unwrap());
+        fs::write(&at, &edited).unwrap();
+    }
+    let e = p.fails(&import, "import_id_taken", 1);
+    assert_eq!(e["details"]["files"], json!([rules]), "{e}");
+    for top in [&p.direct, &p.daemon] {
+        let now = fs::read_to_string(top.join("board").join(&rules)).unwrap();
+        assert_eq!(now, edited);
+    }
 }
 
 /// The import's waivers are its own files' content (ryueda 23.C): an
@@ -25664,9 +25745,8 @@ fn importing_a_kicad_project_from_the_cli() {
         "import_exists",
         1,
     );
-    // Forgotten, the files stay; imported again under another name they
-    // are refused (taken), and forgotten and deleted they come back the
-    // same. A dry run first writes nothing (ryueda 15.A).
+    // Forgotten, the files stay; imported again untouched they are the
+    // import's again (#2954). A dry run first writes nothing (ryueda 15.A).
     let before = ryueda_files(&p.direct.join("board"));
     let v = p.ok(&["import", "forget", "ryu_demo", "--dry-run"]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
@@ -25680,11 +25760,13 @@ fn importing_a_kicad_project_from_the_cli() {
     );
     p.ok(&["import", "forget", "ryu_demo"]);
     assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
-    p.fails(
-        &["import", "design", "../src/ryu_demo.kicad_pro"],
-        "import_id_taken",
-        1,
+    let again = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert!(
+        again["resumed"]["already_there"].as_u64().unwrap() > 0,
+        "{again}"
     );
+    assert_eq!(again["design"], a["design"]);
+    p.ok(&["import", "forget", "ryu_demo"]);
     // Fresh, into a new project made by --init (its own random project
     // ID, so each folder's answer is its own): the same nets.
     for top in [&p.direct, &p.daemon] {
@@ -36908,6 +36990,130 @@ fn board_lint_finds_decoupling_and_idioms_apart() {
     ]);
     let lint = p.ok(&["board", "lint", id]);
     assert_eq!(c5(&lint), Vec::<Value>::new(), "{lint}");
+}
+
+/// A loop past PI's own limit keeps its lint finding (#2872): with PI's at
+/// 2 mm and lint's at 1 mm, each of the buck's loops PI measures past 1 mm
+/// is `pcb_decap_far`, one with a half over 2 mm said to be over it, and no
+/// finding is gone that the looser limit had.
+#[test]
+fn a_loop_past_pis_limit_keeps_its_lint_finding() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let far = |v: &Value| -> std::collections::BTreeMap<String, Value> {
+        let of = v["findings"].as_array().unwrap().iter();
+        of.filter(|f| f["code"] == "pcb_decap_far")
+            .map(|f| {
+                let cap = f["details"]["capacitor"].as_str().unwrap();
+                (cap.to_owned(), f.clone())
+            })
+            .collect()
+    };
+    let limit = ["--param", "pcb_decap_far.loop_max=1mm"];
+    p.ok(&[&["board", "lint", "configure", id], &limit[..]].concat());
+    let loose = far(&p.ok(&["board", "lint", id]));
+    assert!(loose.values().all(|f| f["details"].get("over").is_none()));
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pi.decoupling_loop_max=2mm",
+        "--allow-errors",
+    ]);
+    let pi = p.ok(&["board", "pi", "run", id]);
+    let tight = far(&p.ok(&["board", "lint", id]));
+    assert_eq!(
+        tight.keys().collect::<Vec<_>>(),
+        loose.keys().collect::<Vec<_>>()
+    );
+    let mut overs = 0;
+    for c in pi["decoupling"].as_array().unwrap() {
+        let cap = c["capacitor"].as_str().unwrap();
+        let nm = |key: &str| c[key].as_i64().unwrap();
+        let Some(f) = tight.get(cap) else {
+            assert!(nm("loop_nm") <= 1_000_000, "{c}");
+            continue;
+        };
+        let d = &f["details"];
+        let over: Vec<&str> = [("supply", "supply_nm"), ("return", "return_nm")]
+            .into_iter()
+            .filter(|(_, key)| nm(key) > 2_000_000)
+            .map(|(name, key)| {
+                assert_eq!(d[key], json!(2_000_000), "{f}");
+                name
+            })
+            .collect();
+        let said = f["message"].as_str().unwrap();
+        if over.is_empty() {
+            assert!(d.get("over").is_none(), "{f}");
+            assert_eq!(d["loop_nm"], c["loop_nm"], "{f}");
+        } else {
+            overs += 1;
+            assert_eq!(d["over"], json!(over), "{f}");
+            assert!(d["loop_nm"].as_i64().unwrap() <= nm("loop_nm"), "{f}");
+            assert!(said.contains(" is over ") && said.contains("over 2.00 mm"));
+        }
+        assert_eq!(f["id"], loose[cap]["id"], "the same finding");
+    }
+    assert!(overs > 0, "{pi}");
+}
+
+/// PI finds the way to a capacitor standing on a track its pin's own meets
+/// part-way (the breakout's C1), and to one whose ground goes through a
+/// plated pad and the plane under it (C2) (#2915): both had no loop.
+#[test]
+fn pi_finds_a_loop_through_a_tracks_middle_and_a_plated_pad() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let pi = p.ok(&["board", "pi", "run", breakout_board::BOARD]);
+    let about = |cap: &str, half: &str, want: i64| {
+        let caps = pi["decoupling"].as_array().unwrap();
+        let c = caps.iter().find(|c| c["capacitor"] == cap).unwrap();
+        let way = c[half].as_i64().unwrap_or_else(|| panic!("{c}"));
+        assert!((way - want).abs() < 50_000, "{half}: {c}");
+    };
+    about("C1", "supply_nm", 2_465_000);
+    about("C2", "return_nm", 11_555_000);
+}
+
+/// A capacitor on the track between its pin and a plane's via isn't called
+/// too far because that track runs on (#2923's review): on the breakout,
+/// C1's supply goes on into a pour of 3V3, and then its ground runs 14 mm
+/// past a via beside it, each joined part-way.
+#[test]
+fn a_close_capacitor_on_copper_that_runs_on_is_not_too_far() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let id = breakout_board::BOARD;
+    let run = |args: &[&str]| p.ok(&[args, &["--allow-errors"]].concat());
+    let near = |half: &str, want: i64| {
+        let pi = p.ok(&["board", "pi", "run", id]);
+        let caps = pi["decoupling"].as_array().unwrap();
+        let c1 = caps.iter().find(|c| c["capacitor"] == "C1").unwrap();
+        let way = c1[half].as_i64().unwrap_or_else(|| panic!("{c1}"));
+        assert!((way - want).abs() < 50_000, "{half}: {c1}");
+        let lint = p.ok(&["board", "lint", id, "--code", "pcb_decap_far"]);
+        let mut of = lint["findings"].as_array().unwrap().iter();
+        assert!(of.all(|f| f["details"]["capacitor"] != "C1"), "{lint}");
+    };
+    run(&["board", "track", "delete", id, "v33_u1_8"]);
+    #[rustfmt::skip]
+    run(&["board", "track", "edit", id, "v33_main", "--path", "U1/8", "14.5,8.475", "14.5,9.9", "11.5,9.9"]);
+    #[rustfmt::skip]
+    run(&["board", "via", "add", id, "--net", "rail:v3v3", "--at", "11.5,9.9", "--id", "v_p"]);
+    #[rustfmt::skip]
+    run(&["board", "pour", "add", id, "--net", "rail:v3v3", "--layer", "bottom", "--id", "p33", "--rect", "0.5,0.5,15.8,10.2"]);
+    near("supply_nm", 2_466_000);
+    #[rustfmt::skip]
+    run(&["board", "track", "edit", id, "gnd_c1", "--path", "C1/2", "15.46,10.3", "1.0,10.3"]);
+    #[rustfmt::skip]
+    run(&["board", "via", "add", id, "--net", "rail:gnd", "--at", "14.4,10.3", "--id", "v_g"]);
+    near("return_nm", 1_940_000);
 }
 
 /// `board lint` on the buck (ryueda 16.H Task 11): its score is its

@@ -21,10 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
-pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// The same pixels for egui to show: a plain (not sRGB) view, since egui
-/// treats what it samples as already encoded.
-const SHOWN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub use super::plain::SRGB as FORMAT;
 const STENCIL: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 const SHADER: &str = r#"
@@ -193,6 +190,7 @@ pub struct Gpu {
     /// The overlays' triangles, rewritten every frame, and its capacity
     /// in vertices.
     overlays: Option<(wgpu::Buffer, usize)>,
+    plain: super::plain::Plain,
     target: Option<Target>,
 }
 
@@ -200,7 +198,7 @@ struct Target {
     size: [u32; 2],
     resolved: wgpu::Texture,
     view: wgpu::TextureView,
-    shown: wgpu::TextureView,
+    shown: super::plain::Shown,
     msaa: Option<wgpu::TextureView>,
     stencil: wgpu::TextureView,
 }
@@ -366,6 +364,7 @@ impl Gpu {
             buffers: BTreeMap::new(),
             quad,
             overlays: None,
+            plain: super::plain::Plain::new(device, adapter),
             target: None,
         }
     }
@@ -454,7 +453,7 @@ impl Gpu {
             FORMAT,
             1,
             attach | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            &[SHOWN],
+            self.plain.views(),
         );
         let msaa = (self.samples > 1).then(|| {
             tex("ryueda board msaa", FORMAT, self.samples, attach, &[])
@@ -465,10 +464,7 @@ impl Gpu {
         self.target = Some(Target {
             size,
             view: resolved.create_view(&Default::default()),
-            shown: resolved.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(SHOWN),
-                ..Default::default()
-            }),
+            shown: self.plain.shown(device, &resolved),
             resolved,
             msaa,
             stencil,
@@ -658,8 +654,10 @@ impl Gpu {
                 }
             }
         }
+        let t = self.target.as_ref().expect("just made");
+        self.plain.refresh(&mut enc, &t.shown);
         queue.submit([enc.finish()]);
-        &self.target.as_ref().expect("just made").shown
+        &t.shown.view
     }
 
     /// The last frame's texture as an sRGB view, for sampling (the 3D
@@ -792,6 +790,26 @@ mod tests {
             "the outline"
         );
         assert_eq!(at(&px, 50, 50), board.background, "the hole");
+    }
+
+    /// #2952: OpenGL has no plain view of an sRGB texture, which ended
+    /// the window.
+    #[test]
+    fn a_board_draws_flat_on_an_opengl_card() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = crate::ui::smoke::opengl() else {
+            return;
+        };
+        let board = square_with_hole_on_two_layers();
+        let cut = Cut::of(&board);
+        let mut g = Gpu::new(&device, &adapter);
+        let size = [N as u32; 2];
+        let px = g.render_and_read(&device, &queue, size, &Frame::fitted(&cut, &board, size));
+        assert_eq!(at(&px, 50, 50), board.background, "the hole");
+        let ring = at(&px, 20, 50);
+        assert!(ring[0] > ring[2], "{ring:?}");
+        let shown = &g.target.as_ref().unwrap().shown;
+        crate::ui::plain::tests::same_as(shown, (&device, &queue), size, &px);
     }
 
     #[test]
