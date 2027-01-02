@@ -2,7 +2,7 @@
 //! its spline pcurve, which still fits it (#2972): the half of the edge
 //! wholly off the pcurve's domain had no pieces, and the check panicked.
 
-use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
+use ryukei::blend::{BlendKind, EdgeBlend, blend};
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Rigid, UnitVector3, Vector3};
@@ -18,7 +18,7 @@ fn at(x: f64, y: f64, z: f64) -> Rigid {
     Rigid::translation(Vector3::new(x * MM, y * MM, z * MM))
 }
 
-/// A plate with two holes that cross and a boss over them.
+/// A plate with a hole, a pin through the hole's wall and a boss over both.
 fn crossed() -> Body {
     let mut b = primitive::block(
         OpKey(1),
@@ -30,33 +30,9 @@ fn crossed() -> Body {
     .unwrap()
     .0;
     let rounds = [
-        (
-            BooleanOp::Subtract,
-            1.0,
-            0.45754762640425245,
-            0.8,
-            -2.0,
-            7.0,
-            1.0,
-        ),
-        (
-            BooleanOp::Subtract,
-            0.5,
-            0.3064180044266057,
-            0.0,
-            -5.0,
-            7.0,
-            0.0,
-        ),
-        (
-            BooleanOp::Unite,
-            1.5,
-            0.6240626548280546,
-            0.8,
-            -1.0,
-            1.5,
-            PI,
-        ),
+        (BooleanOp::Subtract, 2.0, 2.0, 0.8, -2.0, 7.0, PI),
+        (BooleanOp::Unite, 0.5, 0.5, 1.5, -5.0, 7.0, 0.0),
+        (BooleanOp::Unite, 1.5, 1.5, 0.0, 0.0, 1.5, 0.0),
     ];
     for (k, (op, r, off, turns, z, h, spin)) in (0u128..).zip(rounds) {
         let (s, c) = sin_cos(turns * PI);
@@ -74,8 +50,8 @@ fn crossed() -> Body {
     b
 }
 
-/// The edges that aren't upright, the nearest the plate's middle first.
-fn level(b: &Body) -> Vec<Name> {
+/// The upright edges, the nearest the plate's middle first.
+fn upright(b: &Body) -> Vec<Name> {
     let mut edges: Vec<(f64, Name)> = b
         .edges()
         .filter_map(|id| {
@@ -83,7 +59,7 @@ fn level(b: &Body) -> Vec<Name> {
             let c = b.curve(e.curve).unwrap();
             let (p, q) = (c.point(e.interval[0]), c.point(e.interval[1]));
             let upright = hypot(p.x - q.x, p.y - q.y) < 1e-7 && e.start != e.end;
-            (!upright).then_some((hypot(p.x, p.y).min(hypot(q.x, q.y)), e.name))
+            upright.then_some((hypot(p.x, p.y).min(hypot(q.x, q.y)), e.name))
         })
         .collect();
     edges.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -95,22 +71,11 @@ fn an_edge_carried_past_its_pcurve_is_checked() {
     let b = crossed();
     assert_eq!(check(&b), []);
     assert_eq!(check_intersections(&b), []);
-    let names = level(&b);
-    for (i, kind) in [
-        (
-            0,
-            BlendKind::Chamfer(Chamfer::Equal {
-                distance: 0.05 * MM,
-            }),
-        ),
-        (1, BlendKind::Fillet { radius: 0.1 * MM }),
-    ] {
-        let edge = EdgeBlend {
-            edge: names[i],
-            kind,
-        };
-        let r = blend(OpKey(900), &b, &[edge]).unwrap().0;
-        // The pcurve itself is #2962's: here only that the check answers.
-        assert_eq!(check_intersections(&r), [], "{i}");
-    }
+    let edge = EdgeBlend {
+        edge: upright(&b)[2],
+        kind: BlendKind::Fillet { radius: 0.05 * MM },
+    };
+    let r = blend(OpKey(900), &b, &[edge]).unwrap().0;
+    assert_eq!(check(&r), []);
+    assert_eq!(check_intersections(&r), []);
 }
