@@ -30,9 +30,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// The same pixels for egui (see `ui::board`).
-const SHOWN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+use crate::ui::plain::{self, SRGB as FORMAT};
 /// Depth, and the stencil the faces are cut by.
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 const ACCUM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -253,7 +251,7 @@ struct Target {
     size: [u32; 2],
     resolved: wgpu::Texture,
     view: wgpu::TextureView,
-    shown: wgpu::TextureView,
+    shown: plain::Shown,
     msaa: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
     accum: Option<wgpu::TextureView>,
@@ -331,6 +329,7 @@ pub struct Gpu3d {
     board: Option<BoardBuffers>,
     meshes: BTreeMap<String, (Arc<MeshDraw>, wgpu::Buffer)>,
     sides: [Side; 2],
+    to_egui: plain::Plain,
     target: Option<Target>,
 }
 
@@ -724,6 +723,7 @@ impl Gpu3d {
         Gpu3d {
             samples,
             adapter: adapter.clone(),
+            to_egui: plain::Plain::new(device, adapter),
             uniform,
             bind,
             side_layout,
@@ -943,7 +943,7 @@ impl Gpu3d {
             FORMAT,
             1,
             read | wgpu::TextureUsages::COPY_SRC,
-            &[SHOWN],
+            self.to_egui.views(),
         );
         let multi = |label, format| {
             (samples > 1)
@@ -970,10 +970,7 @@ impl Gpu3d {
         self.target = Some(Target {
             size,
             view: resolved.create_view(&Default::default()),
-            shown: resolved.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(SHOWN),
-                ..Default::default()
-            }),
+            shown: self.to_egui.shown(device, &resolved),
             resolved,
             msaa: multi("ryueda 3d msaa", FORMAT),
             depth: tex("ryueda 3d depth", DEPTH, samples, attach, &[])
@@ -1282,8 +1279,10 @@ impl Gpu3d {
             pass.set_vertex_buffer(1, offset_buffer.slice(..));
             pass.draw(0..lines.len() as u32, 0..offsets.len() as u32);
         }
+        let t = self.target.as_ref().expect("just made");
+        self.to_egui.refresh(&mut enc, &t.shown);
         queue.submit([enc.finish()]);
-        &self.target.as_ref().expect("just made").shown
+        &t.shown.view
     }
 
     /// The last frame's pixels, RGBA (sRGB), rows top first.
@@ -1337,6 +1336,8 @@ impl Gpu3d {
 #[derive(Default)]
 pub struct Kept {
     gpu: Option<Gpu3d>,
+    /// Why this card can't draw the board, once it has refused.
+    cant: Option<String>,
     texture: Option<egui::TextureId>,
     ryucad: Option<Option<std::path::PathBuf>>,
     opening: Option<std::sync::mpsc::Receiver<ryu_doc::error::Result<std::path::PathBuf>>>,
@@ -1614,7 +1615,9 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             (r.interact_pointer_pos().and_then(under), add)
         });
-        if let Some(rs) = gpu {
+        if let Some(why) = &kept.cant {
+            plain::cant_draw(ui, rect, "boards in 3D", why);
+        } else if let Some(rs) = gpu {
             let shown = v.controls.shown(model, &w.selection, hovered.as_deref());
             let ppp = ui.ctx().pixels_per_point();
             let size_px = [
@@ -1638,31 +1641,37 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                     [236, 238, 242]
                 },
             };
-            let pass = kept
-                .gpu
-                .get_or_insert_with(|| Gpu3d::new(&rs.device, &rs.adapter));
-            let view = pass.render(&rs.device, &rs.queue, size_px, &frame);
-            let mut renderer = rs.renderer.write();
-            let id = match kept.texture {
-                Some(id) => {
-                    renderer.update_egui_texture_from_wgpu_texture(
-                        &rs.device,
-                        view,
-                        wgpu::FilterMode::Linear,
-                        id,
-                    );
-                    id
+            let gpu = &mut kept.gpu;
+            let picture = plain::tried(&rs.device, || {
+                gpu.get_or_insert_with(|| Gpu3d::new(&rs.device, &rs.adapter))
+                    .render(&rs.device, &rs.queue, size_px, &frame)
+            });
+            match picture {
+                Ok(view) => {
+                    let mut renderer = rs.renderer.write();
+                    let id = match kept.texture {
+                        Some(id) => {
+                            renderer.update_egui_texture_from_wgpu_texture(
+                                &rs.device,
+                                view,
+                                wgpu::FilterMode::Linear,
+                                id,
+                            );
+                            id
+                        }
+                        None => *kept.texture.insert(renderer.register_native_texture(
+                            &rs.device,
+                            view,
+                            wgpu::FilterMode::Linear,
+                        )),
+                    };
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter_at(rect)
+                        .image(id, rect, uv, egui::Color32::WHITE);
+                    drawn = true;
                 }
-                None => *kept.texture.insert(renderer.register_native_texture(
-                    &rs.device,
-                    view,
-                    wgpu::FilterMode::Linear,
-                )),
-            };
-            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ui.painter_at(rect)
-                .image(id, rect, uv, egui::Color32::WHITE);
-            drawn = true;
+                Err(why) => plain::cant_draw(ui, rect, "boards in 3D", kept.cant.insert(why)),
+            }
         }
         w.view3d.orbit = Some(orbit);
         if let Some((reference, add)) = clicked {
@@ -1829,17 +1838,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_board_draws_in_its_colours_over_the_background() {
-        let _one = crate::ui::smoke::one_at_a_time();
-        let Some((adapter, device, queue)) = crate::ui::smoke::headless() else {
+    /// An adapter to draw on, or none, which fails where one is required.
+    fn adapter() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+        let found = crate::ui::smoke::headless();
+        if found.is_none() {
             let required = ["RYUEDA_REQUIRE_GPU", "RYUCAD_REQUIRE_GPU"]
                 .iter()
                 .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
             assert!(!required, "no GPU adapter, and RYUEDA_REQUIRE_GPU is set");
             eprintln!("no GPU adapter: skipped");
-            return;
-        };
+        }
+        found
+    }
+
+    #[test]
+    fn the_board_draws_in_its_colours_over_the_background() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        if let Some(card) = adapter() {
+            draws_over_the_background(card);
+        }
+    }
+
+    /// #2952, as `ui::board`'s flat one.
+    #[test]
+    fn a_board_draws_in_3d_on_an_opengl_card() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        if let Some(card) = crate::ui::smoke::opengl() {
+            draws_over_the_background(card);
+        }
+    }
+
+    fn draws_over_the_background(
+        (adapter, device, queue): (wgpu::Adapter, wgpu::Device, wgpu::Queue),
+    ) {
         let b = Board3d::build(&answer(false)).unwrap();
         let (lo, hi) = b.bounds(&|_| None);
         let mut orbit = Orbit::default();
@@ -1872,5 +1903,7 @@ mod tests {
         // The corner is background, the middle the board's plain face.
         assert_eq!(at(0, 0), [255, 255, 255]);
         assert_ne!(at(48, 32), [255, 255, 255]);
+        let shown = &gpu.target.as_ref().unwrap().shown;
+        plain::tests::same_as(shown, (&device, &queue), [w, h], &px);
     }
 }

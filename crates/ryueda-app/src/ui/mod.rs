@@ -11,6 +11,7 @@ pub mod filter;
 pub mod find;
 pub mod library;
 pub mod lintrules;
+pub mod plain;
 pub mod platform;
 pub mod rows;
 pub mod rules;
