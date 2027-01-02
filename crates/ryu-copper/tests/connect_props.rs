@@ -14,7 +14,7 @@ use ryu_board::geom::{Edge, Nm, Pen, Point, Region, Stroke};
 use ryu_board::model::{Library, Polarity, Side};
 use ryu_board::shape::{Part, Piece, Shape, feature_shape, polygon};
 use ryu_board::testing::{Lcg, seeded_features};
-use ryu_copper::connect::{Copper, Node};
+use ryu_copper::connect::{Copper, HoleGap, Node};
 use ryu_copper::layout::{Hole, HoleShape, Item, Layer, Layout};
 use ryu_copper::measure::{self, Body, BodyOptions, Distance, Verdict};
 use ryu_copper::poly::{self, FlattenOptions};
@@ -784,6 +784,22 @@ fn clearance_of_keys_is_the_whole_query_filtered() {
             assert_eq!(
                 c.hole_clearance_of(layer, 400_000, &keys),
                 holes,
+                "seed {seed} layer {layer}"
+            );
+            // Asked of some holes, those holes' gaps.
+            let even = |k: &u32| k.is_multiple_of(2);
+            let of = |mut gaps: Vec<HoleGap<u32>>| {
+                gaps.retain(|g| even(&g.hole));
+                gaps
+            };
+            assert_eq!(
+                c.hole_clearance_among(layer, 400_000, &even),
+                of(c.hole_clearance(layer, 400_000)),
+                "seed {seed} layer {layer}"
+            );
+            assert_eq!(
+                c.hole_clearance_of_among(layer, 400_000, &keys, &even),
+                of(holes),
                 "seed {seed} layer {layer}"
             );
         }

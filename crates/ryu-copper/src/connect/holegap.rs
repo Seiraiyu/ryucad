@@ -36,13 +36,24 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     /// piece's island; closest first, then by hole and piece. Empty for a
     /// layer that isn't copper or a distance that isn't positive.
     pub fn hole_clearance(&self, layer: usize, below: Nm) -> Vec<HoleGap<K>> {
+        self.hole_clearance_among(layer, below, &|_| true)
+    }
+
+    /// [`Copper::hole_clearance`]'s gaps of the holes `asked` holds; no
+    /// other hole is measured.
+    pub fn hole_clearance_among(
+        &self,
+        layer: usize,
+        below: Nm,
+        asked: &dyn Fn(&K) -> bool,
+    ) -> Vec<HoleGap<K>> {
         if below <= 0 || !self.layers.get(layer).is_some_and(|l| l.copper) {
             return Vec::new();
         }
         let holes: Vec<&K> = self
             .holes
             .iter()
-            .filter(|(_, h)| h.span.0 <= layer && layer <= h.span.1)
+            .filter(|(k, h)| h.span.0 <= layer && layer <= h.span.1 && asked(k))
             .map(|(k, _)| k)
             .collect();
         self.hole_gaps(layer, below, holes)
@@ -57,6 +68,18 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         below: Nm,
         keys: &std::collections::BTreeSet<K>,
     ) -> Vec<HoleGap<K>> {
+        self.hole_clearance_of_among(layer, below, keys, &|_| true)
+    }
+
+    /// [`Copper::hole_clearance_of`]'s gaps of the holes `asked` holds; no
+    /// other hole is measured.
+    pub fn hole_clearance_of_among(
+        &self,
+        layer: usize,
+        below: Nm,
+        keys: &std::collections::BTreeSet<K>,
+        asked: &dyn Fn(&K) -> bool,
+    ) -> Vec<HoleGap<K>> {
         if below <= 0 || !self.layers.get(layer).is_some_and(|l| l.copper) {
             return Vec::new();
         }
@@ -64,6 +87,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             self.holes
                 .get(k)
                 .is_some_and(|h| h.span.0 <= layer && layer <= h.span.1)
+                && asked(k)
         };
         let mut holes: std::collections::BTreeSet<&K> = keys.iter().filter(|k| on(k)).collect();
         for k in keys {

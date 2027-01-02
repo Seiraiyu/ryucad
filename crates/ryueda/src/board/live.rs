@@ -3922,6 +3922,89 @@ pub(crate) mod tests {
         assert!(reused > 8 * 20, "{reused} gaps reused over 8 edits");
     }
 
+    /// A pad's hole plated or not by an edit of its footprint is asked
+    /// another distance: tracks between the two distances from the holes'
+    /// walls are found while they are plated and not after, as a rebuild
+    /// finds them.
+    #[test]
+    fn a_hole_plated_or_not_by_an_edit_is_judged_as_a_rebuild() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        use crate::footprint::{Drill, PadKind};
+        // The pads whose bit is set are plated, the others not.
+        let board = |plated: u64, files: &[(String, String)]| {
+            let (d, mut p, _) = placed_on(4, files);
+            let mut i = 0;
+            for lib in Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+                for fp in lib.footprints.values_mut() {
+                    for pad in fp.item.as_mut().unwrap().pads.values_mut() {
+                        pad.drill = Some(Drill::Round {
+                            diameter_nm: 300_000,
+                            offset: Default::default(),
+                        });
+                        pad.kind = match plated >> (i % 64) & 1 {
+                            1 => PadKind::Through,
+                            _ => PadKind::Npth,
+                        };
+                        i += 1;
+                    }
+                }
+            }
+            (d, p)
+        };
+        let (_d0, p0) = board(!0, &[]);
+        let id = p0.boards.keys().next().unwrap().clone();
+        let nets = nets_of(&p0);
+        // A short track 240 µm above every pad's hole wall, and vias enough
+        // that the parts are the smaller part of the board: an edit of more
+        // than half is judged whole.
+        let mut files = Vec::new();
+        for (i, pd) in drc::check(&p0, &p0.boards[&id])
+            .unwrap()
+            .shapes
+            .pads
+            .iter()
+            .enumerate()
+        {
+            let y = pd.at.y + 150_000 + 240_000 + 50_000;
+            files.push((
+                format!("boards/b/tracks/t{i}.json"),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"bottom","net":"{}","points":[[{},{y}],[{},{y}]],"width_nm":100000}}"#,
+                    nets[0],
+                    pd.at.x - 50_000,
+                    pd.at.x + 50_000,
+                ),
+            ));
+        }
+        for i in 0..20i64 {
+            files.push((
+                format!("boards/b/vias/g{i}.json"),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.via","net":"{}","at":[{},30000000],"drill_nm":300000,"diameter_nm":500000}}"#,
+                    nets[(i % 2) as usize],
+                    3_000_000 + i * 2_000_000,
+                ),
+            ));
+        }
+        let (_d, p) = board(0, &files);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut counts = Vec::new();
+        for (step, bits) in [!0, 0, 0x5555, 0xaaaa].into_iter().enumerate() {
+            let (_d, p) = board(bits, &files);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "step {step}");
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "step {step}");
+            let near = |f: &&drc::Finding| f.code == Code::DrcHoleClearance;
+            counts.push(live.check().findings.iter().filter(near).count());
+        }
+        assert!(
+            counts[0] > counts[2] && counts[2] > counts[1],
+            "{counts:?} found: all plated, none, half, the other half"
+        );
+    }
+
     #[test]
     #[cfg_attr(debug_assertions, ignore = "a rebuild a step; run in release")]
     fn a_pours_first_gaps_are_held() {

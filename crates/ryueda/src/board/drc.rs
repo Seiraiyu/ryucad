@@ -6162,6 +6162,13 @@ impl PourGaps {
         c.chain(h).collect::<Vec<_>>().join(", ")
     }
 
+    /// How many gaps hole clearance's entries for `below` hold.
+    #[cfg(test)]
+    pub(crate) fn of_holes(&self, below: Nm) -> usize {
+        let of = self.holes.iter().filter(|(k, _)| k.1 == below);
+        of.map(|(_, h)| h.len()).sum()
+    }
+
     /// How many entries hold no gap.
     #[cfg(test)]
     pub(crate) fn empty(&self) -> usize {
@@ -6303,18 +6310,22 @@ impl PourCache {
     }
 
     /// Hole clearance's gaps on a layer below a distance, as [`Self::clear`]
-    /// gives clearance's.
+    /// gives clearance's, of the holes `asked` holds. A distance is asked of
+    /// the same kinds of hole every time, and an edit that changes a hole's
+    /// kind measures the hole, so an entry never holds a hole's gaps from
+    /// before.
     fn holes(
         &self,
         c: &Connectivity,
         layer: usize,
         below: Nm,
         scope: Scope,
+        asked: &dyn Fn(&Key) -> bool,
     ) -> Vec<ryu_copper::connect::HoleGap<Key>> {
         let key = (layer, below);
         match scope {
             Scope::All => {
-                let g = c.copper.hole_clearance(layer, below);
+                let g = c.copper.hole_clearance_among(layer, below, asked);
                 let held = Held::of(g.iter().filter(|x| x.of_pour()).cloned());
                 self.made
                     .lock()
@@ -6326,9 +6337,11 @@ impl PourCache {
             Scope::Dirty(d) => {
                 let old = self.last.lock().expect("pour gaps").holes.remove(&key);
                 let (Some(m), Some(mut old)) = (self.measured.as_ref(), old) else {
-                    return c.copper.hole_clearance_of(layer, below, &d.keys);
+                    return c
+                        .copper
+                        .hole_clearance_of_among(layer, below, &d.keys, asked);
                 };
-                let fresh = c.copper.hole_clearance_of(layer, below, m);
+                let fresh = c.copper.hole_clearance_of_among(layer, below, m, asked);
                 let (gaps, n) = PourCache::edit(d, m, fresh, &mut old);
                 // Not held across the copper's own queries: a rayon worker
                 // waiting in one may run another rule that takes it.
@@ -6342,7 +6355,8 @@ impl PourCache {
                 #[cfg(test)]
                 assert_eq!(
                     gaps,
-                    c.copper.hole_clearance_of(layer, below, &d.keys),
+                    c.copper
+                        .hole_clearance_of_among(layer, below, &d.keys, asked),
                     "holes at {key:?}"
                 );
                 gaps
@@ -6796,6 +6810,22 @@ fn hole_clearance_by(
     scope: Scope,
     pours: Option<&PourCache>,
 ) -> Vec<Finding> {
+    hole_clearance_from(c, s, rules, scope, |layer, r, asked| match (pours, scope) {
+        (Some(p), _) => p.holes(c, layer, r, scope, asked),
+        (None, Scope::All) => c.copper.hole_clearance_among(layer, r, asked),
+        (None, Scope::Dirty(d)) => c.copper.hole_clearance_of_among(layer, r, &d.keys, asked),
+    })
+}
+
+/// [`hole_clearance`] over what `gaps` gives for a layer and a distance, of
+/// the holes asked for (gaps of others are passed over).
+fn hole_clearance_from(
+    c: &Connectivity,
+    s: &BoardShapes,
+    rules: &Rules,
+    scope: Scope,
+    mut gaps: impl FnMut(usize, Nm, &dyn Fn(&Key) -> bool) -> Vec<ryu_copper::connect::HoleGap<Key>>,
+) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let preset: &Preset = &rules.preset;
     // Pads with a plated hole, looked up once a gap, not by a scan of
@@ -6844,7 +6874,7 @@ fn hole_clearance_by(
         floors.dedup();
         // With hole rules of the board's, the engine is asked the widest
         // and each gap judged at its own need; without, each kind's rule at
-        // its own distance, as 7.A.
+        // its own distance, as 7.A, and of that kind's holes alone.
         let ruled = rules.has_hole_rules();
         let widest = if ruled {
             vec![
@@ -6859,12 +6889,8 @@ fn hole_clearance_by(
             floors.clone()
         };
         for &r in &widest {
-            let gaps = match (pours, scope) {
-                (Some(p), _) => p.holes(c, layer, r, scope),
-                (None, Scope::All) => c.copper.hole_clearance(layer, r),
-                (None, Scope::Dirty(d)) => c.copper.hole_clearance_of(layer, r, &d.keys),
-            };
-            for g in gaps {
+            let asked = |k: &Key| ruled || rule_of(k, layer) == r;
+            for g in gaps(layer, r, &asked) {
                 scope.judging();
                 if own(&g.hole, &g.piece.0) {
                     continue;
@@ -12316,6 +12342,230 @@ mod tests {
                 crate::board::drc::Scope::All
             )
             .is_empty()
+        );
+    }
+
+    /// Measuring at each distance only the holes it is the rule of finds
+    /// what measuring every hole at every distance did, in its order: vias,
+    /// plated and unplated pads and board holes with tracks about them, by
+    /// the presets and by rules of the board's, whole and in a dirty scope.
+    #[test]
+    fn each_kind_of_hole_is_asked_its_own_distance_alone() {
+        let rules: Vec<Rules> = [
+            json!({}),
+            json!({"defaults": {"hole_clearance_nm": 250 * UM}}),
+            json!({"scoped": {"wide": {
+                "priority": 1, "scope": {"net": "a"}, "set": {"hole_clearance_nm": 350 * UM},
+            }}}),
+        ]
+        .into_iter()
+        .flat_map(|f| {
+            [preset::JLC_2L, preset::JLC_4L].map(|p| {
+                let f = serde_json::from_value(f.clone()).unwrap();
+                Rules::from_parts(Arc::new(p), Some(f), Default::default())
+            })
+        })
+        .collect();
+        let (mut found, mut passed) = ([0usize; 4], 0usize);
+        for seed in 0..60u64 {
+            let mut g = ryu_board::testing::Lcg::new(0x401e_0000 + seed);
+            let mut s = board(40 * MM, 40 * MM);
+            s.layers(4);
+            for i in 0..16i64 {
+                let at = ((5 + 10 * (i % 4)) * MM, (5 + 10 * (i / 4)) * MM);
+                let net = ["a", "b"][g.range(0, 1) as usize];
+                let d = [300, 800, 1_000][g.range(0, 2) as usize] * UM;
+                match g.range(0, 3) {
+                    0 => s.via(&format!("v{i}"), net, at, d, d + 100 * UM),
+                    1 => s.hole(&format!("h{i}"), at, d),
+                    kind => {
+                        let side = d + 100 * UM;
+                        s.through(&format!("U{i}"), "1", at, side, d, Some(net));
+                        s.holes.last_mut().unwrap().plated = kind == 2;
+                        &mut s
+                    }
+                };
+                // Tracks past it, most nearer than some kind's distance.
+                for k in 0..3i64 {
+                    let off = d / 2 + 50 * UM + g.range(50, 400) * UM + g.range(-1, 1);
+                    let layer = [CopperLayer::Top, CopperLayer::Inner(1), CopperLayer::Bottom]
+                        [g.range(0, 2) as usize];
+                    let y = at.1 + if g.coin() { off } else { -off };
+                    s.track(
+                        &format!("t{i}x{k}"),
+                        ["a", "b"][g.range(0, 1) as usize],
+                        layer,
+                        100 * UM,
+                        &[(at.0 - 2 * MM, y), (at.0 + 2 * MM, y)],
+                    );
+                }
+            }
+            let c = connect::connect("b", &s);
+            let mut d = Dirty::default();
+            let l = &c.built.layout;
+            for k in l.items.keys().chain(l.holes.keys()) {
+                if g.range(0, 3) == 0 {
+                    d.refs.insert(c.built.reference(k));
+                    d.keys.insert(k.clone());
+                }
+            }
+            for (n, rules) in rules.iter().enumerate() {
+                for scope in [Scope::All, Scope::Dirty(&d)] {
+                    let got = hole_clearance(&c, &s, rules, scope);
+                    let want = hole_clearance_from(&c, &s, rules, scope, |layer, r, asked| {
+                        let all = match scope {
+                            Scope::All => c.copper.hole_clearance(layer, r),
+                            Scope::Dirty(d) => c.copper.hole_clearance_of(layer, r, &d.keys),
+                        };
+                        passed += all.iter().filter(|x| !asked(&x.hole)).count();
+                        all
+                    });
+                    assert_eq!(got, want, "seed {seed}, rules {n}");
+                    for f in &got {
+                        let pad = f
+                            .refs
+                            .iter()
+                            .any(|r| r.starts_with("b:U") && r.ends_with("#hole"));
+                        let via = f
+                            .refs
+                            .iter()
+                            .any(|r| r.starts_with("b:via/") && r.ends_with("#hole"));
+                        let plated = f.details["plated"] == true;
+                        found[match (via, pad, plated) {
+                            (true, ..) => 0,
+                            (_, true, true) => 1,
+                            (_, true, false) => 2,
+                            _ => 3,
+                        }] += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            found.iter().all(|n| *n > 100) && passed > 1_000,
+            "{found:?} found of vias, plated pads, unplated ones and holes; {passed} passed over"
+        );
+    }
+
+    /// The kept pour gaps of hole clearance through edits that plate a
+    /// pad's hole or stop plating it, so that another distance asks for
+    /// it: both distances' entries are a whole check's after every edit,
+    /// and the findings what measuring every hole finds of the dirty.
+    #[test]
+    fn a_hole_plated_or_not_keeps_the_gaps_of_both_distances() {
+        use crate::board::pour::{Pour, PourInfo};
+        let rules = Rules::plain(P);
+        let mut g = ryu_board::testing::Lcg::new(0x401e_5eed);
+        // Every hole beside a place of each layer's pour, 150 to 350 µm
+        // off its wall; the odd ones vias', the even ones pads'.
+        let offs: Vec<i64> = (0..32).map(|_| g.range(150, 350) * UM).collect();
+        let board_of = |plated: u32, moved: i64| {
+            let mut s = board(40 * MM, 40 * MM);
+            s.layers(4);
+            let mut regions = [Vec::new(), Vec::new()];
+            for i in 0..16i64 {
+                let at = ((5 + 10 * (i % 4)) * MM, (5 + 10 * (i / 4)) * MM);
+                let net = ["a", "b"][(i / 2 % 2) as usize];
+                if i % 2 == 1 {
+                    s.via(&format!("v{i}"), net, at, 300 * UM, 400 * UM);
+                } else {
+                    s.through(&format!("U{i}"), "1", at, 400 * UM, 300 * UM, Some(net));
+                    s.holes.last_mut().unwrap().plated = plated >> i & 1 == 1;
+                }
+                for (l, regions) in regions.iter_mut().enumerate() {
+                    let off = offs[(2 * i) as usize + l] + if i == moved { 20 * UM } else { 0 };
+                    regions.push(Arc::new(crate::board::testing::rect(
+                        ryu_board::geom::Point::new(at.0 + 150 * UM + off + MM, at.1),
+                        2 * MM,
+                        2 * MM,
+                    )));
+                }
+            }
+            for (l, regions) in regions.into_iter().enumerate() {
+                s.pours.push(PourInfo {
+                    drawn: Default::default(),
+                    id: crate::id::Id::parse(&format!("p{l}"), "pour").unwrap(),
+                    net: "p".into(),
+                    whole: false,
+                    layer: l,
+                    rules: rules.pour(&Pour::whole("p", CopperLayer::Top)),
+                    polygons: Default::default(),
+                    places: (0..regions.len() as u32).map(|n| (0, 0, n)).collect(),
+                    regions,
+                    islands_removed: 0,
+                    uncertain: vec![],
+                    thermals: vec![],
+                    tiled: Default::default(),
+                    grown: Default::default(),
+                    summed: Default::default(),
+                    source: [0; 32],
+                    area: None,
+                    after: Vec::new(),
+                });
+            }
+            s
+        };
+        let cache = |last: PourGaps, measured: Option<BTreeSet<Key>>| PourCache {
+            last: std::sync::Mutex::new(last),
+            measured,
+            made: Default::default(),
+        };
+        let mut plated = 0x5555u32;
+        let mut c = connect::connect("b", &board_of(plated, -1));
+        let whole = |c: &Connectivity, s: &BoardShapes| {
+            let p = cache(PourGaps::default(), None);
+            let f = hole_clearance_by(c, s, &rules, Scope::All, Some(&p));
+            (f, p.made.into_inner().unwrap())
+        };
+        let (_, mut held) = whole(&c, &board_of(plated, -1));
+        let (mut went, mut came, mut found, mut reused) = (0, 0, 0, 0);
+        for step in 0..40 {
+            // A pad or two plated or not, and now and then a place of the
+            // pours moved too.
+            for _ in 0..1 + g.range(0, 1) {
+                plated ^= 1 << (2 * g.range(0, 7));
+            }
+            let s = board_of(plated, if g.coin() { g.range(0, 15) } else { -1 });
+            let ch = c.apply("b", &s).unwrap();
+            let mut moved = ch.keys.clone();
+            moved.extend(ch.resolved);
+            let mut d = Dirty {
+                keys: ch.keys,
+                refs: ch.refs,
+                moved: Some(moved),
+                ..Dirty::default()
+            };
+            // Widened by reference, as an edit's check widens it.
+            let l = &c.built.layout;
+            for k in l.items.keys().chain(l.holes.keys()) {
+                if d.refs.contains(&c.built.reference(k)) {
+                    d.keys.insert(k.clone());
+                }
+            }
+            let was = (held.of_holes(200_000), held.of_holes(280_000));
+            let p = cache(held, PourCache::measured(&d));
+            let scope = Scope::Dirty(&d);
+            let got = hole_clearance_by(&c, &s, &rules, scope, Some(&p));
+            let want = hole_clearance_from(&c, &s, &rules, scope, |layer, r, _| {
+                c.copper.hole_clearance_of(layer, r, &d.keys)
+            });
+            assert_eq!(got, want, "step {step}");
+            found += got.len();
+            held = p.made.into_inner().unwrap();
+            let (_, fresh) = whole(&c, &s);
+            if let Some(what) = held.differs_from(&fresh) {
+                panic!("step {step}: {what} aren't a whole check's");
+            }
+            assert_eq!(held.entries(), fresh.entries(), "step {step}");
+            reused += held.reused;
+            let now = (held.of_holes(200_000), held.of_holes(280_000));
+            assert!(now.0 > 0, "step {step}: no gaps at the vias' distance");
+            came += usize::from(now.1 > was.1);
+            went += usize::from(now.1 < was.1);
+        }
+        assert!(
+            went > 5 && came > 5 && found > 40 && reused > 40,
+            "{went} went, {came} came, {found} found, {reused} reused"
         );
     }
 
