@@ -5013,34 +5013,26 @@ impl Rules {
         // Gap and spoke: the pad's own as given (as the fill takes them
         // today), else a scoped rule's, the class's or board's `connect`,
         // then 7.D's chain ([`Rules::pour`]), floored as it floors them.
-        let r = self.pour(this);
-        // The class's `connect`, then its `pour.thermal_*`, then the
-        // board's two in the same order (the plan's levels 4 and 5).
-        let levels = |get: &dyn Fn(&ConnectRule) -> Option<i64>,
-                      thermal: &dyn Fn(&PourRule) -> Option<i64>|
-         -> Option<(i64, String)> {
-            let of = |s: &RuleSet| {
-                s.connect
-                    .as_ref()
-                    .and_then(get)
-                    .or_else(|| s.pour.as_ref().and_then(thermal))
-            };
-            self.class_set(item.net)
-                .and_then(|(id, s)| of(s).map(|v| (v, format!("class:{id}"))))
-                .or_else(|| of(&self.file.defaults).map(|v| (v, "board".to_owned())))
-        };
-        let (gap_nm, spoke_nm) = match thermal {
-            Some(t) => t,
+        let ((gap_nm, gap_raised), (spoke_nm, spoke_raised)) = match thermal {
+            Some((gap, spoke)) => ((gap, None), (spoke, None)),
             None => {
-                let gap = scoped(self, item, pour, |c| c.gap_nm)
-                    .or_else(|| this.thermal.map(|t| (t.gap_nm, "pour".to_owned())))
-                    .or_else(|| levels(&|c| c.gap_nm, &|p| p.thermal_gap_nm))
-                    .map_or(r.gap.value, |x| x.0.max(r.clearance.value));
-                let spoke = scoped(self, item, pour, |c| c.spoke_nm)
-                    .or_else(|| this.thermal.map(|t| (t.spoke_nm, "pour".to_owned())))
-                    .or_else(|| levels(&|c| c.spoke_nm, &|p| p.thermal_spoke_nm))
-                    .map_or(r.spoke.value, |x| x.0.max(r.min_width.value));
-                (gap, spoke)
+                let r = self.pour(this);
+                let own = |x: Option<(i64, String)>, below: Resolved| {
+                    x.map_or(below, |(value, source)| Resolved { value, source })
+                };
+                let [gap, spoke] = self.thermal_asked(this, item.net);
+                (
+                    at_least(
+                        own(scoped(self, item, pour, |c| c.gap_nm), gap),
+                        &r.clearance,
+                        self.clearance(Some(&this.net)).value,
+                    ),
+                    at_least(
+                        own(scoped(self, item, pour, |c| c.spoke_nm), spoke),
+                        &r.min_width,
+                        self.track_width_min(Some(&this.net)).value,
+                    ),
+                )
             }
         };
         ConnectOf {
@@ -5052,7 +5044,70 @@ impl Rules {
             angle,
             style_source,
             spokes_source,
+            gap_raised,
+            spoke_raised,
         }
+    }
+
+    /// The thermal gap and spoke asked of the pour `this` for copper of
+    /// `net`, before the pour's clearance and least width raise them: its
+    /// file's, then the class's `connect` and its `pour.thermal_*`, then
+    /// the board's two in the same order, then ryueda's.
+    fn thermal_asked(&self, this: &super::pour::Pour, net: Option<&str>) -> [Resolved; 2] {
+        let asked = |file: Option<i64>,
+                     get: &dyn Fn(&ConnectRule) -> Option<i64>,
+                     thermal: &dyn Fn(&PourRule) -> Option<i64>| {
+            let of = |s: &RuleSet| {
+                s.connect
+                    .as_ref()
+                    .and_then(get)
+                    .or_else(|| s.pour.as_ref().and_then(thermal))
+            };
+            let (value, source) = file
+                .map(|v| (v, "pour".to_owned()))
+                .or_else(|| {
+                    self.class_set(net)
+                        .and_then(|(id, s)| of(s).map(|v| (v, format!("class:{id}"))))
+                })
+                .or_else(|| of(&self.file.defaults).map(|v| (v, "board".to_owned())))
+                .unwrap_or((THERMAL_NM, "ryueda".to_owned()));
+            Resolved { value, source }
+        };
+        [
+            asked(this.thermal.map(|t| t.gap_nm), &|c| c.gap_nm, &|p| {
+                p.thermal_gap_nm
+            }),
+            asked(this.thermal.map(|t| t.spoke_nm), &|c| c.spoke_nm, &|p| {
+                p.thermal_spoke_nm
+            }),
+        ]
+    }
+
+    /// The `rule_overridden` warnings of the pour `<board>:pour/<id>`'s
+    /// thermal gap and spoke (#2677): each set, by its file, its net's
+    /// class or the board, below what the pour holds.
+    pub fn thermal_overridden(
+        &self,
+        reference: &str,
+        p: &super::pour::Pour,
+    ) -> Vec<crate::error::Error> {
+        let r = self.pour(p);
+        let [gap, spoke] = self.thermal_asked(p, Some(&p.net));
+        let (clear, wide) = (
+            self.clearance(Some(&p.net)),
+            self.track_width_min(Some(&p.net)),
+        );
+        [
+            ("pour.thermal_gap", "clearance", gap, &r.clearance, clear),
+            ("pour.thermal_spoke", "min-width", spoke, &r.min_width, wide),
+        ]
+        .into_iter()
+        .filter(|x| x.2.source != "ryueda")
+        .filter_map(|(key, flag, asked, least, floor)| {
+            let raised = at_least(asked, least, floor.value).1?;
+            Some(raised.warning(key, flag, reference, &p.net))
+        })
+        .collect()
     }
 
     /// How a via is covered, and what said so; `tented` from ryueda.
@@ -5359,6 +5414,10 @@ pub struct ConnectOf {
     pub angle: u16,
     pub style_source: String,
     pub spokes_source: String,
+    /// What the gap or the spokes were asked to be, when the pour holds
+    /// more.
+    pub gap_raised: Option<Raised>,
+    pub spoke_raised: Option<Raised>,
 }
 
 /// A pour's resolved rules.
@@ -5368,6 +5427,86 @@ pub struct PourRules {
     pub min_width: Resolved,
     pub gap: Resolved,
     pub spoke: Resolved,
+}
+
+/// A thermal gap or spoke asked below what the pour holds (#2677): its
+/// clearance, or its least width. The pour's is used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raised {
+    pub asked: Resolved,
+    pub to: Resolved,
+    /// The least the net's rules let the pour hold, whatever its own says.
+    pub floor: i64,
+}
+
+impl Raised {
+    /// The `rule_overridden` warning for the setting `key` of the pour
+    /// `reference`, whose own `flag` held.
+    pub fn warning(
+        &self,
+        key: &str,
+        flag: &str,
+        reference: &str,
+        net: &str,
+    ) -> crate::error::Error {
+        let what = match flag {
+            "clearance" => "thermal gap is",
+            _ => "thermal spokes are",
+        };
+        crate::error::Error::new(
+            crate::error::Code::RuleOverridden,
+            format!("{reference}'s {what} {}", self.says(flag, reference)),
+        )
+        .with("rule", key)
+        .with("set", self.asked.value)
+        .with("used", self.to.value)
+        .with("source", self.to.source.as_str())
+        .with("net", net)
+        .with("pour", reference)
+    }
+
+    /// What is used and why, and the command that gives way: `flag` is the
+    /// pour's own setting that held, `reference` the pour's.
+    pub fn says(&self, flag: &str, reference: &str) -> String {
+        let mm = crate::textconv::mm;
+        let what = match flag {
+            "clearance" => "clearance",
+            _ => "least width",
+        };
+        let by = |source: &str| match source {
+            "pour" => "its own".to_owned(),
+            s => format!("from {s}"),
+        };
+        let mut said = format!(
+            "{} and not the {} asked ({}), since the pour's {what} is {} ({})",
+            mm(self.to.value),
+            mm(self.asked.value),
+            self.asked.source,
+            mm(self.to.value),
+            by(&self.to.source)
+        );
+        if self.to.source == "pour"
+            && self.floor < self.to.value
+            && let Some((board, pour)) = reference.split_once(":pour/")
+        {
+            let to = mm(self.asked.value.max(self.floor));
+            said.push_str(&format!(
+                "; board pour edit {board} {pour} --{flag} {} makes it {to}",
+                to.replace(' ', "")
+            ));
+        }
+        said
+    }
+}
+
+/// `asked`, or `least` when that is more, and then what gave way; `floor`
+/// is what `least` can't be set under.
+fn at_least(asked: Resolved, least: &Resolved, floor: i64) -> (i64, Option<Raised>) {
+    if asked.value >= least.value {
+        return (asked.value, None);
+    }
+    let to = least.clone();
+    (to.value, Some(Raised { asked, to, floor }))
 }
 
 /// KiCad's zone defaults: a 0.5 mm thermal gap and spoke.

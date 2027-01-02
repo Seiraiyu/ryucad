@@ -133,6 +133,7 @@ pub fn add(
         b.pours.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
+    let mut warnings = Vec::new();
     for (i, a) in asks.iter().enumerate() {
         let net = field(a, "net")
             .and_then(Value::as_str)
@@ -159,9 +160,14 @@ pub fn add(
         taken.insert(pid.to_string());
         w.put(route_path(&id, POURS, &pid), &pour, POUR_KIND);
         made.push(entry(&id, &pid, &pour));
+        warnings.extend(super::rulecmd::thermal_warnings(&rules, &id, &pid, &pour));
     }
     commit(session, &format!("board {id} pour"), w)?;
-    Ok(answer(session, &id, json!({"pours": made}), before))
+    let mut said = json!({"pours": made});
+    if !warnings.is_empty() {
+        said["warnings"] = json!(warnings);
+    }
+    Ok(answer(session, &id, said, before))
 }
 
 /// `board.pour.edit`: the fields given replaced; `whole` and a contour
@@ -215,15 +221,15 @@ pub fn edit(
             .collect::<Result<_>>()?;
     }
     settle(&mut x, a, unit, &rules)?;
+    let warnings = super::rulecmd::thermal_warnings(&rules, &id, &pid, &x);
     let mut w = Writes::default();
     w.put(route_path(&id, POURS, &pid), &x, POUR_KIND);
     commit(session, &format!("board {id} pour {pid}"), w)?;
-    Ok(answer(
-        session,
-        &id,
-        json!({"pours": [entry(&id, &pid, &x)]}),
-        before,
-    ))
+    let mut said = json!({"pours": [entry(&id, &pid, &x)]});
+    if !warnings.is_empty() {
+        said["warnings"] = json!(warnings);
+    }
+    Ok(answer(session, &id, said, before))
 }
 
 pub fn delete(

@@ -16942,6 +16942,75 @@ fn a_pour_states_its_spokes_angle_and_none() {
     );
 }
 
+/// #2677: thermal spokes asked narrower than a pour's least width are said
+/// when either is written, whichever level asks, and not once they agree.
+#[test]
+fn a_pour_says_what_it_raises_of_its_thermals() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let said = |v: &Value| -> Vec<Value> {
+        (v["warnings"].as_array().into_iter().flatten())
+            .filter(|w| w["code"] == "rule_overridden")
+            .cloned()
+            .collect()
+    };
+    let run = |args: &[&str]| p.ok(&[&["board"], args, &["--allow-errors"]].concat());
+    let v = p.ok(&["board", "rules", "set", id, "pour.thermal_spoke=0.25mm"]);
+    assert!(said(&v).is_empty(), "no pour yet: {v}");
+    let v = run(&[
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--whole",
+        "--min-width",
+        "0.5mm",
+        "--id",
+        "g",
+    ]);
+    let w = said(&v);
+    assert_eq!(w.len(), 1, "{v}");
+    let pour = format!("{id}:pour/g");
+    assert_eq!(
+        w[0]["details"],
+        json!({"rule": "pour.thermal_spoke", "set": 250_000, "used": 500_000,
+               "source": "pour", "net": "rail:gnd", "pour": pour}),
+        "{v}"
+    );
+    let m = w[0]["message"].as_str().unwrap();
+    let fix = format!("board pour edit {id} g --min-width 0.25mm");
+    assert!(m.contains(&fix), "{m}");
+    // The rule written after the pour says it too, and so does a scoped one.
+    let v = p.ok(&["board", "rules", "set", id, "pour.thermal_spoke=0.3mm"]);
+    assert_eq!(said(&v)[0]["details"]["set"], 300_000, "{v}");
+    let v = p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "thermal",
+        "--scope",
+        r#"{"net":"rail:gnd"}"#,
+        "--priority",
+        "10",
+        "connect.spoke=0.2mm",
+    ]);
+    let w = said(&v);
+    assert_eq!(w.len(), 1, "{v}");
+    assert_eq!(w[0]["details"]["rule"], "connect.spoke", "{v}");
+    assert_eq!(w[0]["details"]["set"], 200_000, "{v}");
+    // The pour narrowed as it says: nothing gives way.
+    let v = run(&["pour", "edit", id, "g", "--min-width", "0.2mm"]);
+    assert!(said(&v).is_empty(), "{v}");
+}
+
 /// A pour keeps the hole clearance from a footprint's unplated holes on
 /// every copper layer (ryueda 8.D, round 1's finding 4: the in1 plane
 /// filled over the USB-C receptacle's two locating pegs).
